@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import UTC, datetime
 
 import pytest
 
@@ -54,7 +54,7 @@ async def test_sync_heat_rank_enriches_missing_name_and_pct_change():
         name="实时名称",
         price=10.0,
         pct_change=3.5,
-        quote_time=datetime.now(),
+        quote_time=datetime.now(UTC),
         source="sina",
     )
     store = _FakeStore(stocks=[{"symbol": "000158.SZ", "name": "本地名称"}])

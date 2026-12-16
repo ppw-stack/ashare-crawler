@@ -193,7 +193,7 @@ async def test_tencent_kline_paginates_backwards_and_dedups():
             "0.4",
             "90.0",
         ]
-        for i in (1, 2)
+        for i in (0, 1, 2)
     ]
     with respx.mock(assert_all_called=True) as mock:
         route = mock.get(
@@ -214,6 +214,10 @@ async def test_tencent_kline_paginates_backwards_and_dedups():
                 AdjustType.NONE,
             )
             assert route.call_count == 2
+            assert (
+                (page1_start - timedelta(days=1)).isoformat()
+                in route.calls[1].request.url.params["param"]
+            )
             assert len(bars) == 642
             assert bars[0].trade_date == page1_start - timedelta(days=2)
             assert bars[-1].trade_date == end
