@@ -1,0 +1,733 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>Fluke · A股多平台数据引擎 - K线与行情分析</title>
+<link href="https://fonts.googleapis.com" rel="preconnect"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          "colors": {
+            "inverse-primary": "#b4c5ff",
+            "on-secondary-container": "#00714d",
+            "tertiary": "#784b00",
+            "tertiary-fixed-dim": "#ffb95f",
+            "surface-container-highest": "#dae2fd",
+            "on-surface": "#131b2e",
+            "secondary-container": "#6cf8bb",
+            "on-primary-fixed": "#00174b",
+            "error": "#ba1a1a",
+            "surface-container-high": "#e2e7ff",
+            "secondary-fixed-dim": "#4edea3",
+            "on-tertiary-container": "#ffeedd",
+            "on-secondary": "#ffffff",
+            "surface-container": "#eaedff",
+            "tertiary-container": "#996100",
+            "secondary": "#006c49",
+            "background": "#faf8ff",
+            "surface-variant": "#dae2fd",
+            "on-tertiary": "#ffffff",
+            "primary": "#004ac6",
+            "on-secondary-fixed": "#002113",
+            "inverse-on-surface": "#eef0ff",
+            "surface-container-lowest": "#ffffff",
+            "surface-tint": "#0053db",
+            "on-tertiary-fixed-variant": "#653e00",
+            "on-primary-container": "#eeefff",
+            "on-primary": "#ffffff",
+            "primary-fixed-dim": "#b4c5ff",
+            "error-container": "#ffdad6",
+            "outline": "#737686",
+            "primary-fixed": "#dbe1ff",
+            "on-error": "#ffffff",
+            "outline-variant": "#c3c6d7",
+            "on-background": "#131b2e",
+            "tertiary-fixed": "#ffddb8",
+            "on-error-container": "#93000a",
+            "on-surface-variant": "#434655",
+            "on-primary-fixed-variant": "#003ea8",
+            "on-tertiary-fixed": "#2a1700",
+            "surface-bright": "#faf8ff",
+            "surface-dim": "#d2d9f4",
+            "inverse-surface": "#283044",
+            "surface": "#faf8ff",
+            "on-secondary-fixed-variant": "#005236",
+            "secondary-fixed": "#6ffbbe",
+            "surface-container-low": "#f2f3ff",
+            "primary-container": "#2563eb"
+          },
+          "borderRadius": {
+            "DEFAULT": "0.125rem",
+            "lg": "0.25rem",
+            "xl": "0.5rem",
+            "full": "0.75rem"
+          },
+          "spacing": {
+            "margin": "1.5rem",
+            "space-xs": "0.25rem",
+            "gutter": "1rem",
+            "space-sm": "0.5rem",
+            "space-lg": "1.5rem",
+            "space-xl": "2rem",
+            "space-md": "1rem"
+          },
+          "fontFamily": {
+            "label-sm": [
+              "Inter"
+            ],
+            "headline-lg": [
+              "Inter"
+            ],
+            "metric-sm": [
+              "JetBrains Mono"
+            ],
+            "metric-lg": [
+              "JetBrains Mono"
+            ],
+            "label-lg": [
+              "Inter"
+            ],
+            "body-lg": [
+              "Inter"
+            ],
+            "metric-md": [
+              "JetBrains Mono"
+            ],
+            "body-sm": [
+              "Inter"
+            ],
+            "headline-lg-mobile": [
+              "Inter"
+            ],
+            "body-md": [
+              "Inter"
+            ],
+            "headline-md": [
+              "Inter"
+            ],
+            "headline-sm": [
+              "Inter"
+            ]
+          },
+          "fontSize": {
+            "label-sm": [
+              "11px",
+              {
+                "lineHeight": "16px",
+                "letterSpacing": "0.04em",
+                "fontWeight": "600"
+              }
+            ],
+            "headline-lg": [
+              "28px",
+              {
+                "lineHeight": "36px",
+                "letterSpacing": "-0.02em",
+                "fontWeight": "600"
+              }
+            ],
+            "metric-sm": [
+              "12px",
+              {
+                "lineHeight": "16px",
+                "fontWeight": "400"
+              }
+            ],
+            "metric-lg": [
+              "24px",
+              {
+                "lineHeight": "32px",
+                "letterSpacing": "-0.02em",
+                "fontWeight": "600"
+              }
+            ],
+            "label-lg": [
+              "13px",
+              {
+                "lineHeight": "18px",
+                "fontWeight": "500"
+              }
+            ],
+            "body-lg": [
+              "15px",
+              {
+                "lineHeight": "22px",
+                "fontWeight": "400"
+              }
+            ],
+            "metric-md": [
+              "14px",
+              {
+                "lineHeight": "20px",
+                "fontWeight": "500"
+              }
+            ],
+            "body-sm": [
+              "12px",
+              {
+                "lineHeight": "18px",
+                "fontWeight": "400"
+              }
+            ],
+            "headline-lg-mobile": [
+              "22px",
+              {
+                "lineHeight": "28px",
+                "letterSpacing": "-0.02em",
+                "fontWeight": "600"
+              }
+            ],
+            "body-md": [
+              "14px",
+              {
+                "lineHeight": "20px",
+                "fontWeight": "400"
+              }
+            ],
+            "headline-md": [
+              "20px",
+              {
+                "lineHeight": "28px",
+                "letterSpacing": "-0.015em",
+                "fontWeight": "600"
+              }
+            ],
+            "headline-sm": [
+              "16px",
+              {
+                "lineHeight": "24px",
+                "letterSpacing": "-0.01em",
+                "fontWeight": "600"
+              }
+            ]
+          }
+        },
+      },
+    }
+  </script>
+<style>
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+    .material-symbols-outlined {
+      font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 20;
+    }
+  </style>
+</head>
+<body class="bg-background text-on-background font-body-md text-body-md antialiased min-h-screen flex flex-col">
+<!-- TopNavBar -->
+<header class="sticky top-0 z-50 w-full bg-surface-container-lowest dark:bg-inverse-surface shadow-sm dark:shadow-none">
+<div class="w-full flex items-center justify-between px-6 h-14 max-w-7xl mx-auto">
+<div class="flex items-center gap-8">
+<div class="flex items-center gap-2.5">
+<div class="w-7 h-7 rounded-lg bg-primary-container flex items-center justify-center text-on-primary">
+<span class="material-symbols-outlined text-[18px]">candlestick_chart</span>
+</div>
+<span class="text-headline-md font-headline-md text-on-surface dark:text-inverse-on-surface font-bold tracking-tight">Fluke · A股多平台数据引擎</span>
+</div>
+<nav class="hidden md:flex items-center gap-6 h-14">
+<a class="text-label-lg font-label-lg text-on-surface-variant dark:text-surface-variant pb-1 hover:text-on-surface transition-colors flex items-center h-full" href="#">数据抓取与调度</a>
+<a class="text-label-lg font-label-lg text-primary dark:text-inverse-primary font-bold border-b-2 border-primary dark:border-inverse-primary pb-1 flex items-center h-full" href="#">K线与行情分析</a>
+</nav>
+</div>
+<div class="flex items-center gap-3">
+<div class="hidden sm:flex items-center gap-2 px-2.5 py-1 rounded-full bg-secondary-container/40 text-on-secondary-container border border-secondary/20">
+<span class="w-1.5 h-1.5 rounded-full bg-secondary animate-pulse"></span>
+<span class="font-metric-sm text-metric-sm tabular-nums">定时调度运行中 15:30</span>
+</div>
+<button class="h-8 px-3 rounded-lg bg-primary-container text-on-primary text-label-lg font-label-lg flex items-center gap-1.5 hover:bg-primary active:scale-[0.98] transition-all duration-150" id="refresh-btn">
+<span class="material-symbols-outlined text-[16px]">refresh</span>
+<span>刷新行情</span>
+</button>
+</div>
+</div>
+</header>
+<!-- Main Workspace -->
+<div class="flex-1 w-full max-w-7xl mx-auto px-6 py-5 flex gap-4">
+<!-- Left Sidebar: 股票池与自选股列表 (280px fixed) -->
+<aside class="w-[280px] shrink-0 bg-surface-container-lowest border border-outline-variant/60 rounded-xl shadow-sm flex flex-col overflow-hidden self-start sticky top-[76px]">
+<div class="p-3 border-b border-outline-variant/50">
+<div class="flex items-center justify-between mb-2.5">
+<h2 class="font-headline-sm text-headline-sm text-on-surface">股票池与自选股</h2>
+<span class="font-metric-sm text-metric-sm text-on-surface-variant bg-surface-container-low px-1.5 py-0.5 rounded">7 只</span>
+</div>
+<div class="relative">
+<span class="material-symbols-outlined text-[16px] text-on-surface-variant absolute left-2.5 top-1/2 -translate-y-1/2">search</span>
+<input class="w-full h-8 pl-8 pr-2.5 text-body-sm font-body-sm bg-surface-container-lowest border border-outline-variant rounded-lg text-on-surface placeholder:text-outline focus:outline-none focus:border-primary-container focus:ring-2 focus:ring-primary-container/15" id="stock-search" placeholder="搜索代码 / 简称 (如 600519)" type="text"/>
+</div>
+</div>
+<!-- Column Headers -->
+<div class="grid grid-cols-12 px-3 py-2 bg-surface-container-low/60 border-b border-outline-variant/50 text-label-sm font-label-sm text-on-surface-variant">
+<div class="col-span-5">名称 / 代码</div>
+<div class="col-span-4 text-right">最新价</div>
+<div class="col-span-3 text-right">涨跌幅</div>
+</div>
+<!-- Scrollable Stock List -->
+<div class="divide-y divide-outline-variant/40 max-h-[calc(100vh-220px)] overflow-y-auto" id="stock-list">
+<!-- Row 1: Selected Active -->
+<button class="stock-row w-full grid grid-cols-12 items-center px-3 py-2.5 text-left bg-primary-fixed/40 border-l-2 border-primary transition-colors" data-code="600519.SH">
+<div class="col-span-5 min-w-0">
+<div class="font-label-lg text-label-lg text-on-surface font-semibold truncate">贵州茅台</div>
+<div class="font-metric-sm text-metric-sm text-on-surface-variant tabular-nums">600519.SH</div>
+</div>
+<div class="col-span-4 text-right font-metric-md text-metric-md text-error tabular-nums font-semibold">1,582.00</div>
+<div class="col-span-3 text-right font-metric-sm text-metric-sm text-error tabular-nums font-medium">+2.35%</div>
+</button>
+<!-- Row 2 -->
+<button class="stock-row w-full grid grid-cols-12 items-center px-3 py-2.5 text-left hover:bg-surface-container-low/70 border-l-2 border-transparent transition-colors" data-code="300750.SZ">
+<div class="col-span-5 min-w-0">
+<div class="font-label-lg text-label-lg text-on-surface truncate">宁德时代</div>
+<div class="font-metric-sm text-metric-sm text-on-surface-variant tabular-nums">300750.SZ</div>
+</div>
+<div class="col-span-4 text-right font-metric-md text-metric-md text-error tabular-nums font-medium">268.40</div>
+<div class="col-span-3 text-right font-metric-sm text-metric-sm text-error tabular-nums font-medium">+3.18%</div>
+</button>
+<!-- Row 3 -->
+<button class="stock-row w-full grid grid-cols-12 items-center px-3 py-2.5 text-left hover:bg-surface-container-low/70 border-l-2 border-transparent transition-colors" data-code="000001.SZ">
+<div class="col-span-5 min-w-0">
+<div class="font-label-lg text-label-lg text-on-surface truncate">平安银行</div>
+<div class="font-metric-sm text-metric-sm text-on-surface-variant tabular-nums">000001.SZ</div>
+</div>
+<div class="col-span-4 text-right font-metric-md text-metric-md text-secondary tabular-nums font-medium">11.48</div>
+<div class="col-span-3 text-right font-metric-sm text-metric-sm text-secondary tabular-nums font-medium">-0.86%</div>
+</button>
+<!-- Row 4 -->
+<button class="stock-row w-full grid grid-cols-12 items-center px-3 py-2.5 text-left hover:bg-surface-container-low/70 border-l-2 border-transparent transition-colors" data-code="601318.SH">
+<div class="col-span-5 min-w-0">
+<div class="font-label-lg text-label-lg text-on-surface truncate">中国平安</div>
+<div class="font-metric-sm text-metric-sm text-on-surface-variant tabular-nums">601318.SH</div>
+</div>
+<div class="col-span-4 text-right font-metric-md text-metric-md text-error tabular-nums font-medium">56.20</div>
+<div class="col-span-3 text-right font-metric-sm text-metric-sm text-error tabular-nums font-medium">+1.12%</div>
+</button>
+<!-- Row 5 -->
+<button class="stock-row w-full grid grid-cols-12 items-center px-3 py-2.5 text-left hover:bg-surface-container-low/70 border-l-2 border-transparent transition-colors" data-code="002594.SZ">
+<div class="col-span-5 min-w-0">
+<div class="font-label-lg text-label-lg text-on-surface truncate">比亚迪</div>
+<div class="font-metric-sm text-metric-sm text-on-surface-variant tabular-nums">002594.SZ</div>
+</div>
+<div class="col-span-4 text-right font-metric-md text-metric-md text-secondary tabular-nums font-medium">289.50</div>
+<div class="col-span-3 text-right font-metric-sm text-metric-sm text-secondary tabular-nums font-medium">-0.45%</div>
+</button>
+<!-- Row 6 -->
+<button class="stock-row w-full grid grid-cols-12 items-center px-3 py-2.5 text-left hover:bg-surface-container-low/70 border-l-2 border-transparent transition-colors" data-code="600036.SH">
+<div class="col-span-5 min-w-0">
+<div class="font-label-lg text-label-lg text-on-surface truncate">招商银行</div>
+<div class="font-metric-sm text-metric-sm text-on-surface-variant tabular-nums">600036.SH</div>
+</div>
+<div class="col-span-4 text-right font-metric-md text-metric-md text-error tabular-nums font-medium">38.92</div>
+<div class="col-span-3 text-right font-metric-sm text-metric-sm text-error tabular-nums font-medium">+0.62%</div>
+</button>
+<!-- Row 7 -->
+<button class="stock-row w-full grid grid-cols-12 items-center px-3 py-2.5 text-left hover:bg-surface-container-low/70 border-l-2 border-transparent transition-colors" data-code="688981.SH">
+<div class="col-span-5 min-w-0">
+<div class="font-label-lg text-label-lg text-on-surface truncate">中芯国际</div>
+<div class="font-metric-sm text-metric-sm text-on-surface-variant tabular-nums">688981.SH</div>
+</div>
+<div class="col-span-4 text-right font-metric-md text-metric-md text-error tabular-nums font-medium">94.15</div>
+<div class="col-span-3 text-right font-metric-sm text-metric-sm text-error tabular-nums font-medium">+4.50%</div>
+</button>
+</div>
+</aside>
+<!-- Main Content Workspace -->
+<main class="flex-1 min-w-0 flex flex-col gap-4">
+<!-- 1. Top Stock Quote Summary Card -->
+<section class="bg-surface-container-lowest border border-outline-variant/60 rounded-xl shadow-sm p-4">
+<div class="flex flex-wrap items-center justify-between gap-4">
+<!-- Left: Identity + Hero Price -->
+<div class="flex flex-wrap items-center gap-6">
+<div>
+<div class="flex items-center gap-2">
+<h1 class="font-headline-lg text-headline-lg text-on-surface">贵州茅台</h1>
+<span class="font-metric-md text-metric-md text-on-surface-variant tabular-nums">600519.SH</span>
+<span class="px-2 py-0.5 rounded bg-surface-container-low text-on-surface-variant text-label-sm font-label-sm">上交所</span>
+<span class="px-2 py-0.5 rounded bg-primary-fixed/60 text-on-primary-fixed-variant text-label-sm font-label-sm">白酒概念</span>
+</div>
+<div class="flex items-baseline gap-3 mt-1">
+<span class="font-metric-lg text-metric-lg text-error tabular-nums">¥1,582.00</span>
+<span class="font-metric-md text-metric-md text-error tabular-nums">+36.32 (+2.35%)</span>
+</div>
+</div>
+</div>
+<!-- Right: Intraday Stats Grid + Sync Button -->
+<div class="flex flex-wrap items-center gap-5">
+<div class="grid grid-cols-4 gap-x-5 gap-y-2 text-body-sm font-body-sm">
+<div>
+<span class="text-on-surface-variant block text-label-sm font-label-sm">今开</span>
+<span class="font-metric-md text-metric-md text-error tabular-nums">1,550.00</span>
+</div>
+<div>
+<span class="text-on-surface-variant block text-label-sm font-label-sm">最高</span>
+<span class="font-metric-md text-metric-md text-error tabular-nums">1,591.50</span>
+</div>
+<div>
+<span class="text-on-surface-variant block text-label-sm font-label-sm">最低</span>
+<span class="font-metric-md text-metric-md text-secondary tabular-nums">1,546.20</span>
+</div>
+<div>
+<span class="text-on-surface-variant block text-label-sm font-label-sm">昨收</span>
+<span class="font-metric-md text-metric-md text-on-surface tabular-nums">1,545.68</span>
+</div>
+<div>
+<span class="text-on-surface-variant block text-label-sm font-label-sm">成交量</span>
+<span class="font-metric-md text-metric-md text-on-surface tabular-nums">3.42万手</span>
+</div>
+<div>
+<span class="text-on-surface-variant block text-label-sm font-label-sm">成交额</span>
+<span class="font-metric-md text-metric-md text-on-surface tabular-nums">53.80亿</span>
+</div>
+<div class="col-span-2">
+<span class="text-on-surface-variant block text-label-sm font-label-sm">数据源</span>
+<span class="inline-flex items-center gap-1 font-label-lg text-label-lg text-on-surface">
+<span class="w-1.5 h-1.5 rounded-full bg-secondary"></span>
+                  东方财富
+                </span>
+</div>
+</div>
+<button class="h-8 px-3 rounded-lg bg-surface-container-lowest border border-outline-variant text-on-surface text-label-lg font-label-lg flex items-center gap-1.5 hover:bg-surface-container-low active:scale-[0.98] transition-all">
+<span class="material-symbols-outlined text-[16px] text-primary">sync</span>
+<span>同步最新K线</span>
+</button>
+</div>
+</div>
+</section>
+<!-- 2. K-Line Chart Card -->
+<section class="bg-surface-container-lowest border border-outline-variant/60 rounded-xl shadow-sm p-4 flex flex-col gap-3">
+<!-- Toolbar Row -->
+<div class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-outline-variant/50">
+<div class="flex flex-wrap items-center gap-3">
+<!-- Period Tabs -->
+<div class="inline-flex items-center bg-surface-container-low p-0.5 rounded-lg border border-outline-variant/50">
+<button class="period-tab px-2.5 py-1 rounded text-label-lg font-label-lg bg-surface-container-lowest text-primary shadow-sm font-semibold">日线</button>
+<button class="period-tab px-2.5 py-1 rounded text-label-lg font-label-lg text-on-surface-variant hover:text-on-surface">周线</button>
+<button class="period-tab px-2.5 py-1 rounded text-label-lg font-label-lg text-on-surface-variant hover:text-on-surface">月线</button>
+</div>
+<!-- Adjust Segmented Pills -->
+<div class="inline-flex items-center bg-surface-container-low p-0.5 rounded-lg border border-outline-variant/50">
+<button class="adjust-pill px-2.5 py-1 rounded text-label-lg font-label-lg bg-surface-container-lowest text-primary shadow-sm font-semibold">前复权 QFQ</button>
+<button class="adjust-pill px-2.5 py-1 rounded text-label-lg font-label-lg text-on-surface-variant hover:text-on-surface">后复权 HFQ</button>
+<button class="adjust-pill px-2.5 py-1 rounded text-label-lg font-label-lg text-on-surface-variant hover:text-on-surface">不复权</button>
+</div>
+<!-- MA Indicator Toggles -->
+<div class="flex items-center gap-2.5 pl-1">
+<button class="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-surface-container-low/70 text-metric-sm font-metric-sm text-on-surface">
+<span class="w-2 h-2 rounded-full bg-primary-container"></span>
+<span>MA5</span>
+</button>
+<button class="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-surface-container-low/70 text-metric-sm font-metric-sm text-on-surface">
+<span class="w-2 h-2 rounded-full bg-tertiary-fixed-dim"></span>
+<span>MA10</span>
+</button>
+<button class="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-surface-container-low/70 text-metric-sm font-metric-sm text-on-surface">
+<span class="w-2 h-2 rounded-full bg-primary"></span>
+<span>MA20</span>
+</button>
+<button class="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-surface-container-low/70 text-metric-sm font-metric-sm text-on-surface">
+<span class="w-2 h-2 rounded-full bg-secondary"></span>
+<span>MA60</span>
+</button>
+</div>
+</div>
+<!-- Date Window Pills -->
+<div class="inline-flex items-center bg-surface-container-low p-0.5 rounded-lg border border-outline-variant/50">
+<button class="window-pill px-2.5 py-1 rounded text-label-lg font-label-lg text-on-surface-variant hover:text-on-surface">近3月</button>
+<button class="window-pill px-2.5 py-1 rounded text-label-lg font-label-lg bg-surface-container-lowest text-primary shadow-sm font-semibold">近6月</button>
+<button class="window-pill px-2.5 py-1 rounded text-label-lg font-label-lg text-on-surface-variant hover:text-on-surface">近1年</button>
+<button class="window-pill px-2.5 py-1 rounded text-label-lg font-label-lg text-on-surface-variant hover:text-on-surface">全部</button>
+</div>
+</div>
+<!-- Main Chart Canvas -->
+<div class="relative w-full bg-surface-container-lowest rounded-lg border border-outline-variant/40 p-2">
+<!-- Floating OHLCV Tooltip -->
+<div class="absolute top-3 left-3 z-10 bg-surface-container-lowest/95 backdrop-blur-sm border border-outline-variant rounded-lg px-3 py-1.5 shadow-sm flex flex-wrap items-center gap-3 font-metric-sm text-metric-sm tabular-nums">
+<span class="text-on-surface font-semibold">2026-12-16</span>
+<span class="text-on-surface-variant">开 <span class="text-on-surface">1550.00</span></span>
+<span class="text-on-surface-variant">高 <span class="text-error">1591.50</span></span>
+<span class="text-on-surface-variant">低 <span class="text-secondary">1546.20</span></span>
+<span class="text-on-surface-variant">收 <span class="text-error font-semibold">1582.00</span></span>
+<span class="text-on-surface-variant">涨 <span class="text-error font-semibold">+2.35%</span></span>
+</div>
+<!-- SVG Candlestick + MA + Volume Chart -->
+<svg aria-label="贵州茅台 K线与成交量图表" class="w-full h-[360px] select-none" role="img" viewbox="0 0 920 380">
+<!-- Horizontal Grid Lines -->
+<g stroke="#e2e7ff" stroke-dasharray="3 3" stroke-width="1">
+<line x1="20" x2="855" y1="40" y2="40"></line>
+<line x1="20" x2="855" y1="95" y2="95"></line>
+<line x1="20" x2="855" y1="150" y2="150"></line>
+<line x1="20" x2="855" y1="205" y2="205"></line>
+<line x1="20" x2="855" y1="260" y2="260"></line>
+</g>
+<!-- Divider between Price & Volume -->
+<line stroke="#c3c6d7" stroke-width="1" x1="20" x2="855" y1="275" y2="275"></line>
+<!-- Right-aligned Price Axis -->
+<g fill="#434655" font-family="JetBrains Mono" font-size="11" text-anchor="start">
+<text x="862" y="44">1,620.00</text>
+<text x="862" y="99">1,580.00</text>
+<text x="862" y="154">1,540.00</text>
+<text x="862" y="209">1,500.00</text>
+<text x="862" y="264">1,460.00</text>
+<text x="862" y="340">3.42万手</text>
+</g>
+<!-- Crosshair Cursor -->
+<g stroke="#737686" stroke-dasharray="4 4" stroke-width="1">
+<line x1="795" x2="795" y1="20" y2="355"></line>
+<line x1="20" x2="855" y1="92" y2="92"></line>
+</g>
+<!-- Crosshair Price Badge -->
+<rect fill="#2563eb" height="18" rx="3" width="60" x="858" y="82"></rect>
+<text fill="#ffffff" font-family="JetBrains Mono" font-size="10" font-weight="600" x="862" y="95">1,582.00</text>
+<!-- Candlesticks (Up: #ba1a1a, Down: #006c49) -->
+<g id="candles">
+<!-- Sample realistic 26-bar sequence -->
+<line stroke="#006c49" stroke-width="1.5" x1="45" x2="45" y1="185" y2="230"></line><rect fill="#006c49" height="22" rx="1" width="12" x="39" y="195"></rect>
+<line stroke="#ba1a1a" stroke-width="1.5" x1="75" x2="75" y1="190" y2="235"></line><rect fill="#ba1a1a" height="20" rx="1" width="12" x="69" y="200"></rect>
+<line stroke="#ba1a1a" stroke-width="1.5" x1="105" x2="105" y1="175" y2="215"></line><rect fill="#ba1a1a" height="22" rx="1" width="12" x="99" y="182"></rect>
+<line stroke="#006c49" stroke-width="1.5" x1="135" x2="135" y1="168" y2="205"></line><rect fill="#006c49" height="18" rx="1" width="12" x="129" y="176"></rect>
+<line stroke="#ba1a1a" stroke-width="1.5" x1="165" x2="165" y1="172" y2="210"></line><rect fill="#ba1a1a" height="20" rx="1" width="12" x="159" y="180"></rect>
+<line stroke="#ba1a1a" stroke-width="1.5" x1="195" x2="195" y1="155" y2="195"></line><rect fill="#ba1a1a" height="24" rx="1" width="12" x="189" y="162"></rect>
+<line stroke="#006c49" stroke-width="1.5" x1="225" x2="225" y1="150" y2="188"></line><rect fill="#006c49" height="16" rx="1" width="12" x="219" y="158"></rect>
+<line stroke="#006c49" stroke-width="1.5" x1="255" x2="255" y1="160" y2="202"></line><rect fill="#006c49" height="22" rx="1" width="12" x="249" y="168"></rect>
+<line stroke="#ba1a1a" stroke-width="1.5" x1="285" x2="285" y1="165" y2="205"></line><rect fill="#ba1a1a" height="20" rx="1" width="12" x="279" y="172"></rect>
+<line stroke="#ba1a1a" stroke-width="1.5" x1="315" x2="315" y1="145" y2="185"></line><rect fill="#ba1a1a" height="25" rx="1" width="12" x="309" y="152"></rect>
+<line stroke="#ba1a1a" stroke-width="1.5" x1="345" x2="345" y1="138" y2="175"></line><rect fill="#ba1a1a" height="18" rx="1" width="12" x="339" y="144"></rect>
+<line stroke="#006c49" stroke-width="1.5" x1="375" x2="375" y1="142" y2="180"></line><rect fill="#006c49" height="20" rx="1" width="12" x="369" y="148"></rect>
+<line stroke="#006c49" stroke-width="1.5" x1="405" x2="405" y1="152" y2="192"></line><rect fill="#006c49" height="22" rx="1" width="12" x="399" y="160"></rect>
+<line stroke="#ba1a1a" stroke-width="1.5" x1="435" x2="435" y1="150" y2="188"></line><rect fill="#ba1a1a" height="18" rx="1" width="12" x="429" y="158"></rect>
+<line stroke="#ba1a1a" stroke-width="1.5" x1="465" x2="465" y1="135" y2="172"></line><rect fill="#ba1a1a" height="22" rx="1" width="12" x="459" y="142"></rect>
+<line stroke="#ba1a1a" stroke-width="1.5" x1="495" x2="495" y1="125" y2="162"></line><rect fill="#ba1a1a" height="20" rx="1" width="12" x="489" y="132"></rect>
+<line stroke="#006c49" stroke-width="1.5" x1="525" x2="525" y1="128" y2="168"></line><rect fill="#006c49" height="20" rx="1" width="12" x="519" y="136"></rect>
+<line stroke="#ba1a1a" stroke-width="1.5" x1="555" x2="555" y1="132" y2="170"></line><rect fill="#ba1a1a" height="18" rx="1" width="12" x="549" y="140"></rect>
+<line stroke="#ba1a1a" stroke-width="1.5" x1="585" x2="585" y1="118" y2="155"></line><rect fill="#ba1a1a" height="22" rx="1" width="12" x="579" y="124"></rect>
+<line stroke="#006c49" stroke-width="1.5" x1="615" x2="615" y1="110" y2="148"></line><rect fill="#006c49" height="18" rx="1" width="12" x="609" y="118"></rect>
+<line stroke="#006c49" stroke-width="1.5" x1="645" x2="645" y1="115" y2="152"></line><rect fill="#006c49" height="20" rx="1" width="12" x="639" y="122"></rect>
+<line stroke="#ba1a1a" stroke-width="1.5" x1="675" x2="675" y1="108" y2="145"></line><rect fill="#ba1a1a" height="22" rx="1" width="12" x="669" y="114"></rect>
+<line stroke="#ba1a1a" stroke-width="1.5" x1="705" x2="705" y1="98" y2="135"></line><rect fill="#ba1a1a" height="20" rx="1" width="12" x="699" y="104"></rect>
+<line stroke="#006c49" stroke-width="1.5" x1="735" x2="735" y1="95" y2="130"></line><rect fill="#006c49" height="16" rx="1" width="12" x="729" y="102"></rect>
+<line stroke="#ba1a1a" stroke-width="1.5" x1="765" x2="765" y1="88" y2="124"></line><rect fill="#ba1a1a" height="18" rx="1" width="12" x="759" y="96"></rect>
+<!-- Active Latest Bar: 2026-12-16 -->
+<line stroke="#ba1a1a" stroke-width="1.5" x1="795" x2="795" y1="74" y2="128"></line><rect fill="#ba1a1a" height="32" rx="1" width="12" x="789" y="84"></rect>
+</g>
+<!-- Moving Average Lines -->
+<polyline fill="none" points="45,204 105,190 165,186 225,168 285,178 345,152 405,164 465,148 525,144 585,130 645,128 705,112 765,102 795,94" stroke="#2563eb" stroke-width="1.5"></polyline>
+<polyline fill="none" points="45,212 105,200 165,194 225,178 285,184 345,164 405,170 465,158 525,152 585,140 645,136 705,124 765,114 795,108" stroke="#ffb95f" stroke-width="1.5"></polyline>
+<polyline fill="none" points="45,220 105,210 165,204 225,192 285,192 345,178 405,180 465,170 525,164 585,154 645,148 705,138 765,128 795,122" stroke="#004ac6" stroke-opacity="0.7" stroke-width="1.5"></polyline>
+<polyline fill="none" points="45,234 105,228 165,222 225,216 285,212 345,204 405,200 465,194 525,188 585,180 645,174 705,166 765,158 795,154" stroke="#006c49" stroke-opacity="0.7" stroke-width="1.5"></polyline>
+<!-- Volume Sub-chart Bars -->
+<g id="volume-bars" opacity="0.85">
+<rect fill="#006c49" height="30" rx="1" width="12" x="39" y="325"></rect>
+<rect fill="#ba1a1a" height="25" rx="1" width="12" x="69" y="330"></rect>
+<rect fill="#ba1a1a" height="37" rx="1" width="12" x="99" y="318"></rect>
+<rect fill="#006c49" height="23" rx="1" width="12" x="129" y="332"></rect>
+<rect fill="#ba1a1a" height="27" rx="1" width="12" x="159" y="328"></rect>
+<rect fill="#ba1a1a" height="43" rx="1" width="12" x="189" y="312"></rect>
+<rect fill="#006c49" height="21" rx="1" width="12" x="219" y="334"></rect>
+<rect fill="#006c49" height="29" rx="1" width="12" x="249" y="326"></rect>
+<rect fill="#ba1a1a" height="25" rx="1" width="12" x="279" y="330"></rect>
+<rect fill="#ba1a1a" height="47" rx="1" width="12" x="309" y="308"></rect>
+<rect fill="#ba1a1a" height="33" rx="1" width="12" x="339" y="322"></rect>
+<rect fill="#006c49" height="26" rx="1" width="12" x="369" y="329"></rect>
+<rect fill="#006c49" height="30" rx="1" width="12" x="399" y="325"></rect>
+<rect fill="#ba1a1a" height="24" rx="1" width="12" x="429" y="331"></rect>
+<rect fill="#ba1a1a" height="39" rx="1" width="12" x="459" y="316"></rect>
+<rect fill="#ba1a1a" height="45" rx="1" width="12" x="489" y="310"></rect>
+<rect fill="#006c49" height="27" rx="1" width="12" x="519" y="328"></rect>
+<rect fill="#ba1a1a" height="29" rx="1" width="12" x="549" y="326"></rect>
+<rect fill="#ba1a1a" height="41" rx="1" width="12" x="579" y="314"></rect>
+<rect fill="#006c49" height="25" rx="1" width="12" x="609" y="330"></rect>
+<rect fill="#006c49" height="29" rx="1" width="12" x="639" y="326"></rect>
+<rect fill="#ba1a1a" height="37" rx="1" width="12" x="669" y="318"></rect>
+<rect fill="#ba1a1a" height="43" rx="1" width="12" x="699" y="312"></rect>
+<rect fill="#006c49" height="23" rx="1" width="12" x="729" y="332"></rect>
+<rect fill="#ba1a1a" height="35" rx="1" width="12" x="759" y="320"></rect>
+<rect fill="#ba1a1a" height="60" rx="1" width="12" x="789" y="295"></rect>
+</g>
+<!-- Timeline Axis -->
+<g fill="#737686" font-family="JetBrains Mono" font-size="10" text-anchor="middle">
+<text x="45" y="372">2026-07-01</text>
+<text x="195" y="372">2026-08-12</text>
+<text x="345" y="372">2026-09-22</text>
+<text x="495" y="372">2026-10-30</text>
+<text x="645" y="372">2026-11-24</text>
+<text x="795" y="372">2026-12-16</text>
+</g>
+</svg>
+</div>
+</section>
+<!-- 3. Bottom Two-Column Intelligence Cards -->
+<section class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+<!-- Left Card: 概念板块涨跌 -->
+<div class="bg-surface-container-lowest border border-outline-variant/60 rounded-xl shadow-sm p-4">
+<div class="flex items-center justify-between mb-3">
+<h2 class="font-headline-sm text-headline-sm text-on-surface">概念板块涨跌</h2>
+<span class="font-body-sm text-body-sm text-on-surface-variant">今日资金净流向</span>
+</div>
+<div class="overflow-x-auto">
+<table class="w-full text-left border-collapse">
+<thead>
+<tr class="border-b border-outline-variant/60 text-label-sm font-label-sm text-on-surface-variant">
+<th class="py-2 font-semibold">板块名称</th>
+<th class="py-2 text-right font-semibold">涨跌幅</th>
+<th class="py-2 text-right font-semibold">领涨股</th>
+<th class="py-2 text-right font-semibold">主力净流入</th>
+</tr>
+</thead>
+<tbody class="divide-y divide-outline-variant/40 text-body-sm font-body-sm">
+<tr class="h-10 hover:bg-surface-container-low/50">
+<td class="font-label-lg text-label-lg text-on-surface">算力概念</td>
+<td class="text-right font-metric-md text-metric-md text-error tabular-nums font-semibold">+4.12%</td>
+<td class="text-right text-on-surface-variant">中科曙光 <span class="font-metric-sm text-error">+7.85%</span></td>
+<td class="text-right font-metric-sm text-metric-sm text-error tabular-nums">+28.45亿</td>
+</tr>
+<tr class="h-10 hover:bg-surface-container-low/50">
+<td class="font-label-lg text-label-lg text-on-surface">白酒概念</td>
+<td class="text-right font-metric-md text-metric-md text-error tabular-nums font-semibold">+2.18%</td>
+<td class="text-right text-on-surface-variant">贵州茅台 <span class="font-metric-sm text-error">+2.35%</span></td>
+<td class="text-right font-metric-sm text-metric-sm text-error tabular-nums">+14.20亿</td>
+</tr>
+<tr class="h-10 hover:bg-surface-container-low/50">
+<td class="font-label-lg text-label-lg text-on-surface">固态电池</td>
+<td class="text-right font-metric-md text-metric-md text-error tabular-nums font-semibold">+1.65%</td>
+<td class="text-right text-on-surface-variant">宁德时代 <span class="font-metric-sm text-error">+3.18%</span></td>
+<td class="text-right font-metric-sm text-metric-sm text-error tabular-nums">+9.82亿</td>
+</tr>
+<tr class="h-10 hover:bg-surface-container-low/50">
+<td class="font-label-lg text-label-lg text-on-surface">半导体</td>
+<td class="text-right font-metric-md text-metric-md text-secondary tabular-nums font-semibold">-0.74%</td>
+<td class="text-right text-on-surface-variant">中芯国际 <span class="font-metric-sm text-error">+4.50%</span></td>
+<td class="text-right font-metric-sm text-metric-sm text-secondary tabular-nums">-6.15亿</td>
+</tr>
+</tbody>
+</table>
+</div>
+</div>
+<!-- Right Card: 市场热度排行 -->
+<div class="bg-surface-container-lowest border border-outline-variant/60 rounded-xl shadow-sm p-4">
+<div class="flex items-center justify-between mb-3">
+<h2 class="font-headline-sm text-headline-sm text-on-surface">市场热度排行</h2>
+<span class="font-body-sm text-body-sm text-on-surface-variant">全市场实时人气</span>
+</div>
+<div class="divide-y divide-outline-variant/40">
+<!-- Rank 1 -->
+<div class="h-10 flex items-center justify-between gap-3">
+<div class="flex items-center gap-2.5 min-w-0 w-36">
+<span class="w-5 h-5 rounded bg-error text-on-error font-metric-sm text-metric-sm flex items-center justify-center font-semibold">1</span>
+<div class="truncate">
+<span class="font-label-lg text-label-lg text-on-surface">中芯国际</span>
+<span class="font-metric-sm text-metric-sm text-on-surface-variant ml-1">688981</span>
+</div>
+</div>
+<div class="flex-1 max-w-[160px] flex items-center gap-2">
+<div class="flex-1 h-1.5 bg-surface-container-low rounded-full overflow-hidden">
+<div class="h-full bg-error rounded-full" style="width: 96%"></div>
+</div>
+<span class="font-metric-sm text-metric-sm text-on-surface-variant tabular-nums w-8 text-right">96</span>
+</div>
+<span class="font-metric-md text-metric-md text-error tabular-nums font-semibold w-16 text-right">+4.50%</span>
+</div>
+<!-- Rank 2 -->
+<div class="h-10 flex items-center justify-between gap-3">
+<div class="flex items-center gap-2.5 min-w-0 w-36">
+<span class="w-5 h-5 rounded bg-tertiary-container text-on-tertiary font-metric-sm text-metric-sm flex items-center justify-center font-semibold">2</span>
+<div class="truncate">
+<span class="font-label-lg text-label-lg text-on-surface">宁德时代</span>
+<span class="font-metric-sm text-metric-sm text-on-surface-variant ml-1">300750</span>
+</div>
+</div>
+<div class="flex-1 max-w-[160px] flex items-center gap-2">
+<div class="flex-1 h-1.5 bg-surface-container-low rounded-full overflow-hidden">
+<div class="h-full bg-primary-container rounded-full" style="width: 88%"></div>
+</div>
+<span class="font-metric-sm text-metric-sm text-on-surface-variant tabular-nums w-8 text-right">88</span>
+</div>
+<span class="font-metric-md text-metric-md text-error tabular-nums font-semibold w-16 text-right">+3.18%</span>
+</div>
+<!-- Rank 3 -->
+<div class="h-10 flex items-center justify-between gap-3">
+<div class="flex items-center gap-2.5 min-w-0 w-36">
+<span class="w-5 h-5 rounded bg-primary-container text-on-primary font-metric-sm text-metric-sm flex items-center justify-center font-semibold">3</span>
+<div class="truncate">
+<span class="font-label-lg text-label-lg text-on-surface">贵州茅台</span>
+<span class="font-metric-sm text-metric-sm text-on-surface-variant ml-1">600519</span>
+</div>
+</div>
+<div class="flex-1 max-w-[160px] flex items-center gap-2">
+<div class="flex-1 h-1.5 bg-surface-container-low rounded-full overflow-hidden">
+<div class="h-full bg-primary-container rounded-full" style="width: 82%"></div>
+</div>
+<span class="font-metric-sm text-metric-sm text-on-surface-variant tabular-nums w-8 text-right">82</span>
+</div>
+<span class="font-metric-md text-metric-md text-error tabular-nums font-semibold w-16 text-right">+2.35%</span>
+</div>
+<!-- Rank 4 -->
+<div class="h-10 flex items-center justify-between gap-3">
+<div class="flex items-center gap-2.5 min-w-0 w-36">
+<span class="w-5 h-5 rounded bg-surface-container-high text-on-surface-variant font-metric-sm text-metric-sm flex items-center justify-center font-semibold">4</span>
+<div class="truncate">
+<span class="font-label-lg text-label-lg text-on-surface">比亚迪</span>
+<span class="font-metric-sm text-metric-sm text-on-surface-variant ml-1">002594</span>
+</div>
+</div>
+<div class="flex-1 max-w-[160px] flex items-center gap-2">
+<div class="flex-1 h-1.5 bg-surface-container-low rounded-full overflow-hidden">
+<div class="h-full bg-outline rounded-full" style="width: 74%"></div>
+</div>
+<span class="font-metric-sm text-metric-sm text-on-surface-variant tabular-nums w-8 text-right">74</span>
+</div>
+<span class="font-metric-md text-metric-md text-secondary tabular-nums font-semibold w-16 text-right">-0.45%</span>
+</div>
+</div>
+</div>
+</section>
+</main>
+</div>
+<script>
+    // Stock list selection
+    const stockRows = document.querySelectorAll('.stock-row');
+    stockRows.forEach(row => {
+      row.addEventListener('click', () => {
+        stockRows.forEach(r => {
+          r.classList.remove('bg-primary-fixed/40', 'border-primary');
+          r.classList.add('border-transparent');
+        });
+        row.classList.add('bg-primary-fixed/40', 'border-primary');
+        row.classList.remove('border-transparent');
+      });
+    });
+
+    // Search filter
+    const searchInput = document.getElementById('stock-search');
+    searchInput.addEventListener('input', (e) => {
+      const q = e.target.value.trim().toLowerCase();
+      stockRows.forEach(row => {
+        const text = row.textContent.toLowerCase();
+        row.style.display = text.includes(q) ? '' : 'none';
+      });
+    });
+
+    // Segmented button group helper
+    function bindSegmented(selector) {
+      const btns = document.querySelectorAll(selector);
+      btns.forEach(btn => {
+        btn.addEventListener('click', () => {
+          btns.forEach(b => {
+            b.classList.remove('bg-surface-container-lowest', 'text-primary', 'shadow-sm', 'font-semibold');
+            b.classList.add('text-on-surface-variant');
+          });
+          btn.classList.add('bg-surface-container-lowest', 'text-primary', 'shadow-sm', 'font-semibold');
+          btn.classList.remove('text-on-surface-variant');
+        });
+      });
+    }
+    bindSegmented('.period-tab');
+    bindSegmented('.adjust-pill');
+    bindSegmented('.window-pill');
+  </script>
+</body></html>

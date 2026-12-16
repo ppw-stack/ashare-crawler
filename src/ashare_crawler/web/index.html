@@ -3,360 +3,1615 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>股票多平台数据爬取与管理平台</title>
-  <script src="https://cdn.tailwindcss.com"></script>
+  <title>Fluke · 股票多平台数据爬取与管理平台</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet" />
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            "background": "#f8fafc",
+            "surface": "#faf8ff",
+            "surface-container-lowest": "#ffffff",
+            "surface-container-low": "#f1f5f9",
+            "surface-container": "#e2e8f0",
+            "on-surface": "#0f172a",
+            "on-surface-variant": "#475569",
+            "outline": "#94a3b8",
+            "outline-variant": "#e2e8f0",
+            "primary": "#004ac6",
+            "primary-container": "#2563eb",
+            "primary-fixed": "#dbeafe",
+            "on-primary": "#ffffff",
+            "on-primary-fixed-variant": "#1d4ed8",
+            "secondary": "#16a34a",
+            "secondary-container": "#dcfce7",
+            "on-secondary-container": "#15803d",
+            "tertiary": "#b45309",
+            "tertiary-fixed": "#fef3c7",
+            "on-tertiary-fixed-variant": "#92400e",
+            "up": "#dc2626",
+            "up-bg": "#fee2e2",
+            "down": "#16a34a",
+            "down-bg": "#dcfce7"
+          },
+          fontFamily: {
+            sans: ["Inter", "-apple-system", "BlinkMacSystemFont", "PingFang SC", "Microsoft YaHei", "sans-serif"],
+            mono: ["JetBrains Mono", "ui-monospace", "SFMono-Regular", "Menlo", "monospace"]
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body { font-family: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+    .material-symbols-outlined {
+      font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 20;
+      font-size: 18px;
+      line-height: 1;
+      vertical-align: middle;
+    }
+    @keyframes spin-slow { to { transform: rotate(360deg); } }
+    .animate-spin-once { animation: spin-slow 0.7s linear infinite; }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 3px; }
+    ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+  </style>
 </head>
-<body class="bg-slate-50 text-slate-900 min-h-screen">
-  <div class="max-w-7xl mx-auto px-4 py-6 space-y-6">
-    <!-- Header -->
-    <header class="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-4">
-      <div>
-        <h1 class="text-2xl font-bold text-slate-900">股票多平台数据爬取与管理平台</h1>
-        <p class="text-sm text-slate-500">东方财富 · 新浪财经 · 腾讯财经 · 雪球 · 同花顺 | DuckDB + Parquet | 日/周/月线 &amp; 均线</p>
-      </div>
-      <button onclick="refreshAll()" class="px-3.5 py-1.5 rounded-md bg-white hover:bg-slate-100 text-sm font-medium text-slate-700 border border-slate-300 shadow-sm transition">
-        刷新状态
-      </button>
-    </header>
+<body class="bg-background text-on-surface min-h-screen antialiased flex flex-col selection:bg-primary-fixed selection:text-primary">
 
-    <!-- Storage Stats -->
-    <section class="grid grid-cols-2 md:grid-cols-4 gap-4" id="stats-cards">
-      <div class="bg-white border border-slate-200 rounded-lg p-4 shadow-sm">
-        <div class="text-xs text-slate-500">股票池数量</div>
-        <div class="text-2xl font-semibold text-slate-900 mt-1" id="stat-stocks">-</div>
+  <!-- Top Navigation Header -->
+  <header class="sticky top-0 z-50 w-full bg-surface-container-lowest border-b border-outline-variant shadow-sm">
+    <div class="w-full max-w-[1440px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
+      <!-- Brand -->
+      <div class="flex items-center gap-3 min-w-0">
+        <div class="w-8 h-8 rounded-lg bg-primary-container flex items-center justify-center text-on-primary shrink-0 shadow-sm">
+          <span class="material-symbols-outlined text-[19px]">candlestick_chart</span>
+        </div>
+        <div class="flex items-baseline gap-2.5 min-w-0">
+          <span class="text-[17px] font-bold tracking-tight text-on-surface truncate">Fluke · A股多平台数据引擎</span>
+          <span class="hidden xl:inline-block text-[11px] font-medium text-on-surface-variant bg-surface-container-low px-2 py-0.5 rounded border border-outline-variant">股票多平台数据爬取与管理平台 · DuckDB + Parquet</span>
+        </div>
       </div>
-      <div class="bg-white border border-slate-200 rounded-lg p-4 shadow-sm">
-        <div class="text-xs text-slate-500">Parquet K线条数</div>
-        <div class="text-2xl font-semibold text-slate-900 mt-1" id="stat-klines">-</div>
+
+      <!-- Segmented Page Tabs -->
+      <nav class="flex items-center gap-1 sm:gap-2 bg-surface-container-low p-1 rounded-lg border border-outline-variant shrink-0">
+        <button id="nav-scraping" onclick="switchPage('scraping')" type="button"
+          class="px-3 py-1 rounded-md text-[13px] font-semibold transition-all flex items-center gap-1.5 bg-surface-container-lowest text-primary shadow-sm">
+          <span class="material-symbols-outlined text-[16px]">cloud_sync</span>
+          <span>数据抓取与调度</span>
+        </button>
+        <button id="nav-kline" onclick="switchPage('kline')" type="button"
+          class="px-3 py-1 rounded-md text-[13px] font-medium transition-all flex items-center gap-1.5 text-on-surface-variant hover:text-on-surface">
+          <span class="material-symbols-outlined text-[16px]">monitoring</span>
+          <span>K线与行情分析</span>
+        </button>
+      </nav>
+
+      <!-- Right Controls -->
+      <div class="flex items-center gap-2.5 shrink-0">
+        <div id="health-pill" class="hidden md:flex items-center gap-2 px-2.5 py-1 rounded-full bg-secondary-container/60 text-on-secondary-container border border-secondary/20">
+          <span class="relative flex h-2 w-2">
+            <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-secondary opacity-75"></span>
+            <span class="relative inline-flex rounded-full h-2 w-2 bg-secondary"></span>
+          </span>
+          <span class="font-mono text-[11px] font-medium tabular-nums" id="health-pill-text">DuckDB + Parquet 就绪</span>
+        </div>
+        <button id="global-refresh-btn" onclick="refreshCurrentPage()" type="button"
+          class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-surface-container-lowest border border-outline-variant text-on-surface text-[13px] font-medium hover:bg-surface-container-low active:scale-[0.98] transition-all shadow-sm">
+          <span class="material-symbols-outlined text-[16px] text-on-surface-variant" id="refresh-icon">refresh</span>
+          <span class="hidden sm:inline">刷新状态</span>
+        </button>
       </div>
-      <div class="bg-white border border-slate-200 rounded-lg p-4 shadow-sm">
-        <div class="text-xs text-slate-500">实时快照缓存</div>
-        <div class="text-2xl font-semibold text-slate-900 mt-1" id="stat-snaps">-</div>
+    </div>
+  </header>
+
+  <!-- ==================== VIEW 1: 数据抓取与调度 ==================== -->
+  <main id="view-scraping" class="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-5 space-y-5">
+
+    <!-- Section 1: Storage KPI Strip -->
+    <section aria-label="存储引擎概览" class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div class="bg-surface-container-lowest border border-outline-variant rounded-xl p-4 shadow-sm hover:border-outline transition-colors">
+        <div class="flex items-center justify-between mb-1.5">
+          <span class="text-[12px] font-semibold text-on-surface-variant">股票池数量</span>
+          <span class="material-symbols-outlined text-primary-container">database</span>
+        </div>
+        <div class="flex items-baseline gap-1.5">
+          <span class="font-mono text-[24px] font-semibold text-on-surface tabular-nums" id="stat-stocks">-</span>
+          <span class="text-[12px] text-on-surface-variant">只</span>
+        </div>
+        <p class="text-[11px] text-on-surface-variant mt-1">沪深京全市场标的</p>
       </div>
-      <div class="bg-white border border-slate-200 rounded-lg p-4 shadow-sm">
-        <div class="text-xs text-slate-500">概念板块数量</div>
-        <div class="text-2xl font-semibold text-slate-900 mt-1" id="stat-boards">-</div>
+
+      <div class="bg-surface-container-lowest border border-outline-variant rounded-xl p-4 shadow-sm hover:border-outline transition-colors">
+        <div class="flex items-center justify-between mb-1.5">
+          <span class="text-[12px] font-semibold text-on-surface-variant">Parquet K线条数</span>
+          <span class="material-symbols-outlined text-primary-container">candlestick_chart</span>
+        </div>
+        <div class="flex items-baseline gap-1.5">
+          <span class="font-mono text-[24px] font-semibold text-on-surface tabular-nums" id="stat-klines">-</span>
+          <span class="text-[12px] text-on-surface-variant">条</span>
+        </div>
+        <p class="text-[11px] text-on-surface-variant mt-1 font-mono truncate" id="stat-parquet-dir">Parquet 分区存储</p>
+      </div>
+
+      <div class="bg-surface-container-lowest border border-outline-variant rounded-xl p-4 shadow-sm hover:border-outline transition-colors">
+        <div class="flex items-center justify-between mb-1.5">
+          <span class="text-[12px] font-semibold text-on-surface-variant">实时快照缓存</span>
+          <span class="material-symbols-outlined text-secondary">bolt</span>
+        </div>
+        <div class="flex items-baseline gap-1.5">
+          <span class="font-mono text-[24px] font-semibold text-on-surface tabular-nums" id="stat-snaps">-</span>
+          <span class="text-[12px] text-on-surface-variant">条</span>
+        </div>
+        <p class="text-[11px] text-on-surface-variant mt-1 font-mono tabular-nums" id="stat-updated">等待加载...</p>
+      </div>
+
+      <div class="bg-surface-container-lowest border border-outline-variant rounded-xl p-4 shadow-sm hover:border-outline transition-colors">
+        <div class="flex items-center justify-between mb-1.5">
+          <span class="text-[12px] font-semibold text-on-surface-variant">概念板块数量</span>
+          <span class="material-symbols-outlined text-tertiary">category</span>
+        </div>
+        <div class="flex items-baseline gap-1.5">
+          <span class="font-mono text-[24px] font-semibold text-on-surface tabular-nums" id="stat-boards">-</span>
+          <span class="text-[12px] text-on-surface-variant">个</span>
+        </div>
+        <p class="text-[11px] text-on-surface-variant mt-1">含概念板块与热度排行</p>
       </div>
     </section>
 
-    <!-- Providers & Sync Controls -->
-    <section class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-      <!-- Providers Health -->
-      <div class="bg-white border border-slate-200 rounded-lg p-4 shadow-sm">
-        <h2 class="text-base font-semibold text-slate-900 mb-3">数据源健康与主备熔断状态</h2>
+    <!-- Section 2: 7:5 Two-Column Core Workbench -->
+    <section class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+
+      <!-- Left (7 cols): Providers Health & Failover -->
+      <div class="lg:col-span-7 bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm overflow-hidden">
+        <div class="px-5 py-3.5 border-b border-outline-variant flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <span class="material-symbols-outlined text-primary-container">dns</span>
+            <h2 class="text-[15px] font-semibold text-on-surface">数据源健康与主备熔断状态</h2>
+          </div>
+          <span class="font-mono text-[11px] text-on-surface-variant bg-surface-container-low px-2 py-0.5 rounded border border-outline-variant" id="providers-summary">5 个接入源 · 自动故障转移</span>
+        </div>
         <div class="overflow-x-auto">
-          <table class="w-full text-sm text-left">
-            <thead class="text-xs text-slate-500 border-b border-slate-200">
-              <tr>
-                <th class="py-2">平台</th>
-                <th class="py-2">状态</th>
-                <th class="py-2">请求/成功/失败</th>
-                <th class="py-2">最近错误</th>
+          <table class="w-full text-left border-collapse">
+            <thead>
+              <tr class="border-b border-outline-variant bg-surface-container-low/70 text-[11px] font-semibold text-on-surface-variant">
+                <th class="py-2.5 px-4">平台</th>
+                <th class="py-2.5 px-3">熔断状态</th>
+                <th class="py-2.5 px-3">支持能力</th>
+                <th class="py-2.5 px-3 text-right">请求 / 成功 / 失败</th>
+                <th class="py-2.5 px-4">最近错误</th>
               </tr>
             </thead>
-            <tbody id="providers-tbody" class="divide-y divide-slate-100"></tbody>
+            <tbody id="providers-tbody" class="divide-y divide-outline-variant text-[13px]">
+              <tr><td colspan="5" class="py-8 text-center text-on-surface-variant text-xs">加载数据源状态中...</td></tr>
+            </tbody>
           </table>
         </div>
       </div>
 
-      <!-- Sync Console -->
-      <div class="bg-white border border-slate-200 rounded-lg p-4 shadow-sm space-y-3">
-        <h2 class="text-base font-semibold text-slate-900">同步控制台</h2>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
-          <div>
-            <label class="block text-xs text-slate-500 mb-1">股票代码（逗号分隔）</label>
-            <input id="sync-symbols" type="text" value="600519.SH,000001.SZ" class="w-full bg-white border border-slate-300 rounded-md px-2.5 py-1.5 text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500" />
+      <!-- Right (5 cols): Manual Sync Trigger -->
+      <div class="lg:col-span-5 bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm p-5 space-y-4">
+        <div class="flex items-center justify-between border-b border-outline-variant pb-3">
+          <div class="flex items-center gap-2">
+            <span class="material-symbols-outlined text-primary-container">play_circle</span>
+            <h2 class="text-[15px] font-semibold text-on-surface">手动同步任务触发器</h2>
           </div>
+          <span class="font-mono text-[11px] text-on-surface-variant">POST /api/sync/trigger</span>
+        </div>
+
+        <!-- Action Pills -->
+        <div>
+          <label class="block text-[11px] font-semibold text-on-surface-variant mb-1.5">任务类型</label>
+          <div class="grid grid-cols-4 gap-1.5 bg-surface-container-low p-1 rounded-lg border border-outline-variant" id="sync-action-group">
+            <button type="button" data-action="kline" onclick="selectSyncAction('kline')"
+              class="sync-action-btn py-1.5 px-2 rounded-md text-[12px] font-semibold bg-surface-container-lowest text-primary shadow-sm transition-all">K线数据</button>
+            <button type="button" data-action="stock_list" onclick="selectSyncAction('stock_list')"
+              class="sync-action-btn py-1.5 px-2 rounded-md text-[12px] font-medium text-on-surface-variant hover:text-on-surface transition-all">股票列表</button>
+            <button type="button" data-action="realtime" onclick="selectSyncAction('realtime')"
+              class="sync-action-btn py-1.5 px-2 rounded-md text-[12px] font-medium text-on-surface-variant hover:text-on-surface transition-all">实时行情</button>
+            <button type="button" data-action="boards" onclick="selectSyncAction('boards')"
+              class="sync-action-btn py-1.5 px-2 rounded-md text-[12px] font-medium text-on-surface-variant hover:text-on-surface transition-all">板块热度</button>
+          </div>
+        </div>
+
+        <!-- Symbols -->
+        <div id="field-symbols">
+          <div class="flex items-center justify-between mb-1">
+            <label for="sync-symbols" class="text-[11px] font-semibold text-on-surface-variant">标的代码（逗号分隔）</label>
+            <div class="flex items-center gap-1.5">
+              <button type="button" onclick="fillSyncSymbols('600519.SH, 000001.SZ')"
+                class="text-[11px] text-on-surface-variant hover:text-primary px-1.5 py-0.5 rounded bg-surface-container-low border border-outline-variant transition">示例标的</button>
+              <button type="button" onclick="fillSyncSymbols('ALL')"
+                class="text-[11px] text-primary hover:bg-primary-fixed/80 px-1.5 py-0.5 rounded bg-primary-fixed/50 font-medium transition">全部股票 ALL</button>
+            </div>
+          </div>
+          <input id="sync-symbols" type="text" value="600519.SH, 000001.SZ" placeholder="例如: 600519.SH, 000001.SZ 或 ALL"
+            class="w-full h-9 px-3 rounded-lg border border-outline-variant bg-surface-container-lowest font-mono text-[13px] text-on-surface focus:outline-none focus:border-primary-container focus:ring-2 focus:ring-primary-container/15" />
+        </div>
+
+        <!-- K-line Only Options -->
+        <div id="field-kline-options" class="space-y-3.5">
+          <!-- Periods & Adjust -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block text-[11px] font-semibold text-on-surface-variant mb-1.5">周期多选</label>
+              <div class="flex items-center gap-2">
+                <label class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-outline-variant bg-surface-container-low/40 text-[12px] cursor-pointer hover:bg-surface-container-low">
+                  <input type="checkbox" class="sync-period rounded text-primary-container focus:ring-primary-container" value="1d" checked />
+                  <span>日线</span>
+                </label>
+                <label class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-outline-variant bg-surface-container-low/40 text-[12px] cursor-pointer hover:bg-surface-container-low">
+                  <input type="checkbox" class="sync-period rounded text-primary-container focus:ring-primary-container" value="1w" checked />
+                  <span>周线</span>
+                </label>
+                <label class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-outline-variant bg-surface-container-low/40 text-[12px] cursor-pointer hover:bg-surface-container-low">
+                  <input type="checkbox" class="sync-period rounded text-primary-container focus:ring-primary-container" value="1M" />
+                  <span>月线</span>
+                </label>
+              </div>
+            </div>
+            <div>
+              <label class="block text-[11px] font-semibold text-on-surface-variant mb-1.5">复权方式（单次存储1份）</label>
+              <div class="grid grid-cols-3 gap-1 bg-surface-container-low p-0.5 rounded-lg border border-outline-variant">
+                <button type="button" data-adjust="qfq" onclick="selectSyncAdjust('qfq')"
+                  class="sync-adjust-btn py-1.5 rounded text-[11px] font-semibold bg-surface-container-lowest text-primary shadow-sm">前复权</button>
+                <button type="button" data-adjust="hfq" onclick="selectSyncAdjust('hfq')"
+                  class="sync-adjust-btn py-1.5 rounded text-[11px] font-medium text-on-surface-variant hover:text-on-surface">后复权</button>
+                <button type="button" data-adjust="none" onclick="selectSyncAdjust('none')"
+                  class="sync-adjust-btn py-1.5 rounded text-[11px] font-medium text-on-surface-variant hover:text-on-surface">不复权</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Date Range -->
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label for="sync-start-date" class="block text-[11px] font-semibold text-on-surface-variant mb-1">开始日期（可选）</label>
+              <input id="sync-start-date" type="date"
+                class="w-full h-9 px-2.5 rounded-lg border border-outline-variant bg-surface-container-lowest font-mono text-[12px] text-on-surface focus:outline-none focus:border-primary-container focus:ring-2 focus:ring-primary-container/15" />
+            </div>
+            <div>
+              <label for="sync-end-date" class="block text-[11px] font-semibold text-on-surface-variant mb-1">结束日期（可选）</label>
+              <input id="sync-end-date" type="date"
+                class="w-full h-9 px-2.5 rounded-lg border border-outline-variant bg-surface-container-lowest font-mono text-[12px] text-on-surface focus:outline-none focus:border-primary-container focus:ring-2 focus:ring-primary-container/15" />
+            </div>
+          </div>
+        </div>
+
+        <!-- Provider & Strategy Toggles -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
           <div>
-            <label class="block text-xs text-slate-500 mb-1">复权方式</label>
-            <select id="sync-adjust" class="w-full bg-white border border-slate-300 rounded-md px-2.5 py-1.5 text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500">
-              <option value="qfq" selected>前复权 (qfq)</option>
-              <option value="hfq">后复权 (hfq)</option>
-              <option value="none">不复权 (none)</option>
+            <label for="sync-provider" class="block text-[11px] font-semibold text-on-surface-variant mb-1">首选数据源</label>
+            <select id="sync-provider"
+              class="w-full h-9 px-2.5 rounded-lg border border-outline-variant bg-surface-container-lowest text-[12px] text-on-surface focus:outline-none focus:border-primary-container focus:ring-2 focus:ring-primary-container/15">
+              <option value="">自动故障转移（推荐）</option>
+              <option value="eastmoney">东方财富 (eastmoney)</option>
+              <option value="sina">新浪财经 (sina)</option>
+              <option value="tencent">腾讯财经 (tencent)</option>
+              <option value="xueqiu">雪球 (xueqiu)</option>
+              <option value="ths">同花顺 (ths)</option>
             </select>
           </div>
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12px] text-on-surface-variant pb-1.5">
+            <label class="inline-flex items-center gap-1.5 cursor-pointer" title="从上次断点增量拉取">
+              <input id="sync-incremental" type="checkbox" checked class="rounded text-primary-container focus:ring-primary-container" />
+              <span>增量同步</span>
+            </label>
+            <label class="inline-flex items-center gap-1.5 cursor-pointer" title="按年份从近到远倒序回补日线历史">
+              <input id="sync-reverse" type="checkbox" class="rounded text-primary-container focus:ring-primary-container" />
+              <span>倒序回补</span>
+            </label>
+            <label class="inline-flex items-center gap-1.5 cursor-pointer" title="提交到后台异步执行并立即返回">
+              <input id="sync-background" type="checkbox" class="rounded text-primary-container focus:ring-primary-container" />
+              <span>后台异步</span>
+            </label>
+          </div>
         </div>
-        <div class="flex flex-wrap items-center gap-4 text-sm text-slate-700">
-          <span class="text-xs text-slate-500">K线周期:</span>
-          <label class="inline-flex items-center gap-1"><input type="checkbox" class="sync-period accent-blue-600" value="1d" checked /> 日线 (1d)</label>
-          <label class="inline-flex items-center gap-1"><input type="checkbox" class="sync-period accent-blue-600" value="1w" checked /> 周线 (1w)</label>
-          <label class="inline-flex items-center gap-1"><input type="checkbox" class="sync-period accent-blue-600" value="1M" checked /> 月线 (1M)</label>
-        </div>
-        <div class="flex flex-wrap gap-2 pt-1">
-          <button onclick="triggerSync('kline')" class="px-3 py-1.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium shadow-sm transition">同步 K 线</button>
-          <button onclick="triggerSync('realtime')" class="px-3 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium shadow-sm transition">抓取实时快照</button>
-          <button onclick="triggerSync('stock_list')" class="px-3 py-1.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 text-sm transition">同步股票池</button>
-          <button onclick="triggerSync('boards')" class="px-3 py-1.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 text-sm transition">同步板块/热度</button>
-        </div>
-        <div id="sync-msg" class="text-xs text-slate-600 min-h-[1.25rem]"></div>
+
+        <!-- Primary CTA -->
+        <button id="sync-submit-btn" onclick="triggerSync()" type="button"
+          class="w-full h-10 rounded-lg bg-primary-container hover:bg-primary text-on-primary text-[13px] font-semibold shadow-sm active:scale-[0.99] transition-all flex items-center justify-center gap-2">
+          <span class="material-symbols-outlined text-[18px]">rocket_launch</span>
+          <span id="sync-submit-label">立即执行同步任务</span>
+        </button>
+
+        <!-- Result Banner -->
+        <div id="sync-msg" class="hidden rounded-lg px-3 py-2 text-[12px] font-mono break-all"></div>
       </div>
     </section>
 
-    <!-- Data Browser Tabs -->
-    <section class="bg-white border border-slate-200 rounded-lg p-4 shadow-sm space-y-4">
-      <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
-        <div class="flex gap-2">
-          <button onclick="switchTab('kline')" id="tab-kline" class="px-3 py-1.5 rounded-md text-sm font-medium bg-blue-600 text-white">K线与均线</button>
-          <button onclick="switchTab('realtime')" id="tab-realtime" class="px-3 py-1.5 rounded-md text-sm font-medium bg-slate-100 text-slate-700 hover:bg-slate-200">实时快照</button>
-          <button onclick="switchTab('boards')" id="tab-boards" class="px-3 py-1.5 rounded-md text-sm font-medium bg-slate-100 text-slate-700 hover:bg-slate-200">板块与热度</button>
-          <button onclick="switchTab('jobs')" id="tab-jobs" class="px-3 py-1.5 rounded-md text-sm font-medium bg-slate-100 text-slate-700 hover:bg-slate-200">同步任务</button>
+    <!-- Section 3: Sync Jobs Queue & Logs -->
+    <section class="bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-outline-variant flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center gap-2">
+          <span class="material-symbols-outlined text-primary-container">receipt_long</span>
+          <h2 class="text-[15px] font-semibold text-on-surface">同步任务执行队列与日志</h2>
+          <span class="font-mono text-[11px] text-on-surface-variant bg-surface-container-low px-2 py-0.5 rounded" id="jobs-count-badge">0 条</span>
+        </div>
+        <div class="flex flex-wrap items-center gap-2.5">
+          <div class="inline-flex items-center bg-surface-container-low p-0.5 rounded-lg border border-outline-variant text-[12px]">
+            <button type="button" onclick="setJobFilter('all')" data-filter="all" class="job-filter-btn px-2.5 py-1 rounded bg-surface-container-lowest text-primary font-semibold shadow-sm">全部</button>
+            <button type="button" onclick="setJobFilter('running')" data-filter="running" class="job-filter-btn px-2.5 py-1 rounded text-on-surface-variant hover:text-on-surface">运行中</button>
+            <button type="button" onclick="setJobFilter('completed')" data-filter="completed" class="job-filter-btn px-2.5 py-1 rounded text-on-surface-variant hover:text-on-surface">已完成</button>
+            <button type="button" onclick="setJobFilter('failed')" data-filter="failed" class="job-filter-btn px-2.5 py-1 rounded text-on-surface-variant hover:text-on-surface">失败</button>
+          </div>
+          <div class="relative">
+            <span class="material-symbols-outlined text-[15px] text-outline absolute left-2.5 top-1/2 -translate-y-1/2">search</span>
+            <input id="jobs-search" oninput="renderJobs()" type="text" placeholder="搜索 Job ID / 类型 / 详情"
+              class="h-8 pl-8 pr-3 w-48 sm:w-56 rounded-lg border border-outline-variant bg-surface-container-lowest text-[12px] text-on-surface placeholder:text-outline focus:outline-none focus:border-primary-container" />
+          </div>
         </div>
       </div>
-
-      <!-- K-line Panel -->
-      <div id="panel-kline" class="space-y-3">
-        <div class="flex flex-wrap gap-2 items-center text-sm">
-          <input id="q-symbol" type="text" value="600519.SH" placeholder="股票代码 e.g. 600519.SH" class="bg-white border border-slate-300 rounded-md px-2.5 py-1.5 w-40 text-slate-900" />
-          <select id="q-period" class="bg-white border border-slate-300 rounded-md px-2.5 py-1.5 text-slate-900">
-            <option value="1d">日线 (1d)</option>
-            <option value="1w">周线 (1w)</option>
-            <option value="1M">月线 (1M)</option>
-          </select>
-          <select id="q-adjust" class="bg-white border border-slate-300 rounded-md px-2.5 py-1.5 text-slate-900">
-            <option value="qfq">前复权 (qfq)</option>
-            <option value="hfq">后复权 (hfq)</option>
-            <option value="none">不复权 (none)</option>
-          </select>
-          <input id="q-ma" type="text" value="5,10,20,60" placeholder="均线周期" class="bg-white border border-slate-300 rounded-md px-2.5 py-1.5 w-36 text-slate-900" />
-          <button onclick="loadKline()" class="px-3.5 py-1.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium">查询</button>
-        </div>
-        <div class="overflow-x-auto max-h-96">
-          <table class="w-full text-xs text-right">
-            <thead class="text-slate-500 border-b border-slate-200 sticky top-0 bg-slate-50">
-              <tr>
-                <th class="py-2 px-1 text-left">日期</th>
-                <th class="py-2 px-1">开盘</th>
-                <th class="py-2 px-1">最高</th>
-                <th class="py-2 px-1">最低</th>
-                <th class="py-2 px-1">收盘</th>
-                <th class="py-2 px-1">涨跌幅%</th>
-                <th class="py-2 px-1 text-amber-600">MA5</th>
-                <th class="py-2 px-1 text-sky-600">MA10</th>
-                <th class="py-2 px-1 text-purple-600">MA20</th>
-                <th class="py-2 px-1 text-emerald-600">MA60</th>
-                <th class="py-2 px-1 text-left pl-3">来源</th>
-              </tr>
-            </thead>
-            <tbody id="kline-tbody" class="divide-y divide-slate-100"></tbody>
-          </table>
-        </div>
-      </div>
-
-      <!-- Realtime Panel -->
-      <div id="panel-realtime" class="hidden overflow-x-auto max-h-96">
-        <table class="w-full text-xs text-right">
-          <thead class="text-slate-500 border-b border-slate-200 bg-slate-50">
+      <div class="overflow-x-auto max-h-[380px]">
+        <table class="w-full text-left border-collapse">
+          <thead class="sticky top-0 z-10 bg-surface-container-low border-b border-outline-variant text-[11px] font-semibold text-on-surface-variant">
             <tr>
-              <th class="py-2 px-1 text-left">代码</th>
-              <th class="py-2 px-1 text-left">名称</th>
-              <th class="py-2 px-1">现价</th>
-              <th class="py-2 px-1">涨跌幅%</th>
-              <th class="py-2 px-1">换手%</th>
-              <th class="py-2 px-1">PE(TTM)</th>
-              <th class="py-2 px-1 text-left pl-3">时间</th>
-              <th class="py-2 px-1 text-left">来源</th>
+              <th class="py-2.5 px-4">任务 ID</th>
+              <th class="py-2.5 px-3">任务类型</th>
+              <th class="py-2.5 px-3">状态</th>
+              <th class="py-2.5 px-3 text-right">进度 (成功/总数)</th>
+              <th class="py-2.5 px-3">详情 / 写入信息</th>
+              <th class="py-2.5 px-3 text-right">耗时</th>
+              <th class="py-2.5 px-4 text-right">创建时间</th>
             </tr>
           </thead>
-          <tbody id="realtime-tbody" class="divide-y divide-slate-100"></tbody>
-        </table>
-      </div>
-
-      <!-- Boards Panel -->
-      <div id="panel-boards" class="hidden grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div class="overflow-x-auto max-h-96">
-          <h3 class="text-xs font-semibold text-slate-500 mb-2">概念板块</h3>
-          <table class="w-full text-xs text-left">
-            <thead class="text-slate-500 border-b border-slate-200 bg-slate-50">
-              <tr><th class="py-1.5 px-1">板块</th><th class="py-1.5 px-1 text-right">涨跌幅%</th><th class="py-1.5 px-1 pl-2">领涨股</th></tr>
-            </thead>
-            <tbody id="boards-tbody" class="divide-y divide-slate-100"></tbody>
-          </table>
-        </div>
-        <div class="overflow-x-auto max-h-96">
-          <h3 class="text-xs font-semibold text-slate-500 mb-2">个股热度榜</h3>
-          <table class="w-full text-xs text-left">
-            <thead class="text-slate-500 border-b border-slate-200 bg-slate-50">
-              <tr><th class="py-1.5 px-1">#</th><th class="py-1.5 px-1">代码</th><th class="py-1.5 px-1">名称</th><th class="py-1.5 px-1">来源</th></tr>
-            </thead>
-            <tbody id="heat-tbody" class="divide-y divide-slate-100"></tbody>
-          </table>
-        </div>
-      </div>
-
-      <!-- Jobs Panel -->
-      <div id="panel-jobs" class="hidden overflow-x-auto max-h-96">
-        <table class="w-full text-xs text-left">
-          <thead class="text-slate-500 border-b border-slate-200 bg-slate-50">
-            <tr>
-              <th class="py-2 px-1">Job ID</th>
-              <th class="py-2 px-1">类型</th>
-              <th class="py-2 px-1">状态</th>
-              <th class="py-2 px-1">进度</th>
-              <th class="py-2 px-1">详情</th>
-              <th class="py-2 px-1">创建时间</th>
-            </tr>
-          </thead>
-          <tbody id="jobs-tbody" class="divide-y divide-slate-100"></tbody>
+          <tbody id="jobs-tbody" class="divide-y divide-outline-variant text-[12px]">
+            <tr><td colspan="7" class="py-8 text-center text-on-surface-variant">加载任务记录中...</td></tr>
+          </tbody>
         </table>
       </div>
     </section>
+  </main>
+
+  <!-- ==================== VIEW 2: K线与行情分析 ==================== -->
+  <div id="view-kline" class="hidden flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-5 flex flex-col lg:flex-row gap-4">
+
+    <!-- Left Sidebar: 股票池与自选股列表 -->
+    <aside class="w-full lg:w-[280px] shrink-0 bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm flex flex-col overflow-hidden lg:self-start lg:sticky lg:top-[72px]">
+      <div class="p-3 border-b border-outline-variant space-y-2.5">
+        <div class="flex items-center justify-between">
+          <h2 class="text-[14px] font-semibold text-on-surface">股票池与自选股</h2>
+          <span class="font-mono text-[11px] text-on-surface-variant bg-surface-container-low px-1.5 py-0.5 rounded" id="sidebar-stock-count">-</span>
+        </div>
+        <div class="relative">
+          <span class="material-symbols-outlined text-[16px] text-outline absolute left-2.5 top-1/2 -translate-y-1/2">search</span>
+          <input id="stock-search" type="text" placeholder="搜索代码/简称，回车直达"
+            class="w-full h-8 pl-8 pr-2.5 text-[12px] bg-surface-container-lowest border border-outline-variant rounded-lg text-on-surface placeholder:text-outline focus:outline-none focus:border-primary-container focus:ring-2 focus:ring-primary-container/15" />
+        </div>
+      </div>
+      <div class="grid grid-cols-12 px-3 py-2 bg-surface-container-low/70 border-b border-outline-variant text-[11px] font-semibold text-on-surface-variant">
+        <div class="col-span-5">名称 / 代码</div>
+        <div class="col-span-4 text-right">最新价</div>
+        <div class="col-span-3 text-right">涨跌幅</div>
+      </div>
+      <div id="stock-list" class="divide-y divide-outline-variant/60 max-h-[260px] lg:max-h-[calc(100vh-230px)] overflow-y-auto">
+        <div class="p-6 text-center text-xs text-on-surface-variant">加载股票列表中...</div>
+      </div>
+    </aside>
+
+    <!-- Right Main Workspace -->
+    <main class="flex-1 min-w-0 flex flex-col gap-4">
+
+      <!-- 1. Stock Quote Summary Card -->
+      <section class="bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm p-4">
+        <div class="flex flex-wrap items-center justify-between gap-4">
+          <!-- Identity & Hero Price -->
+          <div>
+            <div class="flex flex-wrap items-center gap-2">
+              <h1 class="text-[22px] font-bold text-on-surface tracking-tight" id="quote-name">贵州茅台</h1>
+              <span class="font-mono text-[14px] text-on-surface-variant tabular-nums" id="quote-symbol">600519.SH</span>
+              <span class="px-2 py-0.5 rounded bg-surface-container-low text-on-surface-variant text-[11px] font-medium" id="quote-market">上交所</span>
+              <span class="hidden px-2 py-0.5 rounded bg-primary-fixed text-on-primary-fixed-variant text-[11px] font-medium" id="quote-industry"></span>
+            </div>
+            <div class="flex items-baseline gap-3 mt-1">
+              <span class="font-mono text-[26px] font-semibold tabular-nums text-on-surface" id="quote-price">--</span>
+              <span class="font-mono text-[14px] font-medium tabular-nums text-on-surface-variant" id="quote-change">--</span>
+            </div>
+          </div>
+
+          <!-- Intraday Stats & Actions -->
+          <div class="flex flex-wrap items-center gap-4">
+            <div class="grid grid-cols-4 gap-x-5 gap-y-1.5 text-[12px]">
+              <div>
+                <span class="block text-[11px] text-on-surface-variant">今开</span>
+                <span class="font-mono font-medium tabular-nums" id="quote-open">-</span>
+              </div>
+              <div>
+                <span class="block text-[11px] text-on-surface-variant">最高</span>
+                <span class="font-mono font-medium tabular-nums" id="quote-high">-</span>
+              </div>
+              <div>
+                <span class="block text-[11px] text-on-surface-variant">最低</span>
+                <span class="font-mono font-medium tabular-nums" id="quote-low">-</span>
+              </div>
+              <div>
+                <span class="block text-[11px] text-on-surface-variant">昨收</span>
+                <span class="font-mono font-medium tabular-nums" id="quote-prev">-</span>
+              </div>
+              <div>
+                <span class="block text-[11px] text-on-surface-variant">成交量</span>
+                <span class="font-mono font-medium tabular-nums" id="quote-volume">-</span>
+              </div>
+              <div>
+                <span class="block text-[11px] text-on-surface-variant">成交额</span>
+                <span class="font-mono font-medium tabular-nums" id="quote-amount">-</span>
+              </div>
+              <div class="col-span-2">
+                <span class="block text-[11px] text-on-surface-variant">数据源 / 更新时间</span>
+                <span class="font-mono text-[11px] text-on-surface truncate block max-w-[170px]" id="quote-source">-</span>
+              </div>
+            </div>
+
+            <div class="flex items-center gap-2">
+              <button onclick="refreshCurrentQuote()" id="btn-refresh-quote" type="button"
+                class="h-8 px-3 rounded-lg bg-surface-container-lowest border border-outline-variant text-on-surface text-[12px] font-medium flex items-center gap-1.5 hover:bg-surface-container-low active:scale-[0.98] transition">
+                <span class="material-symbols-outlined text-[15px] text-secondary">bolt</span>
+                <span>刷新实时快照</span>
+              </button>
+              <button onclick="syncCurrentSymbolKline()" id="btn-sync-kline" type="button"
+                class="h-8 px-3 rounded-lg bg-primary-container hover:bg-primary text-on-primary text-[12px] font-medium flex items-center gap-1.5 active:scale-[0.98] transition shadow-sm">
+                <span class="material-symbols-outlined text-[15px]">sync</span>
+                <span>同步最新K线</span>
+              </button>
+            </div>
+          </div>
+        </div>
+        <div id="kline-action-toast" class="hidden mt-2.5 text-[12px] font-mono px-3 py-1.5 rounded-lg"></div>
+      </section>
+
+      <!-- 2. TradingView Lightweight Charts K-Line Card -->
+      <section class="bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm p-4 flex flex-col gap-3">
+        <!-- Toolbar -->
+        <div class="flex flex-wrap items-center justify-between gap-2.5 pb-3 border-b border-outline-variant">
+          <div class="flex flex-wrap items-center gap-2.5">
+            <!-- Period Tabs -->
+            <div class="inline-flex items-center bg-surface-container-low p-0.5 rounded-lg border border-outline-variant">
+              <button type="button" data-period="1d" onclick="setKlinePeriod('1d')" class="period-tab px-2.5 py-1 rounded text-[12px] font-semibold bg-surface-container-lowest text-primary shadow-sm">日线</button>
+              <button type="button" data-period="1w" onclick="setKlinePeriod('1w')" class="period-tab px-2.5 py-1 rounded text-[12px] font-medium text-on-surface-variant hover:text-on-surface">周线</button>
+              <button type="button" data-period="1M" onclick="setKlinePeriod('1M')" class="period-tab px-2.5 py-1 rounded text-[12px] font-medium text-on-surface-variant hover:text-on-surface">月线</button>
+            </div>
+
+            <!-- Adjust Pills -->
+            <div class="inline-flex items-center bg-surface-container-low p-0.5 rounded-lg border border-outline-variant">
+              <button type="button" data-adjust="qfq" onclick="setKlineAdjust('qfq')" class="adjust-pill px-2.5 py-1 rounded text-[12px] font-semibold bg-surface-container-lowest text-primary shadow-sm">前复权 QFQ</button>
+              <button type="button" data-adjust="hfq" onclick="setKlineAdjust('hfq')" class="adjust-pill px-2.5 py-1 rounded text-[12px] font-medium text-on-surface-variant hover:text-on-surface">后复权 HFQ</button>
+              <button type="button" data-adjust="none" onclick="setKlineAdjust('none')" class="adjust-pill px-2.5 py-1 rounded text-[12px] font-medium text-on-surface-variant hover:text-on-surface">不复权</button>
+            </div>
+
+            <!-- MA Toggles -->
+            <div class="flex items-center gap-1.5">
+              <button type="button" id="ma-toggle-5" onclick="toggleMA(5)"
+                class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-outline-variant bg-surface-container-low/70 font-mono text-[11px] font-medium text-on-surface transition">
+                <span class="w-2 h-2 rounded-full bg-[#2563eb]"></span>MA5
+              </button>
+              <button type="button" id="ma-toggle-10" onclick="toggleMA(10)"
+                class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-outline-variant bg-surface-container-low/70 font-mono text-[11px] font-medium text-on-surface transition">
+                <span class="w-2 h-2 rounded-full bg-[#f59e0b]"></span>MA10
+              </button>
+              <button type="button" id="ma-toggle-20" onclick="toggleMA(20)"
+                class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-outline-variant bg-surface-container-low/70 font-mono text-[11px] font-medium text-on-surface transition">
+                <span class="w-2 h-2 rounded-full bg-[#9333ea]"></span>MA20
+              </button>
+              <button type="button" id="ma-toggle-60" onclick="toggleMA(60)"
+                class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-outline-variant bg-surface-container-low/70 font-mono text-[11px] font-medium text-on-surface transition">
+                <span class="w-2 h-2 rounded-full bg-[#0d9488]"></span>MA60
+              </button>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-2">
+            <!-- Date Window Quick Zoom -->
+            <div class="inline-flex items-center bg-surface-container-low p-0.5 rounded-lg border border-outline-variant">
+              <button type="button" data-window="3m" onclick="setChartWindow('3m')" class="window-pill px-2 py-1 rounded text-[11px] font-medium text-on-surface-variant hover:text-on-surface">近3月</button>
+              <button type="button" data-window="6m" onclick="setChartWindow('6m')" class="window-pill px-2 py-1 rounded text-[11px] font-semibold bg-surface-container-lowest text-primary shadow-sm">近6月</button>
+              <button type="button" data-window="1y" onclick="setChartWindow('1y')" class="window-pill px-2 py-1 rounded text-[11px] font-medium text-on-surface-variant hover:text-on-surface">近1年</button>
+              <button type="button" data-window="all" onclick="setChartWindow('all')" class="window-pill px-2 py-1 rounded text-[11px] font-medium text-on-surface-variant hover:text-on-surface">全部</button>
+            </div>
+            <button type="button" onclick="toggleKlineTable()" id="btn-toggle-table"
+              class="h-7 px-2.5 rounded-lg border border-outline-variant bg-surface-container-lowest hover:bg-surface-container-low text-[11px] font-medium text-on-surface-variant flex items-center gap-1 transition">
+              <span class="material-symbols-outlined text-[14px]">table_rows</span>
+              <span>明细</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Chart Container with Floating Legend & Empty State -->
+        <div class="relative w-full h-[440px] bg-surface-container-lowest rounded-lg border border-outline-variant/70 overflow-hidden">
+          <!-- Floating OHLCV + MA Crosshair Legend -->
+          <div id="chart-legend" class="pointer-events-none absolute top-2.5 left-3 z-20 max-w-[calc(100%-84px)] bg-surface-container-lowest/90 backdrop-blur-sm border border-outline-variant/80 rounded-lg px-3 py-1.5 shadow-sm flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] tabular-nums">
+            <span class="text-on-surface-variant">悬停 K 线查看 OHLCV 与均线数值</span>
+          </div>
+
+          <!-- TradingView Lightweight Charts Mount Point -->
+          <div id="tv-chart-container" class="w-full h-full"></div>
+
+          <!-- Empty / Error State Overlay -->
+          <div id="chart-empty-overlay" class="hidden absolute inset-0 z-30 bg-surface-container-lowest/95 flex flex-col items-center justify-center gap-3 p-6 text-center">
+            <span class="material-symbols-outlined text-[36px] text-outline">candlestick_chart</span>
+            <div class="text-[14px] font-semibold text-on-surface" id="chart-empty-title">暂无本地 K 线数据</div>
+            <p class="text-[12px] text-on-surface-variant max-w-md" id="chart-empty-desc">当前标的与周期/复权组合尚未同步到本地 Parquet 存储。</p>
+            <button type="button" onclick="syncCurrentSymbolKline()"
+              class="mt-1 h-8 px-4 rounded-lg bg-primary-container hover:bg-primary text-on-primary text-[12px] font-medium flex items-center gap-1.5 shadow-sm transition">
+              <span class="material-symbols-outlined text-[15px]">sync</span>
+              <span>立即同步该标的 K 线</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Optional Collapsible OHLCV Raw Data Table -->
+        <div id="kline-table-wrapper" class="hidden border-t border-outline-variant pt-3">
+          <div class="overflow-x-auto max-h-72">
+            <table class="w-full text-[12px] text-right font-mono tabular-nums">
+              <thead class="text-[11px] text-on-surface-variant border-b border-outline-variant sticky top-0 bg-surface-container-low">
+                <tr>
+                  <th class="py-2 px-2 text-left font-sans">日期</th>
+                  <th class="py-2 px-2 font-sans">开盘</th>
+                  <th class="py-2 px-2 font-sans">最高</th>
+                  <th class="py-2 px-2 font-sans">最低</th>
+                  <th class="py-2 px-2 font-sans">收盘</th>
+                  <th class="py-2 px-2 font-sans">涨跌幅%</th>
+                  <th class="py-2 px-2 font-sans">成交量</th>
+                  <th class="py-2 px-2 text-[#2563eb]">MA5</th>
+                  <th class="py-2 px-2 text-[#f59e0b]">MA10</th>
+                  <th class="py-2 px-2 text-[#9333ea]">MA20</th>
+                  <th class="py-2 px-2 text-[#0d9488]">MA60</th>
+                  <th class="py-2 px-2 text-left font-sans">来源</th>
+                </tr>
+              </thead>
+              <tbody id="kline-tbody" class="divide-y divide-outline-variant/60"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. Bottom Two-Column Intelligence Cards -->
+      <section class="grid grid-cols-1 xl:grid-cols-2 gap-4">
+        <!-- Concept Boards -->
+        <div class="bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm overflow-hidden">
+          <div class="px-4 py-3 border-b border-outline-variant flex items-center justify-between">
+            <div class="flex items-center gap-2">
+              <span class="material-symbols-outlined text-primary-container text-[17px]">category</span>
+              <h3 class="text-[14px] font-semibold text-on-surface">概念板块涨跌</h3>
+            </div>
+            <button type="button" onclick="quickSyncBoards()" class="text-[11px] text-primary hover:underline font-medium">同步板块</button>
+          </div>
+          <div class="overflow-x-auto max-h-64">
+            <table class="w-full text-left border-collapse text-[12px]">
+              <thead class="sticky top-0 bg-surface-container-low text-[11px] font-semibold text-on-surface-variant border-b border-outline-variant">
+                <tr>
+                  <th class="py-2 px-4">板块名称</th>
+                  <th class="py-2 px-3 text-right">涨跌幅</th>
+                  <th class="py-2 px-3">领涨股</th>
+                  <th class="py-2 px-4 text-right">数据源</th>
+                </tr>
+              </thead>
+              <tbody id="boards-tbody" class="divide-y divide-outline-variant/60">
+                <tr><td colspan="4" class="py-6 text-center text-on-surface-variant">暂无板块数据</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Heat Ranks -->
+        <div class="bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm overflow-hidden">
+          <div class="px-4 py-3 border-b border-outline-variant flex items-center justify-between">
+            <div class="flex items-center gap-2">
+              <span class="material-symbols-outlined text-up text-[17px]">local_fire_department</span>
+              <h3 class="text-[14px] font-semibold text-on-surface">市场热度排行</h3>
+            </div>
+            <span class="text-[11px] text-on-surface-variant">点击标的切换K线</span>
+          </div>
+          <div class="overflow-x-auto max-h-64">
+            <table class="w-full text-left border-collapse text-[12px]">
+              <thead class="sticky top-0 bg-surface-container-low text-[11px] font-semibold text-on-surface-variant border-b border-outline-variant">
+                <tr>
+                  <th class="py-2 px-3 w-12 text-center">#</th>
+                  <th class="py-2 px-3">股票</th>
+                  <th class="py-2 px-3 text-right">热度 / 涨跌幅</th>
+                  <th class="py-2 px-4 text-right">来源</th>
+                </tr>
+              </thead>
+              <tbody id="heat-tbody" class="divide-y divide-outline-variant/60">
+                <tr><td colspan="4" class="py-6 text-center text-on-surface-variant">暂无热度数据</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
   </div>
 
   <script>
-    const fmt = (v, d = 2) => (v === null || v === undefined ? '-' : Number(v).toFixed(d));
+    // ==================== STATE ====================
+    const PROVIDER_LABELS = {
+      eastmoney: '东方财富',
+      sina: '新浪财经',
+      tencent: '腾讯财经',
+      xueqiu: '雪球',
+      ths: '同花顺'
+    };
 
-    async function refreshAll() {
-      await Promise.all([loadHealth(), loadProviders(), loadKline(), loadRealtime(), loadBoards(), loadJobs()]);
+    const CAP_LABELS = {
+      stock_list: '股票池',
+      kline: 'K线',
+      realtime: '实时',
+      adj_factor: '复权',
+      boards: '板块',
+      heat_rank: '热度'
+    };
+
+    const DEFAULT_STOCKS = [
+      { symbol: '600519.SH', name: '贵州茅台', market: 'SH', industry: '白酒' },
+      { symbol: '000001.SZ', name: '平安银行', market: 'SZ', industry: '银行' },
+      { symbol: '300750.SZ', name: '宁德时代', market: 'SZ', industry: '电池' },
+      { symbol: '601318.SH', name: '中国平安', market: 'SH', industry: '保险' },
+      { symbol: '002594.SZ', name: '比亚迪', market: 'SZ', industry: '汽车' },
+      { symbol: '600036.SH', name: '招商银行', market: 'SH', industry: '银行' }
+    ];
+
+    const state = {
+      page: 'scraping',
+      syncAction: 'kline',
+      syncAdjust: 'qfq',
+      jobFilter: 'all',
+      jobsCache: [],
+      realtimeMap: {},
+      stocksCache: [],
+      currentSymbol: '600519.SH',
+      currentStockMeta: { symbol: '600519.SH', name: '贵州茅台', market: 'SH', industry: '' },
+      klinePeriod: '1d',
+      klineAdjust: 'qfq',
+      chartWindow: '6m',
+      maVisible: { 5: true, 10: true, 20: true, 60: true },
+      klineItems: [],
+      klineByDate: {}
+    };
+
+    // TradingView Lightweight Charts handles
+    let tvChart = null;
+    let candleSeries = null;
+    let volumeSeries = null;
+    const maSeriesMap = {};
+    let chartResizeObserver = null;
+
+    // ==================== FORMATTERS ====================
+    const fmtNum = (v, d = 2) => (v === null || v === undefined || Number.isNaN(Number(v)) ? '-' : Number(v).toLocaleString('zh-CN', { minimumFractionDigits: d, maximumFractionDigits: d }));
+    const fmtInt = (v) => (v === null || v === undefined ? '-' : Number(v).toLocaleString('zh-CN'));
+    const fmtSignedPct = (v) => {
+      if (v === null || v === undefined || Number.isNaN(Number(v))) return '-';
+      const n = Number(v);
+      return `${n > 0 ? '+' : ''}${n.toFixed(2)}%`;
+    };
+    const fmtVolume = (v) => {
+      if (v === null || v === undefined || Number.isNaN(Number(v))) return '-';
+      const n = Number(v);
+      if (n >= 1e8) return (n / 1e8).toFixed(2) + '亿';
+      if (n >= 1e4) return (n / 1e4).toFixed(2) + '万';
+      return n.toFixed(0);
+    };
+    const fmtAmount = (v) => {
+      if (v === null || v === undefined || Number.isNaN(Number(v))) return '-';
+      const n = Number(v);
+      if (n >= 1e8) return (n / 1e8).toFixed(2) + '亿';
+      if (n >= 1e4) return (n / 1e4).toFixed(1) + '万';
+      return n.toFixed(0);
+    };
+    const marketName = (sym, market) => {
+      const m = (market || (sym.includes('.') ? sym.split('.')[1] : '')).toUpperCase();
+      if (m === 'SH') return '上交所';
+      if (m === 'SZ') return '深交所';
+      if (m === 'BJ') return '北交所';
+      return m || 'A股';
+    };
+    const pctColorClass = (v) => {
+      if (v === null || v === undefined || Number(v) === 0) return 'text-on-surface-variant';
+      return Number(v) > 0 ? 'text-up' : 'text-down';
+    };
+    const escapeHtml = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+    // ==================== NAVIGATION ====================
+    function switchPage(page) {
+      state.page = page;
+      document.getElementById('view-scraping').classList.toggle('hidden', page !== 'scraping');
+      document.getElementById('view-kline').classList.toggle('hidden', page !== 'kline');
+
+      const navScraping = document.getElementById('nav-scraping');
+      const navKline = document.getElementById('nav-kline');
+      const activeCls = 'px-3 py-1 rounded-md text-[13px] font-semibold transition-all flex items-center gap-1.5 bg-surface-container-lowest text-primary shadow-sm';
+      const inactiveCls = 'px-3 py-1 rounded-md text-[13px] font-medium transition-all flex items-center gap-1.5 text-on-surface-variant hover:text-on-surface';
+      navScraping.className = page === 'scraping' ? activeCls : inactiveCls;
+      navKline.className = page === 'kline' ? activeCls : inactiveCls;
+
+      if (page === 'kline') {
+        initTVChart();
+        requestAnimationFrame(() => resizeTVChart());
+        loadKlineWorkspace();
+      } else {
+        loadScrapingWorkspace();
+      }
+    }
+
+    async function refreshCurrentPage() {
+      const icon = document.getElementById('refresh-icon');
+      icon.classList.add('animate-spin-once');
+      try {
+        if (state.page === 'scraping') {
+          await loadScrapingWorkspace();
+        } else {
+          await loadKlineWorkspace();
+        }
+      } finally {
+        setTimeout(() => icon.classList.remove('animate-spin-once'), 300);
+      }
+    }
+
+    // ==================== PAGE 1: DATA SCRAPING ====================
+    async function loadScrapingWorkspace() {
+      await Promise.all([loadHealth(), loadProviders(), loadJobs()]);
     }
 
     async function loadHealth() {
-      const res = await fetch('/api/health');
-      const data = await res.json();
-      const s = data.storage || {};
-      document.getElementById('stat-stocks').textContent = s.stock_count ?? 0;
-      document.getElementById('stat-klines').textContent = s.kline_bar_count ?? 0;
-      document.getElementById('stat-snaps').textContent = s.realtime_snapshot_count ?? 0;
-      document.getElementById('stat-boards').textContent = s.board_count ?? 0;
+      try {
+        const res = await fetch('/api/health');
+        const data = await res.json();
+        const s = data.storage || {};
+        document.getElementById('stat-stocks').textContent = fmtInt(s.stock_count ?? 0);
+        document.getElementById('stat-klines').textContent = fmtInt(s.kline_bar_count ?? 0);
+        document.getElementById('stat-snaps').textContent = fmtInt(s.realtime_snapshot_count ?? 0);
+        document.getElementById('stat-boards').textContent = fmtInt(s.board_count ?? 0);
+        if (s.parquet_dir) {
+          document.getElementById('stat-parquet-dir').textContent = s.parquet_dir;
+          document.getElementById('stat-parquet-dir').title = s.parquet_dir;
+        }
+        document.getElementById('stat-updated').textContent = `刷新于 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`;
+        document.getElementById('health-pill-text').textContent = 'DuckDB + Parquet 就绪';
+      } catch (err) {
+        document.getElementById('health-pill-text').textContent = '后端连接异常';
+      }
     }
 
     async function loadProviders() {
-      const res = await fetch('/api/providers/status');
-      const data = await res.json();
-      const tbody = document.getElementById('providers-tbody');
-      tbody.innerHTML = (data.providers || []).map(p => `
-        <tr class="hover:bg-slate-50">
-          <td class="py-2 font-medium text-slate-900">${p.name}</td>
-          <td class="py-2">
-            <span class="px-2 py-0.5 rounded-full text-xs font-medium ${p.state === 'healthy' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-amber-50 text-amber-700 border border-amber-200'}">
-              ${p.state}
-            </span>
-          </td>
-          <td class="py-2 text-slate-600">${p.total_requests} / ${p.success_count} / ${p.failure_count}</td>
-          <td class="py-2 text-xs text-slate-500 truncate max-w-xs">${p.last_error || '-'}</td>
-        </tr>
-      `).join('');
-    }
-
-    async function triggerSync(action) {
-      const msg = document.getElementById('sync-msg');
-      msg.textContent = `正在执行 ${action} ...`;
-      const symbols = document.getElementById('sync-symbols').value.split(',').map(s => s.trim()).filter(Boolean);
-      const periods = Array.from(document.querySelectorAll('.sync-period:checked')).map(el => el.value);
-      const adjust = document.getElementById('sync-adjust').value;
       try {
-        const res = await fetch('/api/sync/trigger', {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({ action, symbols, periods, adjust })
-        });
+        const res = await fetch('/api/providers/status');
         const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || '同步失败');
-        msg.textContent = `完成: ${JSON.stringify(data)}`;
-        await refreshAll();
+        const list = data.providers || [];
+        const healthyCount = list.filter(p => p.state === 'healthy').length;
+        document.getElementById('providers-summary').textContent = `${healthyCount}/${list.length} 健康 · 自动故障转移`;
+
+        const tbody = document.getElementById('providers-tbody');
+        if (!list.length) {
+          tbody.innerHTML = '<tr><td colspan="5" class="py-6 text-center text-on-surface-variant text-xs">暂无数据源注册</td></tr>';
+          return;
+        }
+
+        tbody.innerHTML = list.map(p => {
+          const isHealthy = p.state === 'healthy';
+          const badge = isHealthy
+            ? `<span class="inline-flex items-center gap-1.5 whitespace-nowrap px-2 py-0.5 rounded-md bg-secondary-container text-on-secondary-container font-mono text-[11px] font-medium"><span class="w-1.5 h-1.5 rounded-full bg-secondary"></span>健康</span>`
+            : `<span class="inline-flex items-center gap-1.5 whitespace-nowrap px-2 py-0.5 rounded-md bg-up-bg text-up font-mono text-[11px] font-medium"><span class="w-1.5 h-1.5 rounded-full bg-up"></span>熔断 (${p.cooldown_remaining_sec || 0}s)</span>`;
+
+          const caps = Object.entries(p.capabilities || {})
+            .filter(([, enabled]) => enabled)
+            .map(([k]) => `<span class="px-1.5 py-0.5 rounded bg-surface-container-low text-on-surface-variant text-[10px]">${CAP_LABELS[k] || k}</span>`)
+            .join('');
+
+          return `
+            <tr class="hover:bg-surface-container-low/50 transition-colors">
+              <td class="py-2.5 px-4">
+                <div class="font-medium text-on-surface">${PROVIDER_LABELS[p.name] || p.name}</div>
+                <div class="font-mono text-[11px] text-on-surface-variant">${escapeHtml(p.name)}</div>
+              </td>
+              <td class="py-2.5 px-3">${badge}</td>
+              <td class="py-2.5 px-3"><div class="flex flex-wrap gap-1">${caps || '-'}</div></td>
+              <td class="py-2.5 px-3 text-right font-mono text-[12px] tabular-nums">
+                <span>${fmtInt(p.total_requests)}</span> /
+                <span class="text-secondary">${fmtInt(p.success_count)}</span> /
+                <span class="${p.failure_count > 0 ? 'text-up font-semibold' : 'text-on-surface-variant'}">${fmtInt(p.failure_count)}</span>
+              </td>
+              <td class="py-2.5 px-4 font-mono text-[11px] ${p.last_error ? 'text-up' : 'text-on-surface-variant'} max-w-[220px] truncate" title="${escapeHtml(p.last_error || '')}">
+                ${escapeHtml(p.last_error || '-')}
+              </td>
+            </tr>
+          `;
+        }).join('');
       } catch (err) {
-        msg.textContent = `错误: ${err.message}`;
+        document.getElementById('providers-tbody').innerHTML = `<tr><td colspan="5" class="py-6 text-center text-up text-xs">加载失败: ${escapeHtml(err.message)}</td></tr>`;
       }
     }
 
-    async function loadKline() {
-      const sym = encodeURIComponent(document.getElementById('q-symbol').value.trim());
-      const period = document.getElementById('q-period').value;
-      const adjust = document.getElementById('q-adjust').value;
-      const ma = encodeURIComponent(document.getElementById('q-ma').value.trim());
-      const res = await fetch(`/api/kline?symbol=${sym}&period=${period}&adjust=${adjust}&ma=${ma}&limit=100`);
-      const tbody = document.getElementById('kline-tbody');
-      if (!res.ok) {
-        tbody.innerHTML = '<tr><td colspan="11" class="py-4 text-center text-slate-400">暂无数据或代码格式错误</td></tr>';
-        return;
-      }
-      const data = await res.json();
-      const items = (data.items || []).slice().reverse();
-      if (!items.length) {
-        tbody.innerHTML = '<tr><td colspan="11" class="py-4 text-center text-slate-400">暂无 K 线数据，请先点击上方“同步 K 线”</td></tr>';
-        return;
-      }
-      tbody.innerHTML = items.map(b => `
-        <tr class="hover:bg-slate-50">
-          <td class="py-1.5 px-1 text-left text-slate-700">${b.trade_date}</td>
-          <td class="py-1.5 px-1">${fmt(b.open)}</td>
-          <td class="py-1.5 px-1">${fmt(b.high)}</td>
-          <td class="py-1.5 px-1">${fmt(b.low)}</td>
-          <td class="py-1.5 px-1 font-medium text-slate-900">${fmt(b.close)}</td>
-          <td class="py-1.5 px-1 font-medium ${(b.pct_change || 0) >= 0 ? 'text-rose-600' : 'text-emerald-600'}">${fmt(b.pct_change)}</td>
-          <td class="py-1.5 px-1 text-amber-600">${fmt(b.ma5)}</td>
-          <td class="py-1.5 px-1 text-sky-600">${fmt(b.ma10)}</td>
-          <td class="py-1.5 px-1 text-purple-600">${fmt(b.ma20)}</td>
-          <td class="py-1.5 px-1 text-emerald-600">${fmt(b.ma60)}</td>
-          <td class="py-1.5 px-1 text-left pl-3 text-slate-500">${b.source}</td>
-        </tr>
-      `).join('');
+    function selectSyncAction(action) {
+      state.syncAction = action;
+      document.querySelectorAll('.sync-action-btn').forEach(btn => {
+        const active = btn.dataset.action === action;
+        btn.className = active
+          ? 'sync-action-btn py-1.5 px-2 rounded-md text-[12px] font-semibold bg-surface-container-lowest text-primary shadow-sm transition-all'
+          : 'sync-action-btn py-1.5 px-2 rounded-md text-[12px] font-medium text-on-surface-variant hover:text-on-surface transition-all';
+      });
+      const needsSymbols = action === 'kline' || action === 'realtime';
+      const needsKline = action === 'kline';
+      document.getElementById('field-symbols').classList.toggle('opacity-50', !needsSymbols);
+      document.getElementById('field-kline-options').classList.toggle('hidden', !needsKline);
     }
 
-    async function loadRealtime() {
-      const res = await fetch('/api/quotes/realtime');
-      const data = await res.json();
-      const tbody = document.getElementById('realtime-tbody');
-      tbody.innerHTML = (data.items || []).map(q => `
-        <tr class="hover:bg-slate-50">
-          <td class="py-1.5 px-1 text-left font-medium text-slate-900">${q.symbol}</td>
-          <td class="py-1.5 px-1 text-left">${q.name}</td>
-          <td class="py-1.5 px-1 font-medium text-slate-900">${fmt(q.price)}</td>
-          <td class="py-1.5 px-1 font-medium ${(q.pct_change || 0) >= 0 ? 'text-rose-600' : 'text-emerald-600'}">${fmt(q.pct_change)}</td>
-          <td class="py-1.5 px-1">${fmt(q.turnover_rate)}</td>
-          <td class="py-1.5 px-1">${fmt(q.pe_ttm)}</td>
-          <td class="py-1.5 px-1 text-left pl-3 text-slate-500">${q.quote_time}</td>
-          <td class="py-1.5 px-1 text-left text-slate-500">${q.source}</td>
-        </tr>
-      `).join('') || '<tr><td colspan="8" class="py-4 text-center text-slate-400">暂无快照</td></tr>';
-    }
-
-    async function loadBoards() {
-      const res = await fetch('/api/boards');
-      const data = await res.json();
-      document.getElementById('boards-tbody').innerHTML = (data.boards || []).map(b => `
-        <tr class="hover:bg-slate-50">
-          <td class="py-1.5 px-1 text-slate-800">${b.board_name}</td>
-          <td class="py-1.5 px-1 text-right font-medium ${(b.pct_change || 0) >= 0 ? 'text-rose-600' : 'text-emerald-600'}">${fmt(b.pct_change)}</td>
-          <td class="py-1.5 px-1 pl-2 text-slate-500">${b.leading_stock || '-'}</td>
-        </tr>
-      `).join('') || '<tr><td colspan="3" class="py-4 text-center text-slate-400">暂无板块</td></tr>';
-
-      document.getElementById('heat-tbody').innerHTML = (data.heat_ranks || []).map(h => `
-        <tr class="hover:bg-slate-50">
-          <td class="py-1.5 px-1 text-slate-600">${h.rank}</td>
-          <td class="py-1.5 px-1 font-medium text-slate-900">${h.symbol}</td>
-          <td class="py-1.5 px-1 text-slate-700">${h.name}</td>
-          <td class="py-1.5 px-1 text-slate-500">${h.source}</td>
-        </tr>
-      `).join('') || '<tr><td colspan="4" class="py-4 text-center text-slate-400">暂无热度数据</td></tr>';
-    }
-
-    async function loadJobs() {
-      const res = await fetch('/api/jobs');
-      const data = await res.json();
-      document.getElementById('jobs-tbody').innerHTML = (data.items || []).map(j => `
-        <tr class="hover:bg-slate-50">
-          <td class="py-1.5 px-1 font-mono text-slate-700">${j.job_id}</td>
-          <td class="py-1.5 px-1">${j.job_type}</td>
-          <td class="py-1.5 px-1">${j.status}</td>
-          <td class="py-1.5 px-1">${j.completed_items}/${j.total_items} (fail:${j.failed_items})</td>
-          <td class="py-1.5 px-1 text-slate-500 truncate max-w-sm">${j.message || '-'}</td>
-          <td class="py-1.5 px-1 text-slate-500">${j.created_at}</td>
-        </tr>
-      `).join('');
-    }
-
-    function switchTab(name) {
-      ['kline', 'realtime', 'boards', 'jobs'].forEach(t => {
-        document.getElementById(`panel-${t}`).classList.toggle('hidden', t !== name);
-        const btn = document.getElementById(`tab-${t}`);
-        btn.className = t === name
-          ? 'px-3 py-1.5 rounded-md text-sm font-medium bg-blue-600 text-white'
-          : 'px-3 py-1.5 rounded-md text-sm font-medium bg-slate-100 text-slate-700 hover:bg-slate-200';
+    function selectSyncAdjust(adjust) {
+      state.syncAdjust = adjust;
+      document.querySelectorAll('.sync-adjust-btn').forEach(btn => {
+        const active = btn.dataset.adjust === adjust;
+        btn.className = active
+          ? 'sync-adjust-btn py-1.5 rounded text-[11px] font-semibold bg-surface-container-lowest text-primary shadow-sm'
+          : 'sync-adjust-btn py-1.5 rounded text-[11px] font-medium text-on-surface-variant hover:text-on-surface';
       });
     }
 
-    refreshAll();
+    function fillSyncSymbols(val) {
+      document.getElementById('sync-symbols').value = val;
+    }
+
+    async function triggerSync() {
+      const btn = document.getElementById('sync-submit-btn');
+      const label = document.getElementById('sync-submit-label');
+      const msgEl = document.getElementById('sync-msg');
+
+      const symbols = document.getElementById('sync-symbols').value
+        .split(/[,，\s]+/).map(s => s.trim()).filter(Boolean);
+      const periods = Array.from(document.querySelectorAll('.sync-period:checked')).map(el => el.value);
+      const startDate = document.getElementById('sync-start-date').value || null;
+      const endDate = document.getElementById('sync-end-date').value || null;
+      const provider = document.getElementById('sync-provider').value || null;
+      const incremental = document.getElementById('sync-incremental').checked;
+      const reverseChronological = document.getElementById('sync-reverse').checked;
+      const background = document.getElementById('sync-background').checked;
+
+      if (state.syncAction === 'kline' && !periods.length) {
+        showSyncMessage('请至少选择一个 K 线周期（日线 / 周线 / 月线）', 'error');
+        return;
+      }
+
+      const payload = {
+        action: state.syncAction,
+        symbols: symbols.length ? symbols : ['600519.SH', '000001.SZ'],
+        periods: periods.length ? periods : ['1d'],
+        adjust: state.syncAdjust,
+        start_date: startDate,
+        end_date: endDate,
+        incremental,
+        reverse_chronological: reverseChronological,
+        provider,
+        background
+      };
+
+      btn.disabled = true;
+      btn.classList.add('opacity-70', 'cursor-wait');
+      label.textContent = `正在执行 ${state.syncAction} ...`;
+      showSyncMessage(`正在请求 POST /api/sync/trigger (${state.syncAction})...`, 'info');
+
+      try {
+        const res = await fetch('/api/sync/trigger', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+        showSyncMessage(`同步完成: ${JSON.stringify(data)}`, 'success');
+        await loadScrapingWorkspace();
+      } catch (err) {
+        showSyncMessage(`同步失败: ${err.message}`, 'error');
+      } finally {
+        btn.disabled = false;
+        btn.classList.remove('opacity-70', 'cursor-wait');
+        label.textContent = '立即执行同步任务';
+      }
+    }
+
+    function showSyncMessage(text, type) {
+      const el = document.getElementById('sync-msg');
+      el.classList.remove('hidden', 'bg-primary-fixed/60', 'text-primary', 'bg-secondary-container', 'text-on-secondary-container', 'bg-up-bg', 'text-up');
+      if (type === 'success') el.classList.add('bg-secondary-container', 'text-on-secondary-container');
+      else if (type === 'error') el.classList.add('bg-up-bg', 'text-up');
+      else el.classList.add('bg-primary-fixed/60', 'text-primary');
+      el.textContent = text;
+    }
+
+    async function loadJobs() {
+      try {
+        const res = await fetch('/api/jobs?limit=50');
+        const data = await res.json();
+        state.jobsCache = data.items || [];
+        renderJobs();
+      } catch (err) {
+        document.getElementById('jobs-tbody').innerHTML = `<tr><td colspan="7" class="py-6 text-center text-up">加载任务日志失败: ${escapeHtml(err.message)}</td></tr>`;
+      }
+    }
+
+    function setJobFilter(f) {
+      state.jobFilter = f;
+      document.querySelectorAll('.job-filter-btn').forEach(btn => {
+        const active = btn.dataset.filter === f;
+        btn.className = active
+          ? 'job-filter-btn px-2.5 py-1 rounded bg-surface-container-lowest text-primary font-semibold shadow-sm'
+          : 'job-filter-btn px-2.5 py-1 rounded text-on-surface-variant hover:text-on-surface';
+      });
+      renderJobs();
+    }
+
+    function renderJobs() {
+      const q = (document.getElementById('jobs-search').value || '').trim().toLowerCase();
+      const filtered = state.jobsCache.filter(j => {
+        if (state.jobFilter !== 'all') {
+          const st = (j.status || '').toLowerCase();
+          if (state.jobFilter === 'completed' && !['completed', 'success', 'partial'].includes(st)) return false;
+          if (state.jobFilter === 'running' && st !== 'running') return false;
+          if (state.jobFilter === 'failed' && st !== 'failed') return false;
+        }
+        if (q) {
+          const hay = `${j.job_id} ${j.job_type} ${j.status} ${j.message || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      document.getElementById('jobs-count-badge').textContent = `${filtered.length} 条`;
+      const tbody = document.getElementById('jobs-tbody');
+      if (!filtered.length) {
+        tbody.innerHTML = '<tr><td colspan="7" class="py-8 text-center text-on-surface-variant">暂无匹配的同步任务记录</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = filtered.map(j => {
+        const st = (j.status || '').toLowerCase();
+        let badge = `<span class="px-2 py-0.5 rounded bg-surface-container-low text-on-surface-variant font-mono text-[11px]">${escapeHtml(j.status)}</span>`;
+        if (st === 'completed' || st === 'success') {
+          badge = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-secondary-container text-on-secondary-container font-mono text-[11px] font-medium"><span class="w-1.5 h-1.5 rounded-full bg-secondary"></span>已完成</span>`;
+        } else if (st === 'running') {
+          badge = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-primary-fixed text-primary font-mono text-[11px] font-medium"><span class="w-1.5 h-1.5 rounded-full bg-primary animate-pulse"></span>运行中</span>`;
+        } else if (st === 'partial') {
+          badge = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-tertiary-fixed text-on-tertiary-fixed-variant font-mono text-[11px] font-medium"><span class="w-1.5 h-1.5 rounded-full bg-tertiary"></span>部分成功</span>`;
+        } else if (st === 'failed') {
+          badge = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-up-bg text-up font-mono text-[11px] font-medium"><span class="w-1.5 h-1.5 rounded-full bg-up"></span>失败</span>`;
+        }
+
+        let durationStr = '-';
+        if (j.created_at && j.finished_at) {
+          const sec = (new Date(j.finished_at) - new Date(j.created_at)) / 1000;
+          if (!Number.isNaN(sec) && sec >= 0) durationStr = sec < 60 ? `${sec.toFixed(1)}s` : `${Math.floor(sec / 60)}m ${(sec % 60).toFixed(0)}s`;
+        }
+
+        const createdShort = j.created_at ? String(j.created_at).replace('T', ' ').slice(0, 19) : '-';
+
+        return `
+          <tr class="hover:bg-surface-container-low/50 transition-colors">
+            <td class="py-2.5 px-4 font-mono text-on-surface font-medium">${escapeHtml(j.job_id)}</td>
+            <td class="py-2.5 px-3 font-mono text-on-surface-variant">${escapeHtml(j.job_type)}</td>
+            <td class="py-2.5 px-3">${badge}</td>
+            <td class="py-2.5 px-3 text-right font-mono tabular-nums">
+              ${fmtInt(j.completed_items)} / ${fmtInt(j.total_items)}
+              ${j.failed_items > 0 ? `<span class="text-up ml-1">(失败 ${j.failed_items})</span>` : ''}
+            </td>
+            <td class="py-2.5 px-3 font-mono text-on-surface-variant max-w-xs truncate" title="${escapeHtml(j.message || '')}">${escapeHtml(j.message || '-')}</td>
+            <td class="py-2.5 px-3 text-right font-mono tabular-nums text-on-surface-variant">${durationStr}</td>
+            <td class="py-2.5 px-4 text-right font-mono tabular-nums text-on-surface-variant">${escapeHtml(createdShort)}</td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    // ==================== PAGE 2: K-LINE & TRADINGVIEW ====================
+    function initTVChart() {
+      if (tvChart) return;
+      const container = document.getElementById('tv-chart-container');
+      if (typeof LightweightCharts === 'undefined') {
+        showChartEmpty('TradingView Lightweight Charts 加载失败', '请检查网络连接，无法加载 unpkg.com 上的图表库。');
+        return;
+      }
+
+      tvChart = LightweightCharts.createChart(container, {
+        width: container.clientWidth || 800,
+        height: container.clientHeight || 440,
+        layout: {
+          background: { type: LightweightCharts.ColorType.Solid, color: '#ffffff' },
+          textColor: '#475569',
+          fontFamily: 'JetBrains Mono, Inter, sans-serif',
+          fontSize: 11
+        },
+        grid: {
+          vertLines: { color: '#f1f5f9' },
+          horzLines: { color: '#f1f5f9' }
+        },
+        crosshair: {
+          mode: LightweightCharts.CrosshairMode.Normal,
+          vertLine: { color: '#94a3b8', width: 1, style: LightweightCharts.LineStyle.Dashed, labelBackgroundColor: '#1e293b' },
+          horzLine: { color: '#94a3b8', width: 1, style: LightweightCharts.LineStyle.Dashed, labelBackgroundColor: '#1e293b' }
+        },
+        rightPriceScale: {
+          borderColor: '#e2e8f0',
+          scaleMargins: { top: 0.12, bottom: 0.24 }
+        },
+        timeScale: {
+          borderColor: '#e2e8f0',
+          timeVisible: false,
+          rightOffset: 6,
+          barSpacing: 8
+        },
+        localization: {
+          locale: 'zh-CN',
+          dateFormat: 'yyyy-MM-dd'
+        }
+      });
+
+      // A-share convention: Red = Up, Green = Down
+      candleSeries = tvChart.addCandlestickSeries({
+        upColor: '#dc2626',
+        downColor: '#16a34a',
+        borderUpColor: '#dc2626',
+        borderDownColor: '#16a34a',
+        wickUpColor: '#dc2626',
+        wickDownColor: '#16a34a'
+      });
+
+      // Volume sub-chart in bottom 20%
+      volumeSeries = tvChart.addHistogramSeries({
+        priceFormat: { type: 'volume' },
+        priceScaleId: 'volume'
+      });
+      tvChart.priceScale('volume').applyOptions({
+        scaleMargins: { top: 0.80, bottom: 0 }
+      });
+
+      // MA overlays
+      const maConfigs = [
+        { p: 5, color: '#2563eb' },
+        { p: 10, color: '#f59e0b' },
+        { p: 20, color: '#9333ea' },
+        { p: 60, color: '#0d9488' }
+      ];
+      maConfigs.forEach(({ p, color }) => {
+        maSeriesMap[p] = tvChart.addLineSeries({
+          color,
+          lineWidth: 1.5,
+          priceLineVisible: false,
+          lastValueVisible: false,
+          crosshairMarkerVisible: false
+        });
+      });
+
+      // Live crosshair legend
+      tvChart.subscribeCrosshairMove(param => {
+        if (!param || !param.time) {
+          renderLegendForBar(state.klineItems[state.klineItems.length - 1]);
+          return;
+        }
+        const dateKey = typeof param.time === 'string'
+          ? param.time
+          : `${param.time.year}-${String(param.time.month).padStart(2, '0')}-${String(param.time.day).padStart(2, '0')}`;
+        const bar = state.klineByDate[dateKey];
+        if (bar) renderLegendForBar(bar);
+      });
+
+      // Responsive ResizeObserver
+      if (typeof ResizeObserver !== 'undefined') {
+        chartResizeObserver = new ResizeObserver(() => resizeTVChart());
+        chartResizeObserver.observe(container);
+      }
+      window.addEventListener('resize', resizeTVChart);
+    }
+
+    function resizeTVChart() {
+      if (!tvChart) return;
+      const container = document.getElementById('tv-chart-container');
+      if (container && container.clientWidth > 0 && container.clientHeight > 0) {
+        tvChart.applyOptions({ width: container.clientWidth, height: container.clientHeight });
+      }
+    }
+
+    function renderLegendForBar(bar) {
+      const el = document.getElementById('chart-legend');
+      if (!bar) {
+        el.innerHTML = '<span class="text-on-surface-variant">暂无 K 线数据</span>';
+        return;
+      }
+      const chgCls = pctColorClass(bar.pct_change);
+      const maHtml = [
+        { p: 5, k: 'ma5', c: 'text-[#2563eb]' },
+        { p: 10, k: 'ma10', c: 'text-[#f59e0b]' },
+        { p: 20, k: 'ma20', c: 'text-[#9333ea]' },
+        { p: 60, k: 'ma60', c: 'text-[#0d9488]' }
+      ]
+        .filter(m => state.maVisible[m.p] && bar[m.k] !== null && bar[m.k] !== undefined)
+        .map(m => `<span class="${m.c}">MA${m.p} ${fmtNum(bar[m.k])}</span>`)
+        .join('');
+
+      el.innerHTML = `
+        <span class="font-semibold text-on-surface">${escapeHtml(bar.trade_date)}</span>
+        <span>开 <strong class="text-on-surface">${fmtNum(bar.open)}</strong></span>
+        <span>高 <strong class="text-up">${fmtNum(bar.high)}</strong></span>
+        <span>低 <strong class="text-down">${fmtNum(bar.low)}</strong></span>
+        <span>收 <strong class="${chgCls}">${fmtNum(bar.close)}</strong></span>
+        <span class="font-semibold ${chgCls}">${fmtSignedPct(bar.pct_change)}</span>
+        <span class="text-on-surface-variant">量 ${fmtVolume(bar.volume)}</span>
+        ${maHtml ? `<span class="text-outline-variant">|</span>${maHtml}` : ''}
+      `;
+    }
+
+    function showChartEmpty(title, desc) {
+      document.getElementById('chart-empty-title').textContent = title;
+      document.getElementById('chart-empty-desc').textContent = desc;
+      document.getElementById('chart-empty-overlay').classList.remove('hidden');
+    }
+
+    function hideChartEmpty() {
+      document.getElementById('chart-empty-overlay').classList.add('hidden');
+    }
+
+    async function loadKlineWorkspace() {
+      await Promise.all([loadRealtimeCache(), loadBoards()]);
+      await loadStockList(document.getElementById('stock-search').value.trim());
+      await selectSymbol(state.currentSymbol, state.currentStockMeta);
+    }
+
+    async function loadRealtimeCache() {
+      try {
+        const res = await fetch('/api/quotes/realtime');
+        if (!res.ok) return;
+        const data = await res.json();
+        const map = {};
+        (data.items || []).forEach(q => { map[q.symbol] = q; });
+        state.realtimeMap = map;
+      } catch (_) {}
+    }
+
+    async function loadStockList(query = '') {
+      try {
+        const url = `/api/stocks?limit=100${query ? '&q=' + encodeURIComponent(query) : ''}`;
+        const res = await fetch(url);
+        const data = await res.json();
+        let items = data.items || [];
+        let isFallback = false;
+        if (!items.length && !query) {
+          items = DEFAULT_STOCKS;
+          isFallback = true;
+        }
+        state.stocksCache = items;
+        document.getElementById('sidebar-stock-count').textContent = isFallback ? `示例 ${items.length} 只` : `${items.length} 只`;
+        renderStockSidebar(items, isFallback);
+      } catch (err) {
+        document.getElementById('stock-list').innerHTML = `<div class="p-4 text-center text-xs text-up">加载失败: ${escapeHtml(err.message)}</div>`;
+      }
+    }
+
+    function renderStockSidebar(items, isFallback = false) {
+      const container = document.getElementById('stock-list');
+      if (!items.length) {
+        container.innerHTML = '<div class="p-5 text-center text-xs text-on-surface-variant">未找到匹配标的，按回车可直接查询代码</div>';
+        return;
+      }
+      const headerHint = isFallback
+        ? '<div class="px-3 py-1.5 bg-primary-fixed/40 text-[11px] text-primary border-b border-outline-variant">股票池为空，显示常用示例标的</div>'
+        : '';
+
+      container.innerHTML = headerHint + items.map(s => {
+        const rt = state.realtimeMap[s.symbol];
+        const active = s.symbol === state.currentSymbol;
+        const priceStr = rt ? fmtNum(rt.price) : '--';
+        const pctStr = rt ? fmtSignedPct(rt.pct_change) : '--';
+        const clr = rt ? pctColorClass(rt.pct_change) : 'text-on-surface-variant';
+        return `
+          <button type="button" onclick='selectSymbol(${JSON.stringify(s.symbol)}, ${JSON.stringify(s)})'
+            class="w-full grid grid-cols-12 items-center px-3 py-2.5 text-left transition-colors border-l-2 ${active ? 'bg-primary-fixed/45 border-primary' : 'hover:bg-surface-container-low/70 border-transparent'}">
+            <div class="col-span-5 min-w-0 pr-1">
+              <div class="text-[13px] ${active ? 'font-semibold' : 'font-medium'} text-on-surface truncate">${escapeHtml(s.name || s.symbol)}</div>
+              <div class="font-mono text-[11px] text-on-surface-variant tabular-nums">${escapeHtml(s.symbol)}</div>
+            </div>
+            <div class="col-span-4 text-right font-mono text-[13px] tabular-nums font-medium ${clr}">${priceStr}</div>
+            <div class="col-span-3 text-right font-mono text-[11px] tabular-nums font-medium ${clr}">${pctStr}</div>
+          </button>
+        `;
+      }).join('');
+    }
+
+    async function selectSymbol(symbol, meta = null) {
+      state.currentSymbol = symbol;
+      if (meta) {
+        state.currentStockMeta = meta;
+      } else {
+        const found = state.stocksCache.find(x => x.symbol === symbol) || DEFAULT_STOCKS.find(x => x.symbol === symbol);
+        state.currentStockMeta = found || { symbol, name: symbol, market: '', industry: '' };
+      }
+      renderStockSidebar(state.stocksCache);
+      await loadKlineAndQuote();
+    }
+
+    async function loadKlineAndQuote() {
+      const sym = state.currentSymbol;
+      const period = state.klinePeriod;
+      const adjust = state.klineAdjust;
+
+      // Update basic header immediately
+      const meta = state.currentStockMeta || {};
+      const rt = state.realtimeMap[sym];
+      document.getElementById('quote-name').textContent = (rt && rt.name) || meta.name || sym;
+      document.getElementById('quote-symbol').textContent = sym;
+      document.getElementById('quote-market').textContent = marketName(sym, meta.market);
+      const indEl = document.getElementById('quote-industry');
+      if (meta.industry) {
+        indEl.textContent = meta.industry;
+        indEl.classList.remove('hidden');
+      } else {
+        indEl.classList.add('hidden');
+      }
+
+      try {
+        const res = await fetch(`/api/kline?symbol=${encodeURIComponent(sym)}&period=${period}&adjust=${adjust}&ma=5,10,20,60&limit=1000`);
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          state.klineItems = [];
+          state.klineByDate = {};
+          updateChartSeries([]);
+          showChartEmpty('查询失败', err.detail || '代码格式错误或无权访问');
+          updateQuoteHeader(rt, null);
+          return;
+        }
+
+        const data = await res.json();
+        const items = data.items || [];
+        state.klineItems = items;
+        state.klineByDate = {};
+        items.forEach(b => { state.klineByDate[b.trade_date] = b; });
+
+        if (!items.length) {
+          updateChartSeries([]);
+          showChartEmpty(
+            `暂无 ${sym} 本地 K 线数据`,
+            `周期 ${period} · 复权 ${adjust.toUpperCase()} 尚未入库，点击下方按钮立即抓取。`
+          );
+          updateQuoteHeader(rt, null);
+          renderKlineTable([]);
+          return;
+        }
+
+        hideChartEmpty();
+        updateChartSeries(items);
+        applyChartWindow(state.chartWindow);
+        const lastBar = items[items.length - 1];
+        renderLegendForBar(lastBar);
+        updateQuoteHeader(rt, lastBar);
+        renderKlineTable(items);
+      } catch (err) {
+        showChartEmpty('网络异常', err.message);
+      }
+    }
+
+    function updateQuoteHeader(rt, lastBar) {
+      const priceEl = document.getElementById('quote-price');
+      const chgEl = document.getElementById('quote-change');
+
+      const src = rt || lastBar;
+      if (!src) {
+        priceEl.textContent = '--';
+        priceEl.className = 'font-mono text-[26px] font-semibold tabular-nums text-on-surface';
+        chgEl.textContent = '--';
+        chgEl.className = 'font-mono text-[14px] font-medium tabular-nums text-on-surface-variant';
+        ['quote-open', 'quote-high', 'quote-low', 'quote-prev', 'quote-volume', 'quote-amount', 'quote-source'].forEach(id => {
+          document.getElementById(id).textContent = '-';
+        });
+        return;
+      }
+
+      const price = rt ? rt.price : lastBar.close;
+      const pct = src.pct_change;
+      const prev = rt ? rt.prev_close : (lastBar.change_amount != null ? lastBar.close - lastBar.change_amount : null);
+      const chgAmt = rt && rt.prev_close != null ? (rt.price - rt.prev_close) : (lastBar ? lastBar.change_amount : null);
+      const clr = pctColorClass(pct);
+
+      priceEl.textContent = `¥${fmtNum(price)}`;
+      priceEl.className = `font-mono text-[26px] font-semibold tabular-nums ${clr}`;
+      chgEl.textContent = `${chgAmt != null ? (chgAmt > 0 ? '+' : '') + fmtNum(chgAmt) + ' ' : ''}(${fmtSignedPct(pct)})`;
+      chgEl.className = `font-mono text-[14px] font-medium tabular-nums ${clr}`;
+
+      document.getElementById('quote-open').textContent = fmtNum(src.open);
+      document.getElementById('quote-high').textContent = fmtNum(src.high);
+      document.getElementById('quote-low').textContent = fmtNum(src.low);
+      document.getElementById('quote-prev').textContent = fmtNum(prev);
+      document.getElementById('quote-volume').textContent = fmtVolume(src.volume);
+      document.getElementById('quote-amount').textContent = fmtAmount(src.amount);
+      const srcName = PROVIDER_LABELS[src.source] || src.source || '-';
+      const ts = rt && rt.quote_time ? String(rt.quote_time).replace('T', ' ').slice(5, 16) : (lastBar ? lastBar.trade_date : '');
+      document.getElementById('quote-source').textContent = `${srcName}${ts ? ' · ' + ts : ''}`;
+    }
+
+    function updateChartSeries(items) {
+      if (!tvChart || !candleSeries) return;
+
+      // Ensure strictly ascending unique trade_date for Lightweight Charts
+      const sorted = items.slice().sort((a, b) => (a.trade_date > b.trade_date ? 1 : -1));
+      const dedup = [];
+      for (const b of sorted) {
+        if (!dedup.length || dedup[dedup.length - 1].trade_date !== b.trade_date) dedup.push(b);
+      }
+
+      candleSeries.setData(dedup.map(b => ({
+        time: b.trade_date,
+        open: Number(b.open),
+        high: Number(b.high),
+        low: Number(b.low),
+        close: Number(b.close)
+      })));
+
+      volumeSeries.setData(dedup.map(b => ({
+        time: b.trade_date,
+        value: Number(b.volume || 0),
+        color: Number(b.close) >= Number(b.open) ? 'rgba(220, 38, 38, 0.38)' : 'rgba(22, 163, 74, 0.38)'
+      })));
+
+      [5, 10, 20, 60].forEach(p => {
+        const key = `ma${p}`;
+        const points = dedup
+          .filter(b => b[key] !== null && b[key] !== undefined)
+          .map(b => ({ time: b.trade_date, value: Number(b[key]) }));
+        maSeriesMap[p].setData(points);
+        maSeriesMap[p].applyOptions({ visible: state.maVisible[p] });
+      });
+    }
+
+    function setKlinePeriod(period) {
+      state.klinePeriod = period;
+      document.querySelectorAll('.period-tab').forEach(btn => {
+        const active = btn.dataset.period === period;
+        btn.className = active
+          ? 'period-tab px-2.5 py-1 rounded text-[12px] font-semibold bg-surface-container-lowest text-primary shadow-sm'
+          : 'period-tab px-2.5 py-1 rounded text-[12px] font-medium text-on-surface-variant hover:text-on-surface';
+      });
+      loadKlineAndQuote();
+    }
+
+    function setKlineAdjust(adjust) {
+      state.klineAdjust = adjust;
+      document.querySelectorAll('.adjust-pill').forEach(btn => {
+        const active = btn.dataset.adjust === adjust;
+        btn.className = active
+          ? 'adjust-pill px-2.5 py-1 rounded text-[12px] font-semibold bg-surface-container-lowest text-primary shadow-sm'
+          : 'adjust-pill px-2.5 py-1 rounded text-[12px] font-medium text-on-surface-variant hover:text-on-surface';
+      });
+      loadKlineAndQuote();
+    }
+
+    function toggleMA(p) {
+      state.maVisible[p] = !state.maVisible[p];
+      const btn = document.getElementById(`ma-toggle-${p}`);
+      btn.classList.toggle('opacity-40', !state.maVisible[p]);
+      if (maSeriesMap[p]) {
+        maSeriesMap[p].applyOptions({ visible: state.maVisible[p] });
+      }
+      if (state.klineItems.length) {
+        renderLegendForBar(state.klineItems[state.klineItems.length - 1]);
+      }
+    }
+
+    function setChartWindow(win) {
+      state.chartWindow = win;
+      document.querySelectorAll('.window-pill').forEach(btn => {
+        const active = btn.dataset.window === win;
+        btn.className = active
+          ? 'window-pill px-2 py-1 rounded text-[11px] font-semibold bg-surface-container-lowest text-primary shadow-sm'
+          : 'window-pill px-2 py-1 rounded text-[11px] font-medium text-on-surface-variant hover:text-on-surface';
+      });
+      applyChartWindow(win);
+    }
+
+    function applyChartWindow(win) {
+      if (!tvChart || !state.klineItems.length) return;
+      if (win === 'all') {
+        tvChart.timeScale().fitContent();
+        return;
+      }
+      const lastDateStr = state.klineItems[state.klineItems.length - 1].trade_date;
+      const toDate = new Date(lastDateStr);
+      const fromDate = new Date(toDate);
+      if (win === '3m') fromDate.setMonth(fromDate.getMonth() - 3);
+      else if (win === '6m') fromDate.setMonth(fromDate.getMonth() - 6);
+      else if (win === '1y') fromDate.setFullYear(fromDate.getFullYear() - 1);
+
+      const firstDateStr = state.klineItems[0].trade_date;
+      const fromStr = fromDate.toISOString().slice(0, 10);
+      if (fromStr <= firstDateStr) {
+        tvChart.timeScale().fitContent();
+      } else {
+        try {
+          tvChart.timeScale().setVisibleRange({ from: fromStr, to: lastDateStr });
+        } catch (_) {
+          tvChart.timeScale().fitContent();
+        }
+      }
+    }
+
+    function toggleKlineTable() {
+      const wrap = document.getElementById('kline-table-wrapper');
+      wrap.classList.toggle('hidden');
+      const btn = document.getElementById('btn-toggle-table');
+      btn.classList.toggle('border-primary', !wrap.classList.contains('hidden'));
+      btn.classList.toggle('text-primary', !wrap.classList.contains('hidden'));
+    }
+
+    function renderKlineTable(items) {
+      const tbody = document.getElementById('kline-tbody');
+      const rev = items.slice().reverse().slice(0, 200);
+      if (!rev.length) {
+        tbody.innerHTML = '<tr><td colspan="12" class="py-4 text-center text-on-surface-variant">暂无数据</td></tr>';
+        return;
+      }
+      tbody.innerHTML = rev.map(b => `
+        <tr class="hover:bg-surface-container-low/50">
+          <td class="py-1.5 px-2 text-left text-on-surface">${escapeHtml(b.trade_date)}</td>
+          <td class="py-1.5 px-2">${fmtNum(b.open)}</td>
+          <td class="py-1.5 px-2 text-up">${fmtNum(b.high)}</td>
+          <td class="py-1.5 px-2 text-down">${fmtNum(b.low)}</td>
+          <td class="py-1.5 px-2 font-semibold text-on-surface">${fmtNum(b.close)}</td>
+          <td class="py-1.5 px-2 font-semibold ${pctColorClass(b.pct_change)}">${fmtSignedPct(b.pct_change)}</td>
+          <td class="py-1.5 px-2 text-on-surface-variant">${fmtVolume(b.volume)}</td>
+          <td class="py-1.5 px-2 text-[#2563eb]">${fmtNum(b.ma5)}</td>
+          <td class="py-1.5 px-2 text-[#f59e0b]">${fmtNum(b.ma10)}</td>
+          <td class="py-1.5 px-2 text-[#9333ea]">${fmtNum(b.ma20)}</td>
+          <td class="py-1.5 px-2 text-[#0d9488]">${fmtNum(b.ma60)}</td>
+          <td class="py-1.5 px-2 text-left text-on-surface-variant font-sans">${PROVIDER_LABELS[b.source] || escapeHtml(b.source)}</td>
+        </tr>
+      `).join('');
+    }
+
+    function showKlineToast(text, type = 'info') {
+      const el = document.getElementById('kline-action-toast');
+      el.classList.remove('hidden', 'bg-primary-fixed/60', 'text-primary', 'bg-secondary-container', 'text-on-secondary-container', 'bg-up-bg', 'text-up');
+      if (type === 'success') el.classList.add('bg-secondary-container', 'text-on-secondary-container');
+      else if (type === 'error') el.classList.add('bg-up-bg', 'text-up');
+      else el.classList.add('bg-primary-fixed/60', 'text-primary');
+      el.textContent = text;
+      if (type === 'success') {
+        setTimeout(() => el.classList.add('hidden'), 4000);
+      }
+    }
+
+    async function refreshCurrentQuote() {
+      const btn = document.getElementById('btn-refresh-quote');
+      btn.disabled = true;
+      showKlineToast(`正在刷新 ${state.currentSymbol} 实时行情快照...`, 'info');
+      try {
+        const res = await fetch(`/api/quotes/realtime?symbols=${encodeURIComponent(state.currentSymbol)}&refresh=true`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+        (data.items || []).forEach(q => { state.realtimeMap[q.symbol] = q; });
+        renderStockSidebar(state.stocksCache);
+        const lastBar = state.klineItems[state.klineItems.length - 1] || null;
+        updateQuoteHeader(state.realtimeMap[state.currentSymbol], lastBar);
+        showKlineToast(`已刷新 ${state.currentSymbol} 实时快照`, 'success');
+      } catch (err) {
+        showKlineToast(`刷新实时快照失败: ${err.message}`, 'error');
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function syncCurrentSymbolKline() {
+      const btn = document.getElementById('btn-sync-kline');
+      btn.disabled = true;
+      showKlineToast(`正在同步 ${state.currentSymbol} (${state.klinePeriod} · ${state.klineAdjust.toUpperCase()}) K 线...`, 'info');
+      try {
+        const res = await fetch('/api/sync/trigger', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'kline',
+            symbols: [state.currentSymbol],
+            periods: [state.klinePeriod],
+            adjust: state.klineAdjust,
+            incremental: true
+          })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+        showKlineToast(`K 线同步完成 (写入 ${data.bars_written ?? data.completed ?? '-'} 条)`, 'success');
+        await loadKlineAndQuote();
+      } catch (err) {
+        showKlineToast(`K 线同步失败: ${err.message}`, 'error');
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function loadBoards() {
+      try {
+        const res = await fetch('/api/boards?limit=30');
+        if (!res.ok) return;
+        const data = await res.json();
+        const boards = data.boards || [];
+        const heat = data.heat_ranks || [];
+
+        document.getElementById('boards-tbody').innerHTML = boards.length
+          ? boards.map(b => `
+              <tr class="hover:bg-surface-container-low/50">
+                <td class="py-2 px-4 font-medium text-on-surface">${escapeHtml(b.board_name)}</td>
+                <td class="py-2 px-3 text-right font-mono font-semibold tabular-nums ${pctColorClass(b.pct_change)}">${fmtSignedPct(b.pct_change)}</td>
+                <td class="py-2 px-3 text-on-surface-variant">${escapeHtml(b.leading_stock || '-')}</td>
+                <td class="py-2 px-4 text-right text-[11px] text-on-surface-variant">${PROVIDER_LABELS[b.source] || escapeHtml(b.source)}</td>
+              </tr>
+            `).join('')
+          : '<tr><td colspan="4" class="py-6 text-center text-on-surface-variant">暂无板块数据，点击右上角“同步板块”获取</td></tr>';
+
+        document.getElementById('heat-tbody').innerHTML = heat.length
+          ? heat.map(h => `
+              <tr onclick='selectSymbol(${JSON.stringify(h.symbol)}, {symbol:${JSON.stringify(h.symbol)}, name:${JSON.stringify(h.name)}})'
+                class="hover:bg-surface-container-low/70 cursor-pointer transition-colors">
+                <td class="py-2 px-3 text-center font-mono text-[11px]">
+                  <span class="inline-flex items-center justify-center w-5 h-5 rounded ${h.rank <= 3 ? 'bg-up-bg text-up font-bold' : 'bg-surface-container-low text-on-surface-variant'}">${h.rank}</span>
+                </td>
+                <td class="py-2 px-3">
+                  <span class="font-medium text-on-surface">${escapeHtml(h.name)}</span>
+                  <span class="font-mono text-[11px] text-on-surface-variant ml-1.5">${escapeHtml(h.symbol)}</span>
+                </td>
+                <td class="py-2 px-3 text-right font-mono tabular-nums ${pctColorClass(h.pct_change)}">
+                  ${h.pct_change != null ? fmtSignedPct(h.pct_change) : (h.score != null ? fmtNum(h.score, 0) : '-')}
+                </td>
+                <td class="py-2 px-4 text-right text-[11px] text-on-surface-variant">${PROVIDER_LABELS[h.source] || escapeHtml(h.source)}</td>
+              </tr>
+            `).join('')
+          : '<tr><td colspan="4" class="py-6 text-center text-on-surface-variant">暂无热度排行数据</td></tr>';
+      } catch (_) {}
+    }
+
+    async function quickSyncBoards() {
+      showKlineToast('正在同步概念板块与市场热度...', 'info');
+      try {
+        const res = await fetch('/api/sync/trigger', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'boards' })
+        });
+        if (!res.ok) {
+          const d = await res.json().catch(() => ({}));
+          throw new Error(d.detail || `HTTP ${res.status}`);
+        }
+        await loadBoards();
+        showKlineToast('板块与热度同步完成', 'success');
+      } catch (err) {
+        showKlineToast(`板块同步失败: ${err.message}`, 'error');
+      }
+    }
+
+    // ==================== SEARCH DEBOUNCE & INIT ====================
+    let searchTimer = null;
+    document.getElementById('stock-search').addEventListener('input', e => {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => loadStockList(e.target.value.trim()), 250);
+    });
+    document.getElementById('stock-search').addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        const val = e.target.value.trim().toUpperCase();
+        if (val) {
+          const match = state.stocksCache.find(s => s.symbol === val || s.code === val || s.name === val);
+          if (match) {
+            selectSymbol(match.symbol, match);
+          } else {
+            // Normalize bare 6-digit A-share code if user typed e.g. 600519
+            let sym = val;
+            if (/^\d{6}$/.test(val)) {
+              sym = val.startsWith('6') ? `${val}.SH` : (val.startsWith('8') || val.startsWith('4') ? `${val}.BJ` : `${val}.SZ`);
+            }
+            selectSymbol(sym, { symbol: sym, name: sym });
+          }
+        }
+      }
+    });
+
+    // Initial load
+    selectSyncAction('kline');
+    selectSyncAdjust('qfq');
+    loadScrapingWorkspace();
   </script>
 </body>
 </html>

@@ -1,0 +1,595 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>Fluke · A股多平台数据引擎</title>
+<link href="https://fonts.googleapis.com" rel="preconnect"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          "colors": {
+            "error": "#ba1a1a",
+            "on-tertiary-fixed": "#2a1700",
+            "on-primary": "#ffffff",
+            "on-surface": "#131b2e",
+            "surface-dim": "#d2d9f4",
+            "error-container": "#ffdad6",
+            "on-primary-container": "#eeefff",
+            "on-error": "#ffffff",
+            "surface-variant": "#dae2fd",
+            "surface-container-high": "#e2e7ff",
+            "background": "#faf8ff",
+            "tertiary-fixed-dim": "#ffb95f",
+            "on-secondary": "#ffffff",
+            "on-tertiary-fixed-variant": "#653e00",
+            "primary": "#004ac6",
+            "secondary-fixed-dim": "#4edea3",
+            "outline-variant": "#c3c6d7",
+            "on-secondary-container": "#00714d",
+            "surface-container-low": "#f2f3ff",
+            "tertiary": "#784b00",
+            "surface-bright": "#faf8ff",
+            "on-primary-fixed-variant": "#003ea8",
+            "on-background": "#131b2e",
+            "inverse-surface": "#283044",
+            "primary-fixed": "#dbe1ff",
+            "primary-container": "#2563eb",
+            "on-error-container": "#93000a",
+            "surface-container": "#eaedff",
+            "on-tertiary-container": "#ffeedd",
+            "surface-container-highest": "#dae2fd",
+            "on-surface-variant": "#434655",
+            "inverse-on-surface": "#eef0ff",
+            "on-primary-fixed": "#00174b",
+            "outline": "#737686",
+            "inverse-primary": "#b4c5ff",
+            "secondary-fixed": "#6ffbbe",
+            "surface-tint": "#0053db",
+            "on-tertiary": "#ffffff",
+            "on-secondary-fixed-variant": "#005236",
+            "secondary-container": "#6cf8bb",
+            "surface-container-lowest": "#ffffff",
+            "tertiary-fixed": "#ffddb8",
+            "on-secondary-fixed": "#002113",
+            "secondary": "#006c49",
+            "primary-fixed-dim": "#b4c5ff",
+            "surface": "#faf8ff",
+            "tertiary-container": "#996100"
+          },
+          "borderRadius": {
+            "DEFAULT": "0.125rem",
+            "lg": "0.25rem",
+            "xl": "0.5rem",
+            "full": "0.75rem"
+          },
+          "spacing": {
+            "margin": "1.5rem",
+            "space-xs": "0.25rem",
+            "space-lg": "1.5rem",
+            "space-xl": "2rem",
+            "space-sm": "0.5rem",
+            "gutter": "1rem",
+            "space-md": "1rem"
+          },
+          "fontFamily": {
+            "headline-md": ["Inter"],
+            "label-lg": ["Inter"],
+            "metric-lg": ["JetBrains Mono"],
+            "metric-md": ["JetBrains Mono"],
+            "headline-lg-mobile": ["Inter"],
+            "label-sm": ["Inter"],
+            "body-lg": ["Inter"],
+            "headline-sm": ["Inter"],
+            "body-md": ["Inter"],
+            "headline-lg": ["Inter"],
+            "metric-sm": ["JetBrains Mono"],
+            "body-sm": ["Inter"]
+          },
+          "fontSize": {
+            "headline-md": ["20px", { "lineHeight": "28px", "letterSpacing": "-0.015em", "fontWeight": "600" }],
+            "label-lg": ["13px", { "lineHeight": "18px", "fontWeight": "500" }],
+            "metric-lg": ["24px", { "lineHeight": "32px", "letterSpacing": "-0.02em", "fontWeight": "600" }],
+            "metric-md": ["14px", { "lineHeight": "20px", "fontWeight": "500" }],
+            "headline-lg-mobile": ["22px", { "lineHeight": "28px", "letterSpacing": "-0.02em", "fontWeight": "600" }],
+            "label-sm": ["11px", { "lineHeight": "16px", "letterSpacing": "0.04em", "fontWeight": "600" }],
+            "body-lg": ["15px", { "lineHeight": "22px", "fontWeight": "400" }],
+            "headline-sm": ["16px", { "lineHeight": "24px", "letterSpacing": "-0.01em", "fontWeight": "600" }],
+            "body-md": ["14px", { "lineHeight": "20px", "fontWeight": "400" }],
+            "headline-lg": ["28px", { "lineHeight": "36px", "letterSpacing": "-0.02em", "fontWeight": "600" }],
+            "metric-sm": ["12px", { "lineHeight": "16px", "fontWeight": "400" }],
+            "body-sm": ["12px", { "lineHeight": "18px", "fontWeight": "400" }]
+          }
+        }
+      }
+    }
+  </script>
+<style>
+    .material-symbols-outlined {
+      font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 20;
+      font-size: 18px;
+      line-height: 1;
+      vertical-align: middle;
+    }
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+  </style>
+</head>
+<body class="bg-background text-on-background min-h-screen antialiased selection:bg-primary-fixed selection:text-on-primary-fixed">
+<!-- Top Navigation Header -->
+<header class="sticky top-0 z-50 w-full bg-surface-container-lowest shadow-sm">
+<div class="w-full flex items-center justify-between px-6 h-14 max-w-7xl mx-auto">
+<!-- Left: Brand Mark + Title + Subtitle -->
+<div class="flex items-center gap-3">
+<div class="w-8 h-8 rounded-lg bg-primary-container flex items-center justify-center text-on-primary shrink-0 shadow-sm">
+<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" viewbox="0 0 24 24">
+<path d="M3 3v18h18"></path>
+<path d="M7 14l4-4 4 4 5-6"></path>
+</svg>
+</div>
+<div class="flex items-baseline gap-2.5">
+<span class="text-headline-md font-headline-md text-on-surface tracking-tight">Fluke · A股多平台数据引擎</span>
+<span class="hidden sm:inline-block font-body-sm text-body-sm text-on-surface-variant bg-surface-container-low px-2 py-0.5 rounded-lg">DuckDB + Parquet 存储引擎</span>
+</div>
+</div>
+<!-- Center: Segmented Navigation Tabs -->
+<nav class="hidden md:flex items-center gap-6 h-full">
+<a class="text-label-lg font-label-lg text-primary font-bold border-b-2 border-primary pb-1 pt-1 transition-all duration-150" href="#">数据抓取与调度</a>
+<a class="text-label-lg font-label-lg text-on-surface-variant pb-1 pt-1 hover:text-on-surface transition-all duration-150" href="#">K线与行情分析</a>
+</nav>
+<!-- Right: Live Scheduler Badge + Refresh Button -->
+<div class="flex items-center gap-3">
+<div class="hidden sm:flex items-center gap-2 px-2.5 py-1 rounded-full bg-secondary-container/40 text-on-secondary-container border border-secondary/20">
+<span class="relative flex h-2 w-2">
+<span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-secondary opacity-75"></span>
+<span class="relative inline-flex rounded-full h-2 w-2 bg-secondary"></span>
+</span>
+<span class="font-metric-sm text-metric-sm tabular-nums font-medium">定时调度运行中 15:30</span>
+</div>
+<button class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-surface-container-lowest border border-outline-variant text-on-surface font-label-lg text-label-lg hover:bg-surface-container-low active:scale-[0.98] transition-all duration-150 shadow-sm" id="refreshBtn" type="button">
+<span class="material-symbols-outlined text-on-surface-variant" id="refreshIcon">refresh</span>
+<span>刷新</span>
+</button>
+</div>
+</div>
+</header>
+<!-- Main Workbench Canvas -->
+<main class="max-w-7xl mx-auto px-6 py-6 space-y-6">
+<!-- Section 1: Storage KPI Strip (4 equal-width cards) -->
+<section aria-label="存储引擎概览" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+<!-- KPI 1 -->
+<div class="bg-surface-container-lowest border border-outline-variant rounded-xl p-4 shadow-sm hover:border-outline transition-colors">
+<div class="flex items-center justify-between mb-2">
+<span class="font-label-sm text-label-sm text-on-surface-variant">股票池数量</span>
+<span class="material-symbols-outlined text-primary">database</span>
+</div>
+<div class="flex items-baseline gap-1.5">
+<span class="font-metric-lg text-metric-lg text-on-surface tabular-nums">5,342</span>
+<span class="font-body-sm text-body-sm text-on-surface-variant">只</span>
+</div>
+<p class="font-body-sm text-body-sm text-on-surface-variant mt-1">沪深京全市场</p>
+</div>
+<!-- KPI 2 -->
+<div class="bg-surface-container-lowest border border-outline-variant rounded-xl p-4 shadow-sm hover:border-outline transition-colors">
+<div class="flex items-center justify-between mb-2">
+<span class="font-label-sm text-label-sm text-on-surface-variant">Parquet K线条数</span>
+<span class="material-symbols-outlined text-primary">candlestick_chart</span>
+</div>
+<div class="flex items-baseline gap-1.5">
+<span class="font-metric-lg text-metric-lg text-on-surface tabular-nums">18,420,910</span>
+<span class="font-body-sm text-body-sm text-on-surface-variant">条</span>
+</div>
+<p class="font-body-sm text-body-sm text-on-surface-variant mt-1 font-metric-sm tabular-nums">占用 1.42 GB</p>
+</div>
+<!-- KPI 3 -->
+<div class="bg-surface-container-lowest border border-outline-variant rounded-xl p-4 shadow-sm hover:border-outline transition-colors">
+<div class="flex items-center justify-between mb-2">
+<span class="font-label-sm text-label-sm text-on-surface-variant">实时快照缓存</span>
+<span class="material-symbols-outlined text-secondary">bolt</span>
+</div>
+<div class="flex items-baseline gap-1.5">
+<span class="font-metric-lg text-metric-lg text-on-surface tabular-nums">1,280</span>
+<span class="font-body-sm text-body-sm text-on-surface-variant">条</span>
+</div>
+<p class="font-body-sm text-body-sm text-on-surface-variant mt-1 font-metric-sm tabular-nums">更新于 14:58:02</p>
+</div>
+<!-- KPI 4 -->
+<div class="bg-surface-container-lowest border border-outline-variant rounded-xl p-4 shadow-sm hover:border-outline transition-colors">
+<div class="flex items-center justify-between mb-2">
+<span class="font-label-sm text-label-sm text-on-surface-variant">概念板块数量</span>
+<span class="material-symbols-outlined text-tertiary">category</span>
+</div>
+<div class="flex items-baseline gap-1.5">
+<span class="font-metric-lg text-metric-lg text-on-surface tabular-nums">412</span>
+<span class="font-body-sm text-body-sm text-on-surface-variant">个</span>
+</div>
+<p class="font-body-sm text-body-sm text-on-surface-variant mt-1">含热度排行</p>
+</div>
+</section>
+<!-- Section 2: Two-column main grid (7:5 ratio) -->
+<section class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+<!-- Left Card (7 cols): 数据源健康与主备熔断状态 -->
+<div class="lg:col-span-7 bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm overflow-hidden">
+<div class="px-5 py-4 border-b border-outline-variant flex items-center justify-between">
+<div class="flex items-center gap-2">
+<span class="material-symbols-outlined text-primary">dns</span>
+<h2 class="font-headline-sm text-headline-sm text-on-surface">数据源健康与主备熔断状态</h2>
+</div>
+<span class="font-metric-sm text-metric-sm text-on-surface-variant tabular-nums">5 个接入源 · 自动故障转移</span>
+</div>
+<div class="overflow-x-auto">
+<table class="w-full text-left border-collapse">
+<thead>
+<tr class="border-b border-outline-variant bg-surface-container-low/60">
+<th class="py-2.5 px-4 font-label-sm text-label-sm text-on-surface-variant">平台</th>
+<th class="py-2.5 px-3 font-label-sm text-label-sm text-on-surface-variant">熔断状态</th>
+<th class="py-2.5 px-3 font-label-sm text-label-sm text-on-surface-variant text-right">请求 / 成功 / 失败</th>
+<th class="py-2.5 px-3 font-label-sm text-label-sm text-on-surface-variant text-right">平均耗时 (ms)</th>
+<th class="py-2.5 px-3 font-label-sm text-label-sm text-on-surface-variant">最近错误</th>
+<th class="py-2.5 px-4 font-label-sm text-label-sm text-on-surface-variant text-right">操作</th>
+</tr>
+</thead>
+<tbody class="divide-y divide-outline-variant">
+<!-- Row 1: 东方财富 -->
+<tr class="hover:bg-surface-container-low/40 transition-colors h-10">
+<td class="py-2.5 px-4 font-body-md text-body-md font-medium text-on-surface">东方财富</td>
+<td class="py-2.5 px-3">
+<span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-secondary-container/50 text-on-secondary-container font-metric-sm text-metric-sm font-medium">
+<span class="w-1.5 h-1.5 rounded-full bg-secondary"></span>
+                    健康
+                  </span>
+</td>
+<td class="py-2.5 px-3 font-metric-sm text-metric-sm text-on-surface text-right tabular-nums">12,480 / 12,462 / 18</td>
+<td class="py-2.5 px-3 font-metric-sm text-metric-sm text-on-surface text-right tabular-nums">142 ms</td>
+<td class="py-2.5 px-3 font-metric-sm text-metric-sm text-on-surface-variant">-</td>
+<td class="py-2.5 px-4 font-body-sm text-body-sm text-on-surface-variant text-right">-</td>
+</tr>
+<!-- Row 2: 新浪财经 -->
+<tr class="hover:bg-surface-container-low/40 transition-colors h-10">
+<td class="py-2.5 px-4 font-body-md text-body-md font-medium text-on-surface">新浪财经</td>
+<td class="py-2.5 px-3">
+<span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-secondary-container/50 text-on-secondary-container font-metric-sm text-metric-sm font-medium">
+<span class="w-1.5 h-1.5 rounded-full bg-secondary"></span>
+                    健康
+                  </span>
+</td>
+<td class="py-2.5 px-3 font-metric-sm text-metric-sm text-on-surface text-right tabular-nums">8,920 / 8,915 / 5</td>
+<td class="py-2.5 px-3 font-metric-sm text-metric-sm text-on-surface text-right tabular-nums">98 ms</td>
+<td class="py-2.5 px-3 font-metric-sm text-metric-sm text-on-surface-variant">-</td>
+<td class="py-2.5 px-4 font-body-sm text-body-sm text-on-surface-variant text-right">-</td>
+</tr>
+<!-- Row 3: 腾讯财经 -->
+<tr class="hover:bg-surface-container-low/40 transition-colors h-10">
+<td class="py-2.5 px-4 font-body-md text-body-md font-medium text-on-surface">腾讯财经</td>
+<td class="py-2.5 px-3">
+<span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-tertiary-fixed text-on-tertiary-fixed-variant font-metric-sm text-metric-sm font-medium">
+<span class="w-1.5 h-1.5 rounded-full bg-tertiary"></span>
+                    半开
+                  </span>
+</td>
+<td class="py-2.5 px-3 font-metric-sm text-metric-sm text-on-surface text-right tabular-nums">4,310 / 4,190 / 120</td>
+<td class="py-2.5 px-3 font-metric-sm text-metric-sm text-on-surface text-right tabular-nums">385 ms</td>
+<td class="py-2.5 px-3 font-metric-sm text-metric-sm text-tertiary tabular-nums">ReadTimeoutError (14:52:10)</td>
+<td class="py-2.5 px-4 text-right">
+<button class="font-label-lg text-label-lg text-primary hover:underline" type="button">重置熔断</button>
+</td>
+</tr>
+<!-- Row 4: 雪球 -->
+<tr class="hover:bg-surface-container-low/40 transition-colors h-10">
+<td class="py-2.5 px-4 font-body-md text-body-md font-medium text-on-surface">雪球</td>
+<td class="py-2.5 px-3">
+<span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-error-container text-on-error-container font-metric-sm text-metric-sm font-medium">
+<span class="w-1.5 h-1.5 rounded-full bg-error"></span>
+                    熔断
+                  </span>
+</td>
+<td class="py-2.5 px-3 font-metric-sm text-metric-sm text-on-surface text-right tabular-nums">1,850 / 1,210 / 640</td>
+<td class="py-2.5 px-3 font-metric-sm text-metric-sm text-on-surface text-right tabular-nums">1,240 ms</td>
+<td class="py-2.5 px-3 font-metric-sm text-metric-sm text-error">HTTP 403 WAF Blocked</td>
+<td class="py-2.5 px-4 text-right">
+<button class="font-label-lg text-label-lg text-primary hover:underline" type="button">重置熔断</button>
+</td>
+</tr>
+<!-- Row 5: 同花顺 -->
+<tr class="hover:bg-surface-container-low/40 transition-colors h-10">
+<td class="py-2.5 px-4 font-body-md text-body-md font-medium text-on-surface">同花顺</td>
+<td class="py-2.5 px-3">
+<span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-secondary-container/50 text-on-secondary-container font-metric-sm text-metric-sm font-medium">
+<span class="w-1.5 h-1.5 rounded-full bg-secondary"></span>
+                    健康
+                  </span>
+</td>
+<td class="py-2.5 px-3 font-metric-sm text-metric-sm text-on-surface text-right tabular-nums">6,140 / 6,132 / 8</td>
+<td class="py-2.5 px-3 font-metric-sm text-metric-sm text-on-surface text-right tabular-nums">164 ms</td>
+<td class="py-2.5 px-3 font-metric-sm text-metric-sm text-on-surface-variant">-</td>
+<td class="py-2.5 px-4 font-body-sm text-body-sm text-on-surface-variant text-right">-</td>
+</tr>
+</tbody>
+</table>
+</div>
+</div>
+<!-- Right Card (5 cols): 手动同步任务触发器 -->
+<div class="lg:col-span-5 bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm p-5">
+<div class="flex items-center justify-between mb-4">
+<div class="flex items-center gap-2">
+<span class="material-symbols-outlined text-primary">play_circle</span>
+<h2 class="font-headline-sm text-headline-sm text-on-surface">手动同步任务触发器</h2>
+</div>
+<span class="font-metric-sm text-metric-sm text-on-surface-variant">Worker Pool: 8</span>
+</div>
+<form class="space-y-4" id="syncForm">
+<!-- 任务类型 segmented pills -->
+<div>
+<label class="block font-label-sm text-label-sm text-on-surface-variant mb-1.5">任务类型</label>
+<div class="grid grid-cols-4 gap-1 p-1 bg-surface-container-low rounded-lg border border-outline-variant" id="taskTypeGroup">
+<button class="task-type-btn py-1.5 px-2 rounded-lg font-label-lg text-label-lg bg-surface-container-lowest text-primary shadow-sm transition-all" data-active="true" type="button">K线数据</button>
+<button class="task-type-btn py-1.5 px-2 rounded-lg font-label-lg text-label-lg text-on-surface-variant hover:text-on-surface transition-all" data-active="false" type="button">股票列表</button>
+<button class="task-type-btn py-1.5 px-2 rounded-lg font-label-lg text-label-lg text-on-surface-variant hover:text-on-surface transition-all" data-active="false" type="button">实时行情</button>
+<button class="task-type-btn py-1.5 px-2 rounded-lg font-label-lg text-label-lg text-on-surface-variant hover:text-on-surface transition-all" data-active="false" type="button">板块热度</button>
+</div>
+</div>
+<!-- 标的代码 text input + quick-fill chip -->
+<div>
+<div class="flex items-center justify-between mb-1.5">
+<label class="font-label-sm text-label-sm text-on-surface-variant" for="symbolInput">标的代码</label>
+<button class="font-metric-sm text-metric-sm text-primary bg-primary-fixed/60 hover:bg-primary-fixed px-2 py-0.5 rounded-lg transition-colors" id="quickFillAll" type="button">全部股票 ALL</button>
+</div>
+<input class="w-full h-8 px-3 rounded-lg bg-surface-container-lowest border border-outline-variant font-metric-md text-metric-md text-on-surface focus:outline-none focus:border-primary-container focus:ring-2 focus:ring-primary-container/15" id="symbolInput" type="text" value="600519.SH, 000001.SZ"/>
+</div>
+<!-- 周期多选 chips & 复权方式 -->
+<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+<div>
+<label class="block font-label-sm text-label-sm text-on-surface-variant mb-1.5">周期多选</label>
+<div class="flex items-center gap-2">
+<label class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-primary bg-primary-fixed/40 text-primary font-label-lg text-label-lg cursor-pointer select-none">
+<input checked="" class="w-3.5 h-3.5 rounded border-outline text-primary-container focus:ring-primary-container/20" type="checkbox"/>
+<span>日线</span>
+</label>
+<label class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-primary bg-primary-fixed/40 text-primary font-label-lg text-label-lg cursor-pointer select-none">
+<input checked="" class="w-3.5 h-3.5 rounded border-outline text-primary-container focus:ring-primary-container/20" type="checkbox"/>
+<span>周线</span>
+</label>
+<label class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-outline-variant bg-surface-container-lowest text-on-surface-variant font-label-lg text-label-lg cursor-pointer select-none">
+<input class="w-3.5 h-3.5 rounded border-outline text-primary-container focus:ring-primary-container/20" type="checkbox"/>
+<span>月线</span>
+</label>
+</div>
+</div>
+<div>
+<label class="block font-label-sm text-label-sm text-on-surface-variant mb-1.5">复权方式</label>
+<div class="grid grid-cols-3 gap-1 p-1 bg-surface-container-low rounded-lg border border-outline-variant">
+<button class="py-1 px-1.5 rounded-lg font-metric-sm text-metric-sm bg-surface-container-lowest text-primary font-medium shadow-sm" type="button">前复权 QFQ</button>
+<button class="py-1 px-1.5 rounded-lg font-metric-sm text-metric-sm text-on-surface-variant hover:text-on-surface" type="button">后复权 HFQ</button>
+<button class="py-1 px-1.5 rounded-lg font-metric-sm text-metric-sm text-on-surface-variant hover:text-on-surface" type="button">不复权</button>
+</div>
+</div>
+</div>
+<!-- 日期范围 + 首选数据源 -->
+<div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+<div>
+<label class="block font-label-sm text-label-sm text-on-surface-variant mb-1.5" for="startDate">开始日期</label>
+<input class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-metric-sm text-metric-sm text-on-surface tabular-nums focus:outline-none focus:border-primary-container focus:ring-2 focus:ring-primary-container/15" id="startDate" type="date" value="2024-01-01"/>
+</div>
+<div>
+<label class="block font-label-sm text-label-sm text-on-surface-variant mb-1.5" for="endDate">结束日期</label>
+<input class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-metric-sm text-metric-sm text-on-surface tabular-nums focus:outline-none focus:border-primary-container focus:ring-2 focus:ring-primary-container/15" id="endDate" type="date" value="2025-03-14"/>
+</div>
+<div>
+<label class="block font-label-sm text-label-sm text-on-surface-variant mb-1.5" for="sourceSelect">首选数据源</label>
+<select class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-body-sm text-body-sm text-on-surface focus:outline-none focus:border-primary-container focus:ring-2 focus:ring-primary-container/15" id="sourceSelect">
+<option selected="">自动故障转移</option>
+<option>东方财富</option>
+<option>新浪财经</option>
+<option>同花顺</option>
+</select>
+</div>
+</div>
+<!-- 3 compact toggles -->
+<div class="flex flex-wrap items-center gap-x-5 gap-y-2 pt-1">
+<label class="inline-flex items-center gap-2 cursor-pointer">
+<input checked="" class="sr-only peer" type="checkbox"/>
+<div class="w-8 h-4 bg-outline-variant peer-checked:bg-primary-container rounded-full relative transition-colors after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-surface-container-lowest after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:after:translate-x-4"></div>
+<span class="font-body-sm text-body-sm text-on-surface">增量同步</span>
+</label>
+<label class="inline-flex items-center gap-2 cursor-pointer">
+<input class="sr-only peer" type="checkbox"/>
+<div class="w-8 h-4 bg-outline-variant peer-checked:bg-primary-container rounded-full relative transition-colors after:content-[''] after:top-0.5 after:left-0.5 after:bg-surface-container-lowest after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:after:translate-x-4"></div>
+<span class="font-body-sm text-body-sm text-on-surface">倒序历史回补</span>
+</label>
+<label class="inline-flex items-center gap-2 cursor-pointer">
+<input checked="" class="sr-only peer" type="checkbox"/>
+<div class="w-8 h-4 bg-outline-variant peer-checked:bg-primary-container rounded-full relative transition-colors after:content-[''] after:top-0.5 after:left-0.5 after:bg-surface-container-lowest after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:after:translate-x-4"></div>
+<span class="font-body-sm text-body-sm text-on-surface">后台异步执行</span>
+</label>
+</div>
+<!-- Full-width primary CTA button -->
+<button class="w-full h-9 rounded-lg bg-primary-container hover:bg-primary text-on-primary font-label-lg text-label-lg flex items-center justify-center gap-2 shadow-sm active:scale-[0.99] transition-all" type="submit">
+<span class="material-symbols-outlined">rocket_launch</span>
+<span>立即执行同步任务</span>
+</button>
+</form>
+</div>
+</section>
+<!-- Section 3: Bottom Full-Width Card: 同步任务执行队列与日志 -->
+<section class="bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm overflow-hidden">
+<div class="px-5 py-4 border-b border-outline-variant flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+<div class="flex items-center gap-4">
+<div class="flex items-center gap-2">
+<span class="material-symbols-outlined text-primary">terminal</span>
+<h2 class="font-headline-sm text-headline-sm text-on-surface">同步任务执行队列与日志</h2>
+</div>
+<!-- Filter pills -->
+<div class="flex items-center gap-1 bg-surface-container-low p-1 rounded-lg border border-outline-variant" id="logFilters">
+<button class="log-filter-btn px-2.5 py-1 rounded-lg font-label-sm text-label-sm bg-surface-container-lowest text-primary shadow-sm" data-filter="all" type="button">全部</button>
+<button class="log-filter-btn px-2.5 py-1 rounded-lg font-label-sm text-label-sm text-on-surface-variant hover:text-on-surface" data-filter="running" type="button">运行中</button>
+<button class="log-filter-btn px-2.5 py-1 rounded-lg font-label-sm text-label-sm text-on-surface-variant hover:text-on-surface" data-filter="done" type="button">已完成</button>
+<button class="log-filter-btn px-2.5 py-1 rounded-lg font-label-sm text-label-sm text-on-surface-variant hover:text-on-surface" data-filter="failed" type="button">失败</button>
+</div>
+</div>
+<!-- Search box -->
+<div class="relative w-full sm:w-64">
+<span class="material-symbols-outlined absolute left-2.5 top-1/2 -translate-y-1/2 text-on-surface-variant">search</span>
+<input class="w-full h-8 pl-8 pr-3 rounded-lg bg-surface-container-lowest border border-outline-variant font-body-sm text-body-sm text-on-surface placeholder:text-on-surface-variant focus:outline-none focus:border-primary-container focus:ring-2 focus:ring-primary-container/15" id="logSearch" placeholder="搜索任务ID或股票代码..." type="text"/>
+</div>
+</div>
+<div class="overflow-x-auto">
+<table class="w-full text-left border-collapse">
+<thead>
+<tr class="border-b border-outline-variant bg-surface-container-low/60">
+<th class="py-2.5 px-4 font-label-sm text-label-sm text-on-surface-variant">任务ID</th>
+<th class="py-2.5 px-3 font-label-sm text-label-sm text-on-surface-variant">类型</th>
+<th class="py-2.5 px-3 font-label-sm text-label-sm text-on-surface-variant">标的/范围</th>
+<th class="py-2.5 px-3 font-label-sm text-label-sm text-on-surface-variant">使用数据源</th>
+<th class="py-2.5 px-3 font-label-sm text-label-sm text-on-surface-variant text-right">写入条数</th>
+<th class="py-2.5 px-3 font-label-sm text-label-sm text-on-surface-variant text-right">耗时</th>
+<th class="py-2.5 px-3 font-label-sm text-label-sm text-on-surface-variant">状态</th>
+<th class="py-2.5 px-4 font-label-sm text-label-sm text-on-surface-variant text-right">执行时间</th>
+</tr>
+</thead>
+<tbody class="divide-y divide-outline-variant" id="logTableBody">
+<tr class="hover:bg-surface-container-low/40 transition-colors h-10" data-status="running">
+<td class="py-2.5 px-4 font-metric-sm text-metric-sm text-primary font-medium tabular-nums">#TSK-20250314-089</td>
+<td class="py-2.5 px-3 font-body-sm text-body-sm text-on-surface">K线数据 (日线)</td>
+<td class="py-2.5 px-3 font-metric-sm text-metric-sm text-on-surface">ALL (5,342 只)</td>
+<td class="py-2.5 px-3 font-body-sm text-body-sm text-on-surface-variant">东方财富 (主)</td>
+<td class="py-2.5 px-3 font-metric-sm text-metric-sm text-on-surface text-right tabular-nums">124,800</td>
+<td class="py-2.5 px-3 font-metric-sm text-metric-sm text-on-surface text-right tabular-nums">18.4 s</td>
+<td class="py-2.5 px-3">
+<span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-primary-fixed text-on-primary-fixed-variant font-metric-sm text-metric-sm font-medium">
+<span class="w-1.5 h-1.5 rounded-full bg-primary animate-pulse"></span>
+                  运行中
+                </span>
+</td>
+<td class="py-2.5 px-4 font-metric-sm text-metric-sm text-on-surface-variant text-right tabular-nums">14:58:12</td>
+</tr>
+<tr class="hover:bg-surface-container-low/40 transition-colors h-10" data-status="done">
+<td class="py-2.5 px-4 font-metric-sm text-metric-sm text-on-surface font-medium tabular-nums">#TSK-20250314-088</td>
+<td class="py-2.5 px-3 font-body-sm text-body-sm text-on-surface">实时行情</td>
+<td class="py-2.5 px-3 font-metric-sm text-metric-sm text-on-surface">600519.SH, 000001.SZ</td>
+<td class="py-2.5 px-3 font-body-sm text-body-sm text-on-surface-variant">新浪财经</td>
+<td class="py-2.5 px-3 font-metric-sm text-metric-sm text-on-surface text-right tabular-nums">1,280</td>
+<td class="py-2.5 px-3 font-metric-sm text-metric-sm text-on-surface text-right tabular-nums">0.42 s</td>
+<td class="py-2.5 px-3">
+<span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-secondary-container/50 text-on-secondary-container font-metric-sm text-metric-sm font-medium">
+<span class="w-1.5 h-1.5 rounded-full bg-secondary"></span>
+                  已完成
+                </span>
+</td>
+<td class="py-2.5 px-4 font-metric-sm text-metric-sm text-on-surface-variant text-right tabular-nums">14:58:02</td>
+</tr>
+<tr class="hover:bg-surface-container-low/40 transition-colors h-10" data-status="done">
+<td class="py-2.5 px-4 font-metric-sm text-metric-sm text-on-surface font-medium tabular-nums">#TSK-20250314-087</td>
+<td class="py-2.5 px-3 font-body-sm text-body-sm text-on-surface">板块热度</td>
+<td class="py-2.5 px-3 font-metric-sm text-metric-sm text-on-surface">概念板块 (412 个)</td>
+<td class="py-2.5 px-3 font-body-sm text-body-sm text-on-surface-variant">同花顺</td>
+<td class="py-2.5 px-3 font-metric-sm text-metric-sm text-on-surface text-right tabular-nums">412</td>
+<td class="py-2.5 px-3 font-metric-sm text-metric-sm text-on-surface text-right tabular-nums">1.15 s</td>
+<td class="py-2.5 px-3">
+<span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-secondary-container/50 text-on-secondary-container font-metric-sm text-metric-sm font-medium">
+<span class="w-1.5 h-1.5 rounded-full bg-secondary"></span>
+                  已完成
+                </span>
+</td>
+<td class="py-2.5 px-4 font-metric-sm text-metric-sm text-on-surface-variant text-right tabular-nums">14:55:00</td>
+</tr>
+<tr class="hover:bg-surface-container-low/40 transition-colors h-10" data-status="failed">
+<td class="py-2.5 px-4 font-metric-sm text-metric-sm text-on-surface font-medium tabular-nums">#TSK-20250314-086</td>
+<td class="py-2.5 px-3 font-body-sm text-body-sm text-on-surface">K线数据 (周线)</td>
+<td class="py-2.5 px-3 font-metric-sm text-metric-sm text-on-surface">300750.SZ, 688981.SH</td>
+<td class="py-2.5 px-3 font-body-sm text-body-sm text-on-surface-variant">雪球 (已熔断)</td>
+<td class="py-2.5 px-3 font-metric-sm text-metric-sm text-on-surface text-right tabular-nums">0</td>
+<td class="py-2.5 px-3 font-metric-sm text-metric-sm text-on-surface text-right tabular-nums">3.80 s</td>
+<td class="py-2.5 px-3">
+<span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-error-container text-on-error-container font-metric-sm text-metric-sm font-medium">
+<span class="w-1.5 h-1.5 rounded-full bg-error"></span>
+                  失败
+                </span>
+</td>
+<td class="py-2.5 px-4 font-metric-sm text-metric-sm text-on-surface-variant text-right tabular-nums">14:50:19</td>
+</tr>
+<tr class="hover:bg-surface-container-low/40 transition-colors h-10" data-status="done">
+<td class="py-2.5 px-4 font-metric-sm text-metric-sm text-on-surface font-medium tabular-nums">#TSK-20250314-085</td>
+<td class="py-2.5 px-3 font-body-sm text-body-sm text-on-surface">股票列表</td>
+<td class="py-2.5 px-3 font-metric-sm text-metric-sm text-on-surface">沪深京全市场</td>
+<td class="py-2.5 px-3 font-body-sm text-body-sm text-on-surface-variant">东方财富</td>
+<td class="py-2.5 px-3 font-metric-sm text-metric-sm text-on-surface text-right tabular-nums">5,342</td>
+<td class="py-2.5 px-3 font-metric-sm text-metric-sm text-on-surface text-right tabular-nums">2.64 s</td>
+<td class="py-2.5 px-3">
+<span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-secondary-container/50 text-on-secondary-container font-metric-sm text-metric-sm font-medium">
+<span class="w-1.5 h-1.5 rounded-full bg-secondary"></span>
+                  已完成
+                </span>
+</td>
+<td class="py-2.5 px-4 font-metric-sm text-metric-sm text-on-surface-variant text-right tabular-nums">14:30:00</td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+</main>
+<script>
+    // Quick-fill ALL stocks
+    document.getElementById('quickFillAll').addEventListener('click', () => {
+      document.getElementById('symbolInput').value = 'ALL';
+    });
+
+    // Task type segmented pills
+    document.querySelectorAll('.task-type-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.task-type-btn').forEach(b => {
+          b.classList.remove('bg-surface-container-lowest', 'text-primary', 'shadow-sm');
+          b.classList.add('text-on-surface-variant');
+        });
+        btn.classList.add('bg-surface-container-lowest', 'text-primary', 'shadow-sm');
+        btn.classList.remove('text-on-surface-variant');
+      });
+    });
+
+    // Refresh button spin micro-interaction
+    document.getElementById('refreshBtn').addEventListener('click', () => {
+      const icon = document.getElementById('refreshIcon');
+      icon.classList.add('animate-spin');
+      setTimeout(() => icon.classList.remove('animate-spin'), 600);
+    });
+
+    // Log table filter & search
+    const filterBtns = document.querySelectorAll('.log-filter-btn');
+    const searchInput = document.getElementById('logSearch');
+    const rows = document.querySelectorAll('#logTableBody tr');
+    let currentFilter = 'all';
+
+    function applyLogFilters() {
+      const q = searchInput.value.trim().toLowerCase();
+      rows.forEach(row => {
+        const status = row.getAttribute('data-status');
+        const text = row.textContent.toLowerCase();
+        const matchesFilter = currentFilter === 'all' || status === currentFilter;
+        const matchesSearch = !q || text.includes(q);
+        row.style.display = (matchesFilter && matchesSearch) ? '' : 'none';
+      });
+    }
+
+    filterBtns.forEach(btn => {
+      btn.addEventListener('click', () => {
+        filterBtns.forEach(b => {
+          b.classList.remove('bg-surface-container-lowest', 'text-primary', 'shadow-sm');
+          b.classList.add('text-on-surface-variant');
+        });
+        btn.classList.add('bg-surface-container-lowest', 'text-primary', 'shadow-sm');
+        btn.classList.remove('text-on-surface-variant');
+        currentFilter = btn.getAttribute('data-filter');
+        applyLogFilters();
+      });
+    });
+
+    searchInput.addEventListener('input', applyLogFilters);
+  </script>
+</body></html>
