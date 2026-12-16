@@ -239,6 +239,34 @@ class SyncService:
 
         try:
             ranks = await self.router.execute("heat_rank", lambda p: p.fetch_heat_rank(30))
+            if ranks:
+                missing_syms = [r.symbol for r in ranks if not r.name or r.pct_change is None]
+                if missing_syms:
+                    name_map: dict[str, str] = {}
+                    pct_map: dict[str, float | None] = {}
+                    try:
+                        for row in self.duckdb_store.query_stocks(limit=10000):
+                            if row.get("name"):
+                                name_map[row["symbol"]] = str(row["name"])
+                    except Exception:
+                        pass
+                    try:
+                        quotes = await self.router.execute(
+                            "realtime",
+                            lambda p: p.fetch_realtime(missing_syms),
+                        )
+                        for q in quotes:
+                            if q.name:
+                                name_map[q.symbol] = q.name
+                            if q.pct_change is not None:
+                                pct_map[q.symbol] = q.pct_change
+                    except Exception as enrich_exc:
+                        logger.debug(f"Skip heat_rank realtime enrichment: {enrich_exc}")
+                    for r in ranks:
+                        if not r.name and r.symbol in name_map:
+                            r.name = name_map[r.symbol]
+                        if r.pct_change is None and r.symbol in pct_map:
+                            r.pct_change = pct_map[r.symbol]
             heat_count = self.duckdb_store.replace_heat_ranks(ranks)
             msgs.append(f"heat={heat_count}")
         except Exception as exc:
@@ -282,15 +310,50 @@ class SyncService:
                 for code in board_codes
             ]
         else:
-            # Eastmoney constituent API expects BK* codes
-            targets = [
+            bk_targets = [
                 (b["board_code"], BoardType(b.get("board_type") or "concept"))
                 for b in boards
                 if str(b["board_code"]).startswith("BK")
             ]
+            sina_targets = [
+                (b["board_code"], BoardType(b.get("board_type") or "concept"))
+                for b in boards
+                if str(b["board_code"]).startswith("sina_")
+            ]
+            if preferred_provider == "eastmoney":
+                targets = bk_targets
+            elif preferred_provider == "sina":
+                targets = sina_targets
+            else:
+                em_health = self.router.health.get("eastmoney")
+                if bk_targets and (em_health is None or not em_health.is_open):
+                    targets = bk_targets
+                elif sina_targets:
+                    targets = sina_targets
+                else:
+                    targets = bk_targets
 
         job_id = f"bmem-{uuid.uuid4().hex[:8]}"
         self.duckdb_store.create_job(job_id, "board_members", len(targets))
+
+        if not targets:
+            msg = "No supported boards (BK* or sina_*) found for member sync"
+            self.duckdb_store.update_job(
+                job_id,
+                status="failed",
+                completed_items=0,
+                failed_items=0,
+                message=msg,
+                finished=True,
+            )
+            return {
+                "job_id": job_id,
+                "status": "failed",
+                "boards_processed": 0,
+                "failed": 0,
+                "members_written": 0,
+                "message": msg,
+            }
 
         sem = asyncio.Semaphore(self.max_concurrency)
         completed = 0
@@ -301,11 +364,17 @@ class SyncService:
         async def _sync_one(code: str, btype: BoardType) -> None:
             nonlocal completed, failed, members_written
             async with sem:
+                eff_provider = preferred_provider
+                if eff_provider is None:
+                    if code.startswith("BK"):
+                        eff_provider = "eastmoney"
+                    elif code.startswith("sina_"):
+                        eff_provider = "sina"
                 try:
                     members = await self.router.execute(
                         "board_members",
                         lambda p: p.fetch_board_members(code, btype),
-                        preferred_provider=preferred_provider,
+                        preferred_provider=eff_provider,
                     )
                     members_written += self.duckdb_store.replace_board_members(code, members)
                     completed += 1

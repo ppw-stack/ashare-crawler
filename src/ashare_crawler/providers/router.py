@@ -48,12 +48,12 @@ class FailoverRouter:
     """Routes requests across prioritized providers with automatic failover."""
 
     DEFAULT_PRIORITIES: dict[str, list[str]] = {
-        "stock_list": ["eastmoney"],
+        "stock_list": ["eastmoney", "sina"],
         "kline": ["eastmoney", "tencent", "sina"],
         "realtime": ["sina", "tencent", "eastmoney", "xueqiu"],
         "adj_factor": ["eastmoney"],
         "boards": ["eastmoney", "sina", "ths"],
-        "board_members": ["eastmoney"],
+        "board_members": ["eastmoney", "sina"],
         "heat_rank": ["xueqiu", "eastmoney"],
     }
 
@@ -110,9 +110,10 @@ class FailoverRouter:
         if not candidates:
             raise ProviderError(f"No provider registered for capability: {capability}")
 
-        # Prefer healthy providers first; fall back to cooling-down ones only if all are open
+        # Prefer healthy providers first; fall back to cooling-down ones if all healthy fail
         healthy = [name for name in candidates if not self.health[name].is_open]
-        ordered_candidates = healthy if healthy else candidates
+        cooling = [name for name in candidates if self.health[name].is_open]
+        ordered_candidates = healthy + cooling
 
         errors: list[str] = []
         for name in ordered_candidates:

@@ -123,14 +123,14 @@ async def test_sina_realtime_and_weekly_resample():
 @pytest.mark.asyncio
 async def test_tencent_kline_and_xueqiu_auth_required():
     with respx.mock(assert_all_called=True) as mock:
-        mock.get("https://web.ifzq.gtimg.cn/appstock/app/fqkline/get").mock(
+        mock.get("https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get").mock(
             return_value=httpx.Response(
                 200,
                 json={
                     "data": {
                         "sh600519": {
                             "qfqmonth": [
-                                ["2026-12-15", "1480.0", "1525.0", "1530.0", "1470.0", "50000.0"]
+                                ["2026-12-15", "1480.0", "1525.0", "1530.0", "1470.0", "50000.0", {}, "0.45", "760000.0"]
                             ]
                         }
                     }
@@ -150,6 +150,8 @@ async def test_tencent_kline_and_xueqiu_auth_required():
             assert len(bars) == 1
             assert bars[0].period == KlinePeriod.MONTHLY
             assert bars[0].close == 1525.0
+            assert bars[0].turnover_rate == 0.45
+            assert bars[0].amount == 7600000000.0
 
             xq = XueqiuProvider(client=client, cookie=None)
             with pytest.raises(AuthRequiredError):
@@ -250,3 +252,93 @@ async def test_sina_boards_fallback():
             assert boards[0].board_type == BoardType.INDUSTRY
             assert boards[0].pct_change == 1.65
             assert boards[0].leading_stock == "中国平安"
+
+
+@pytest.mark.asyncio
+async def test_sina_stock_list_board_members_and_adjust():
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get(
+            "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData",
+            params__contains={"node": "hs_a"},
+        ).mock(
+            return_value=httpx.Response(
+                200,
+                json=[
+                    {"symbol": "sh600519", "code": "600519", "name": "贵州茅台"},
+                    {"symbol": "bj920000", "code": "920000", "name": "安徽凤凰"},
+                ],
+            )
+        )
+        mock.get(
+            "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData",
+            params__contains={"node": "gn_gtk"},
+        ).mock(
+            return_value=httpx.Response(
+                200,
+                json=[
+                    {"symbol": "sh600438", "code": "600438", "name": "通威股份"},
+                ],
+            )
+        )
+        mock.get(
+            "https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData"
+        ).mock(
+            return_value=httpx.Response(
+                200,
+                json=[
+                    {"day": "2026-06-25", "open": "1200", "high": "1220", "low": "1190", "close": "1212.1", "volume": "100000"},
+                    {"day": "2026-06-26", "open": "1160", "high": "1180", "low": "1150", "close": "1168.63", "volume": "100000"},
+                ],
+            )
+        )
+        mock.get("https://finance.sina.com.cn/realstock/company/sh600519/qfq.js").mock(
+            return_value=httpx.Response(
+                200,
+                text='var sh600519qfq={"total":2,"data":[{"d":"2026-06-26","f":"1.0"},{"d":"2025-12-19","f":"1.0236675985693"}]};',
+            )
+        )
+        mock.get("https://finance.sina.com.cn/realstock/company/sh600519/hfq.js").mock(
+            return_value=httpx.Response(
+                200,
+                text='var sh600519hfq={"total":2,"data":[{"d":"2026-06-26","f":"8.88"},{"d":"2025-12-19","f":"8.67"}]};',
+            )
+        )
+
+        async with httpx.AsyncClient() as client:
+            sina = SinaProvider(client=client, rate_per_sec=100.0)
+            stocks = await sina.fetch_stock_list()
+            assert [s.symbol for s in stocks] == ["600519.SH", "920000.BJ"]
+
+            members = await sina.fetch_board_members("sina_gn_gtk", BoardType.CONCEPT)
+            assert len(members) == 1
+            assert members[0].board_code == "sina_gn_gtk"
+            assert members[0].symbol == "600438.SH"
+
+            qfq = await sina.fetch_kline(
+                "600519.SH", KlinePeriod.DAILY, date(2026, 6, 1), date(2026, 6, 30), AdjustType.QFQ
+            )
+            assert qfq[0].close == 1184.08
+            assert qfq[1].close == 1168.63
+
+            hfq = await sina.fetch_kline(
+                "600519.SH", KlinePeriod.DAILY, date(2026, 6, 1), date(2026, 6, 30), AdjustType.HFQ
+            )
+            assert hfq[0].close == round(1212.1 * 8.67, 2)
+            assert hfq[1].close == round(1168.63 * 8.88, 2)
+
+
+@pytest.mark.asyncio
+async def test_eastmoney_heat_rank_hisrc():
+    with respx.mock(assert_all_called=True) as mock:
+        mock.post("https://emappdata.eastmoney.com/stockrank/getAllCurrentList").mock(
+            return_value=httpx.Response(
+                200,
+                json={"data": [{"sc": "SZ000158", "rk": 1, "hisRc": 2}]},
+            )
+        )
+        async with httpx.AsyncClient() as client:
+            em = EastmoneyProvider(client=client, rate_per_sec=100.0)
+            ranks = await em.fetch_heat_rank(10)
+            assert len(ranks) == 1
+            assert ranks[0].symbol == "000158.SZ"
+            assert ranks[0].score == 2.0
