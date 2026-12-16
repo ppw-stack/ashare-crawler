@@ -1,0 +1,28 @@
+name: ashare-crawler-prod
+
+services:
+  ashare-crawler:
+    image: ashare-crawler:prod
+    container_name: ashare-crawler
+    ports:
+      - "${ASHARE_PROD_PORT:-8093}:8000"
+    volumes:
+      - /mnt/user/appdata/ashare-crawler/data:/app/data
+    environment:
+      TZ: Asia/Shanghai
+      ASHARE_DATA_DIR: /app/data
+      ASHARE_DUCKDB_PATH: /app/data/ashare.duckdb
+      ASHARE_PARQUET_DIR: /app/data/parquet
+      ASHARE_SCHEDULER_ENABLED: "true"
+      ASHARE_DAILY_SYNC_CRON: "30 15 * * 1-5"
+      ASHARE_DEFAULT_RATE_LIMIT: "4.0"
+      ASHARE_MAX_CONCURRENCY: "4"
+      ASHARE_XUEQIU_COOKIE: ${ASHARE_XUEQIU_COOKIE:-}
+      ASHARE_THS_COOKIE: ${ASHARE_THS_COOKIE:-}
+      ASHARE_PROXY_URL: ${ASHARE_PROXY_URL:-}
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"

@@ -1,0 +1,215 @@
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+INDEX_HTML = Path(__file__).resolve().parents[1] / "src" / "ashare_crawler" / "web" / "index.html"
+INIT_MARKER = "// ==================== SEARCH DEBOUNCE & INIT ===================="
+
+NODE_RUNNER = r"""
+const fs = require('fs');
+const vm = require('vm');
+
+const scriptPath = process.argv[1];
+const testCase = process.argv[2];
+const html = fs.readFileSync(scriptPath, 'utf8');
+const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+if (scripts.length < 2) {
+  throw new Error('Expected main inline <script> block in index.html');
+}
+const rawScript = scripts[scripts.length - 1][1];
+const markerIdx = rawScript.indexOf(process.argv[3]);
+if (markerIdx === -1) {
+  throw new Error('Could not locate INIT marker in index.html script');
+}
+const appScript = rawScript.slice(0, markerIdx);
+
+const elements = new Map();
+function getEl(id) {
+  if (!elements.has(id)) {
+    elements.set(id, {
+      id,
+      innerHTML: '',
+      textContent: '',
+      className: '',
+      value: '',
+      style: {},
+      classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+      addEventListener() {},
+      querySelectorAll() { return []; },
+    });
+  }
+  return elements.get(id);
+}
+
+const sandbox = {
+  console,
+  Math,
+  Number,
+  String,
+  Array,
+  Object,
+  JSON,
+  Date,
+  RegExp,
+  Map,
+  Set,
+  Promise,
+  setTimeout,
+  clearTimeout,
+  document: {
+    getElementById: getEl,
+    querySelectorAll: () => [],
+    querySelector: () => null,
+  },
+  window: {
+    addEventListener() {},
+  },
+  fetch: async () => { throw new Error('unexpected fetch'); },
+};
+
+const ctx = vm.createContext(sandbox);
+vm.runInContext(appScript, ctx);
+
+if (testCase === 'sidebar_fallback') {
+  vm.runInContext(`
+    state.currentSymbol = '600519.SH';
+    state.realtimeMap = {
+      '600519.SH': { price: 1510.25, pct_change: 1.85 },
+      '000001.SZ': { price: null, pct_change: null },
+      '300750.SZ': { price: 0, pct_change: 0 }
+    };
+    renderStockSidebar([
+      { symbol: '600519.SH', name: '贵州茅台', latest_close: 1480.0, latest_pct_change: -0.5 },
+      { symbol: '000001.SZ', name: '平安银行', latest_close: 11.42, latest_pct_change: -1.23 },
+      { symbol: '601318.SH', name: '中国平安', latest_close: null, latest_pct_change: null },
+      { symbol: '300750.SZ', name: '宁德时代', latest_close: 200.0, latest_pct_change: 2.0 }
+    ]);
+  `, ctx);
+  console.log(JSON.stringify({ html: getEl('stock-list').innerHTML }));
+} else if (testCase === 'quote_amount') {
+  const results = {};
+  vm.runInContext(`
+    state.currentSymbol = '600519.SH';
+    updateQuoteHeader({ price: 1500, pct_change: 1.0, prev_close: 1485, open: 1490, high: 1510, low: 1480, volume: 10000, amount: 0, source: 'eastmoney' }, []);
+  `, ctx);
+  results.zeroAmount = getEl('quote-amount').textContent;
+
+  vm.runInContext(`
+    updateQuoteHeader({ price: 1500, pct_change: 1.0, prev_close: 1485, open: 1490, high: 1510, low: 1480, volume: 10000, amount: null, source: 'eastmoney' }, []);
+  `, ctx);
+  results.nullAmount = getEl('quote-amount').textContent;
+
+  vm.runInContext(`
+    updateQuoteHeader(null, [{ close: 1500, pct_change: 0.5, change_amount: 7.5, open: 1495, high: 1505, low: 1490, volume: 20000, amount: 0, source: 'eastmoney', trade_date: '2026-12-16' }]);
+  `, ctx);
+  results.barZeroAmount = getEl('quote-amount').textContent;
+
+  vm.runInContext(`
+    updateQuoteHeader({ price: 1500, pct_change: 1.0, prev_close: 1485, open: 1490, high: 1510, low: 1480, volume: 10000, amount: 150000000, source: 'eastmoney' }, []);
+  `, ctx);
+  results.positiveAmountYi = getEl('quote-amount').textContent;
+
+  vm.runInContext(`
+    updateQuoteHeader({ price: 1500, pct_change: 1.0, prev_close: 1485, open: 1490, high: 1510, low: 1480, volume: 10000, amount: 250000, source: 'eastmoney' }, []);
+  `, ctx);
+  results.positiveAmountWan = getEl('quote-amount').textContent;
+
+  console.log(JSON.stringify(results));
+} else if (testCase === 'boards_updown') {
+  vm.runInContext(`
+    state.currentSymbol = '';
+    tableCache.boards = [
+      { board_code: 'BK0001', board_name: '有涨跌家数', board_type: 'industry', pct_change: 3.2, up_count: 18, down_count: 4, stock_count: 25, leading_stock: '茅台', source: 'eastmoney' },
+      { board_code: 'BK0002', board_name: '仅成分股数', board_type: 'concept', pct_change: 1.5, up_count: null, down_count: null, stock_count: 42, leading_stock: null, source: 'ths' },
+      { board_code: 'BK0003', board_name: '均缺失', board_type: 'concept', pct_change: -0.8, up_count: null, down_count: null, stock_count: null, leading_stock: null, source: 'eastmoney' },
+      { board_code: 'BK0004', board_name: '仅上涨家数', board_type: 'industry', pct_change: 0.5, up_count: 9, down_count: null, stock_count: 15, leading_stock: null, source: 'eastmoney' }
+    ];
+    renderBoardsTable();
+  `, ctx);
+  console.log(JSON.stringify({ html: getEl('boards-tbody').innerHTML }));
+} else {
+  throw new Error('Unknown testCase: ' + testCase);
+}
+"""
+
+
+def _run_ui_case(case_name: str) -> dict:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not available in PATH")
+    proc = subprocess.run(
+        [node, "-e", NODE_RUNNER, str(INDEX_HTML), case_name, INIT_MARKER],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return json.loads(proc.stdout)
+
+
+def test_sidebar_price_and_pct_fallback_priority():
+    out = _run_ui_case("sidebar_fallback")["html"]
+    buttons = re.findall(r"<button[\s\S]*?</button>", out)
+    assert len(buttons) == 4
+
+    # Realtime quote takes precedence over latest_close / latest_pct_change
+    assert "600519.SH" in buttons[0]
+    assert ">1,510.25<" in buttons[0]
+    assert ">+1.85%<" in buttons[0]
+    assert ">1,480.00<" not in buttons[0]
+
+    # Falls back to latest_close / latest_pct_change when realtime fields are null
+    assert "000001.SZ" in buttons[1]
+    assert "11.42" in buttons[1]
+    assert "-1.23%" in buttons[1]
+
+    # Displays '--' when both realtime and latest_* are missing
+    assert "601318.SH" in buttons[2]
+    assert buttons[2].count(">--<") == 2
+
+    # Zero realtime values are rendered numerically rather than falling back
+    assert "300750.SZ" in buttons[3]
+    assert ">0.00<" in buttons[3]
+    assert ">0.00%<" in buttons[3]
+    assert "200.00" not in buttons[3]
+
+
+def test_quote_amount_displays_dash_for_zero_or_null():
+    out = _run_ui_case("quote_amount")
+    assert out["zeroAmount"] == "-"
+    assert out["nullAmount"] == "-"
+    assert out["barZeroAmount"] == "-"
+    assert out["positiveAmountYi"] == "1.50亿"
+    assert out["positiveAmountWan"] == "25.0万"
+
+
+def test_boards_table_updown_falls_back_to_stock_count():
+    out = _run_ui_case("boards_updown")["html"]
+    rows = re.findall(r"<tr[\s\S]*?</tr>", out)
+    assert len(rows) == 4
+
+    by_code = {}
+    for row in rows:
+        m = re.search(r"BK\d{4}", row)
+        assert m is not None
+        by_code[m.group(0)] = row
+
+    # Present up/down counts take precedence over stock_count
+    assert '<span class="text-up">18</span>/<span class="text-down">4</span>' in by_code["BK0001"]
+    assert "25家" not in by_code["BK0001"]
+
+    # Missing up/down falls back to stock_count
+    assert '<span class="text-on-surface-variant">42家</span>' in by_code["BK0002"]
+
+    # Missing up/down and stock_count displays '-'
+    assert re.search(r"<td[^>]*>-</td>", by_code["BK0003"]) is not None
+    assert "家" not in by_code["BK0003"]
+
+    # Partial up_count defaults missing down_count to 0
+    assert '<span class="text-up">9</span>/<span class="text-down">0</span>' in by_code["BK0004"]
+    assert "15家" not in by_code["BK0004"]

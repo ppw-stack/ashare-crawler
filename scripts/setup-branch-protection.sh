@@ -13,7 +13,8 @@ gh api --method PUT "repos/${REPO}/branches/main/protection" --input - <<'EOF'
     "strict": false,
     "contexts": [
       "backend (ruff + mypy + pytest)",
-      "compose (配置语法)"
+      "compose (配置语法)",
+      "Kody Code Review"
     ]
   },
   "enforce_admins": true,
