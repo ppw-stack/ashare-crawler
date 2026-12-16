@@ -92,10 +92,16 @@ if [[ "$SEED_DATA" == "true" ]]; then
     echo "==> Backing up ${REMOTE_DATA} to ${backup_dir} ..."
     ssh "${SSH_OPTS[@]}" "$HOST" "mkdir -p $(shell_quote "$backup_dir") && cp -a $(shell_quote "$REMOTE_DATA")/. $(shell_quote "$backup_dir")/"
 
+    # Keep only the latest 3 backups so repeated seeding does not grow unbounded.
+    echo "==> Pruning old backups under ${REMOTE_BACKUP} (keeping latest 3)..."
+    if ! ssh "${SSH_OPTS[@]}" "$HOST" "cd $(shell_quote "$REMOTE_BACKUP") && ls -1d data-* 2>/dev/null | sort | head -n -3 | xargs -r rm -rf --"; then
+      echo "WARN: Failed to prune old backups under ${REMOTE_BACKUP}; continuing."
+    fi
+
     rsync -az \
       -e "ssh ${SSH_OPTS[*]}" \
       data/docker-test/ "${HOST}:${REMOTE_DATA}/"
-    echo "==> Data seeded. Rollback: ssh ${HOST} 'cd $(shell_quote "$REMOTE_APP") && docker compose -f docker-compose.prod.yml stop && cp -a $(shell_quote "$backup_dir")/. $(shell_quote "$REMOTE_DATA")/ && docker compose -f docker-compose.prod.yml up -d'"
+    echo "==> Data seeded. Rollback: ssh ${HOST} 'cd $(shell_quote "$REMOTE_APP") && docker compose -f docker-compose.prod.yml stop && cp -a $(shell_quote "$backup_dir")/. $(shell_quote "$REMOTE_DATA")/ && docker compose -f docker-compose.prod.yml start'"
   else
     echo "WARN: data/docker-test/ not found, skipping data seed."
   fi
