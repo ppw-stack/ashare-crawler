@@ -209,7 +209,53 @@ class DuckDBStore:
                     [limit, offset],
                 )
             cols = [d[0] for d in cur.description]
-            return [dict(zip(cols, row, strict=True)) for row in cur.fetchall()]
+            items = [dict(zip(cols, row, strict=True)) for row in cur.fetchall()]
+
+            if items and self.parquet_store.has_klines():
+                symbols = [str(item["symbol"]) for item in items]
+                placeholders = ",".join("?" for _ in symbols)
+                glob_path = self.parquet_store.kline_glob().replace("'", "''")
+                latest_cur = self._conn.execute(
+                    f"""
+                    WITH ranked AS (
+                        SELECT
+                            symbol,
+                            trade_date,
+                            close,
+                            pct_change,
+                            LAG(close) OVER (PARTITION BY symbol ORDER BY trade_date) AS prev_close,
+                            ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY trade_date DESC) AS rn
+                        FROM read_parquet('{glob_path}')
+                        WHERE period = '1d' AND symbol IN ({placeholders})
+                    )
+                    SELECT
+                        symbol,
+                        trade_date,
+                        close,
+                        COALESCE(
+                            pct_change,
+                            CASE WHEN prev_close IS NOT NULL AND prev_close > 0
+                                 THEN ROUND((close - prev_close) / prev_close * 100.0, 2)
+                            END
+                        ) AS latest_pct_change
+                    FROM ranked
+                    WHERE rn = 1
+                    """,
+                    symbols,
+                )
+                latest_map = {r[0]: (r[1], r[2], r[3]) for r in latest_cur.fetchall()}
+                for item in items:
+                    info = latest_map.get(str(item["symbol"]))
+                    item["latest_trade_date"] = info[0] if info else None
+                    item["latest_close"] = info[1] if info else None
+                    item["latest_pct_change"] = info[2] if info else None
+            else:
+                for item in items:
+                    item["latest_trade_date"] = None
+                    item["latest_close"] = None
+                    item["latest_pct_change"] = None
+
+            return items
 
     def get_checkpoint(self, symbol: str, period: KlinePeriod, adjust: AdjustType) -> date | None:
         with self._lock:
