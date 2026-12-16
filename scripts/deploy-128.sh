@@ -51,7 +51,13 @@ rsync -az --delete \
 
 LOCAL_STOPPED=false
 PROD_STOPPED=false
+PARTIAL_BACKUP_DIR=""
 restart_containers() {
+  if [[ -n "$PARTIAL_BACKUP_DIR" ]]; then
+    echo "==> Removing incomplete backup ${PARTIAL_BACKUP_DIR} on ${HOST}..."
+    ssh "${SSH_OPTS[@]}" "$HOST" "rm -rf -- $(shell_quote "$PARTIAL_BACKUP_DIR")" || true
+    PARTIAL_BACKUP_DIR=""
+  fi
   if [[ "$LOCAL_STOPPED" == "true" ]]; then
     echo "==> Restarting local test container..."
     docker compose start ashare-crawler || true
@@ -84,21 +90,27 @@ if [[ "$SEED_DATA" == "true" ]]; then
     ssh "${SSH_OPTS[@]}" "$HOST" "cd $(shell_quote "$REMOTE_APP") && docker compose -f docker-compose.prod.yml stop"
     PROD_STOPPED=true
 
-    # Prune old backups BEFORE creating the new one so peak disk usage stays at
-    # 3 copies (2 retained old + 1 new), and the fresh backup can never be
-    # pruned itself. The trap restarts prod on any failure.
+    # Prune stale .partial remnants and old backups BEFORE creating the new one
+    # so peak disk usage stays at 3 copies (2 retained old + 1 new). Sort by
+    # actual directory mtime rather than lexical name so mixed local/UTC names
+    # from earlier runs cannot invert retention order.
     echo "==> Pruning old backups under ${REMOTE_BACKUP} to leave room for the new one..."
-    if ! ssh "${SSH_OPTS[@]}" "$HOST" "cd $(shell_quote "$REMOTE_BACKUP") && ls -1d data-* 2>/dev/null | sort | head -n -2 | xargs -r rm -rf --"; then
+    if ! ssh "${SSH_OPTS[@]}" "$HOST" "cd $(shell_quote "$REMOTE_BACKUP") && find . -maxdepth 1 -mindepth 1 -type d -name 'data-*.partial' -exec rm -rf -- {} + && find . -maxdepth 1 -mindepth 1 -type d -name 'data-*' ! -name '*.partial' -printf '%T@ %f\n' | sort -n | head -n -2 | cut -d' ' -f2- | xargs -r rm -rf --"; then
       echo "WARN: Failed to prune old backups under ${REMOTE_BACKUP}; continuing."
     fi
 
-    # Back up the production data directory (including DuckDB) so a partial or
-    # rejected sync can be rolled back. UTC timestamp avoids local TZ/DST skew.
-    # A failed backup aborts before rsync, and the trap restarts prod.
+    # Back up the production data directory (including DuckDB) into a .partial
+    # staging dir first, update its mtime, and atomically rename on completion
+    # so an interrupted copy can never be mistaken for a complete rollback point.
+    # UTC timestamp avoids local TZ/DST skew; EXIT trap cleans up .partial and
+    # restarts prod on any failure.
     ts="$(date -u +%Y%m%d-%H%M%S)"
     backup_dir="${REMOTE_BACKUP}/data-${ts}"
+    partial_backup_dir="${backup_dir}.partial"
+    PARTIAL_BACKUP_DIR="$partial_backup_dir"
     echo "==> Backing up ${REMOTE_DATA} to ${backup_dir} ..."
-    ssh "${SSH_OPTS[@]}" "$HOST" "mkdir -p $(shell_quote "$backup_dir") && cp -a $(shell_quote "$REMOTE_DATA")/. $(shell_quote "$backup_dir")/"
+    ssh "${SSH_OPTS[@]}" "$HOST" "mkdir -p $(shell_quote "$partial_backup_dir") && cp -a $(shell_quote "$REMOTE_DATA")/. $(shell_quote "$partial_backup_dir")/ && touch $(shell_quote "$partial_backup_dir") && mv -T $(shell_quote "$partial_backup_dir") $(shell_quote "$backup_dir")"
+    PARTIAL_BACKUP_DIR=""
 
     rsync -az \
       -e "ssh ${SSH_OPTS[*]}" \
