@@ -23,6 +23,10 @@ __pycache__/
 *.py[cod]
 .venv/
 venv/
+.coverage
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
 
 # Node
 node_modules/
