@@ -1,0 +1,120 @@
+"""Normalized Pydantic domain models for A-share market data."""
+
+from datetime import date, datetime
+from enum import Enum
+
+from pydantic import BaseModel, Field
+
+
+class KlinePeriod(str, Enum):
+    """Supported K-line periods (daily, weekly, monthly)."""
+
+    DAILY = "1d"
+    WEEKLY = "1w"
+    MONTHLY = "1M"
+
+
+class AdjustType(str, Enum):
+    """Price adjustment types."""
+
+    NONE = "none"
+    QFQ = "qfq"  # 前复权
+    HFQ = "hfq"  # 后复权
+
+
+class StockInfo(BaseModel):
+    """Basic A-share security metadata."""
+
+    symbol: str
+    code: str
+    name: str
+    market: str
+    industry: str | None = None
+    list_date: date | None = None
+    status: str = "listed"
+    source: str
+
+
+class KlineBar(BaseModel):
+    """Normalized OHLCV bar for daily, weekly, or monthly K-lines."""
+
+    symbol: str
+    period: KlinePeriod
+    adjust: AdjustType
+    trade_date: date
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float = 0.0
+    amount: float = 0.0
+    amplitude: float | None = None
+    pct_change: float | None = None
+    change_amount: float | None = None
+    turnover_rate: float | None = None
+    source: str
+
+
+class KlineWithMA(KlineBar):
+    """K-line bar enriched with moving averages."""
+
+    ma5: float | None = None
+    ma10: float | None = None
+    ma20: float | None = None
+    ma60: float | None = None
+    ma120: float | None = None
+    ma250: float | None = None
+    ma_custom: dict[str, float | None] = Field(default_factory=dict)
+
+
+class RealtimeQuote(BaseModel):
+    """Normalized real-time market snapshot."""
+
+    symbol: str
+    name: str = ""
+    price: float
+    prev_close: float | None = None
+    open: float | None = None
+    high: float | None = None
+    low: float | None = None
+    volume: float = 0.0
+    amount: float = 0.0
+    pct_change: float | None = None
+    turnover_rate: float | None = None
+    pe_ttm: float | None = None
+    pb: float | None = None
+    total_mv: float | None = None
+    quote_time: datetime
+    source: str
+
+
+class AdjFactor(BaseModel):
+    """Ex-dividend / adjustment factor record."""
+
+    symbol: str
+    ex_date: date
+    qfq_factor: float = 1.0
+    hfq_factor: float = 1.0
+    source: str
+
+
+class ConceptBoard(BaseModel):
+    """Concept / industry board summary."""
+
+    board_code: str
+    board_name: str
+    pct_change: float | None = None
+    leading_stock: str | None = None
+    stock_count: int | None = None
+    source: str
+
+
+class HeatRank(BaseModel):
+    """Stock popularity / attention rank from social platforms."""
+
+    rank: int
+    symbol: str
+    name: str
+    score: float | None = None
+    pct_change: float | None = None
+    source: str

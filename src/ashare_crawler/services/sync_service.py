@@ -1,0 +1,242 @@
+"""Orchestrates multi-platform fetching, checkpoints, and DuckDB/Parquet persistence."""
+
+import asyncio
+from datetime import date, timedelta
+import uuid
+
+from loguru import logger
+
+from ashare_crawler.models.market import AdjustType, KlinePeriod
+from ashare_crawler.models.symbol import Symbol
+from ashare_crawler.providers.router import FailoverRouter
+from ashare_crawler.storage.duckdb_store import DuckDBStore
+from ashare_crawler.storage.parquet_store import ParquetStore
+
+
+class SyncService:
+    """Coordinates incremental and full A-share data synchronization."""
+
+    def __init__(
+        self,
+        router: FailoverRouter,
+        parquet_store: ParquetStore,
+        duckdb_store: DuckDBStore,
+        max_concurrency: int = 4,
+    ) -> None:
+        self.router = router
+        self.parquet_store = parquet_store
+        self.duckdb_store = duckdb_store
+        self.max_concurrency = max(1, max_concurrency)
+
+    async def sync_stock_list(self, preferred_provider: str | None = None) -> dict[str, object]:
+        job_id = f"stocks-{uuid.uuid4().hex[:8]}"
+        self.duckdb_store.create_job(job_id, "stock_list", 1)
+        try:
+            stocks = await self.router.execute(
+                "stock_list",
+                lambda p: p.fetch_stock_list(),
+                preferred_provider=preferred_provider,
+            )
+            count = self.duckdb_store.upsert_stocks(stocks)
+            self.duckdb_store.update_job(
+                job_id,
+                status="completed",
+                completed_items=1,
+                message=f"Synced {count} stocks",
+                finished=True,
+            )
+            return {"job_id": job_id, "count": count}
+        except Exception as exc:
+            self.duckdb_store.update_job(
+                job_id,
+                status="failed",
+                failed_items=1,
+                message=str(exc),
+                finished=True,
+            )
+            raise
+
+    async def sync_klines(
+        self,
+        symbols: list[str],
+        periods: list[KlinePeriod] | None = None,
+        adjust: AdjustType = AdjustType.QFQ,
+        start_date: date | None = None,
+        end_date: date | None = None,
+        incremental: bool = True,
+        preferred_provider: str | None = None,
+    ) -> dict[str, object]:
+        target_periods = periods or [KlinePeriod.DAILY]
+        normalized_symbols = [Symbol.from_any(s).standard for s in symbols]
+        end_dt = end_date or date.today()
+        default_start = start_date or (end_dt - timedelta(days=365))
+
+        tasks_spec: list[tuple[str, KlinePeriod]] = [
+            (sym, period) for sym in normalized_symbols for period in target_periods
+        ]
+        job_id = f"kline-{uuid.uuid4().hex[:8]}"
+        self.duckdb_store.create_job(job_id, "kline", len(tasks_spec))
+
+        sem = asyncio.Semaphore(self.max_concurrency)
+        completed = 0
+        failed = 0
+        bars_written = 0
+        errors: list[str] = []
+
+        async def _sync_one(sym: str, period: KlinePeriod) -> None:
+            nonlocal completed, failed, bars_written
+            async with sem:
+                eff_start = default_start
+                if incremental and start_date is None:
+                    ckpt = self.duckdb_store.get_checkpoint(sym, period, adjust)
+                    if ckpt is not None:
+                        # Re-fetch a small overlap window to capture late adjustments/current week/month
+                        overlap_days = 7 if period == KlinePeriod.DAILY else 35
+                        eff_start = max(default_start, ckpt - timedelta(days=overlap_days))
+
+                try:
+                    bars = await self.router.execute(
+                        "kline",
+                        lambda p: p.fetch_kline(sym, period, eff_start, end_dt, adjust),
+                        preferred_provider=preferred_provider,
+                    )
+                    if bars:
+                        bars_written += self.parquet_store.save_klines(bars)
+                        max_dt = max(b.trade_date for b in bars)
+                        self.duckdb_store.update_checkpoint(sym, period, adjust, max_dt)
+                    completed += 1
+                except Exception as exc:
+                    failed += 1
+                    errors.append(f"{sym}({period.value}): {exc}")
+                    logger.warning(f"Failed kline sync for {sym} {period.value}: {exc}")
+
+                if (completed + failed) % 50 == 0:
+                    self.duckdb_store.update_job(
+                        job_id,
+                        completed_items=completed,
+                        failed_items=failed,
+                        message=f"progress: bars={bars_written}, ok={completed}, failed={failed}",
+                    )
+
+        await asyncio.gather(*(_sync_one(sym, period) for sym, period in tasks_spec))
+        self.duckdb_store.refresh_views()
+
+        status = "completed" if failed == 0 else ("partial" if completed > 0 else "failed")
+        msg = f"bars={bars_written}, ok={completed}, failed={failed}"
+        if errors:
+            msg += f" | {'; '.join(errors[:3])}"
+        self.duckdb_store.update_job(
+            job_id,
+            status=status,
+            completed_items=completed,
+            failed_items=failed,
+            message=msg,
+            finished=True,
+        )
+        return {
+            "job_id": job_id,
+            "status": status,
+            "bars_written": bars_written,
+            "completed": completed,
+            "failed": failed,
+        }
+
+    async def backfill_daily_reverse(
+        self,
+        symbols: list[str],
+        adjust: AdjustType = AdjustType.QFQ,
+        start_year: int = 1990,
+        preferred_provider: str | None = None,
+    ) -> dict[str, object]:
+        """Backfill daily K-lines in reverse-chronological windows (newest to oldest)."""
+        today = date.today()
+        windows: list[tuple[date, date]] = [
+            (date(max(today.year - 1, start_year), 1, 1), today),
+        ]
+        cur_end_year = today.year - 2
+        while cur_end_year >= start_year:
+            cur_start_year = max(start_year, cur_end_year - 4)
+            windows.append((date(cur_start_year, 1, 1), date(cur_end_year, 12, 31)))
+            cur_end_year = cur_start_year - 1
+
+        results: list[dict[str, object]] = []
+        total_bars = 0
+        for win_start, win_end in windows:
+            logger.info(f"Reverse backfill daily window: {win_start} -> {win_end} ({len(symbols)} stocks)")
+            res = await self.sync_klines(
+                symbols=symbols,
+                periods=[KlinePeriod.DAILY],
+                adjust=adjust,
+                start_date=win_start,
+                end_date=win_end,
+                incremental=False,
+                preferred_provider=preferred_provider,
+            )
+            total_bars += int(res.get("bars_written", 0))
+            results.append({"window": f"{win_start}..{win_end}", **res})
+
+        return {"total_bars_written": total_bars, "windows": results}
+
+    async def sync_realtime(
+        self,
+        symbols: list[str],
+        preferred_provider: str | None = None,
+    ) -> dict[str, object]:
+        normalized = [Symbol.from_any(s).standard for s in symbols]
+        job_id = f"rt-{uuid.uuid4().hex[:8]}"
+        self.duckdb_store.create_job(job_id, "realtime", len(normalized))
+        try:
+            quotes = await self.router.execute(
+                "realtime",
+                lambda p: p.fetch_realtime(normalized),
+                preferred_provider=preferred_provider,
+            )
+            count = self.duckdb_store.upsert_realtime_quotes(quotes)
+            self.duckdb_store.update_job(
+                job_id,
+                status="completed",
+                completed_items=count,
+                message=f"Updated {count} quotes",
+                finished=True,
+            )
+            return {"job_id": job_id, "count": count, "quotes": quotes}
+        except Exception as exc:
+            self.duckdb_store.update_job(
+                job_id,
+                status="failed",
+                failed_items=len(normalized),
+                message=str(exc),
+                finished=True,
+            )
+            raise
+
+    async def sync_boards_and_heat(self) -> dict[str, object]:
+        job_id = f"boards-{uuid.uuid4().hex[:8]}"
+        self.duckdb_store.create_job(job_id, "boards_heat", 2)
+        board_count = 0
+        heat_count = 0
+        msgs: list[str] = []
+
+        try:
+            boards = await self.router.execute("boards", lambda p: p.fetch_boards())
+            board_count = self.duckdb_store.upsert_boards(boards)
+            msgs.append(f"boards={board_count}")
+        except Exception as exc:
+            msgs.append(f"boards_err={exc}")
+
+        try:
+            ranks = await self.router.execute("heat_rank", lambda p: p.fetch_heat_rank(30))
+            heat_count = self.duckdb_store.replace_heat_ranks(ranks)
+            msgs.append(f"heat={heat_count}")
+        except Exception as exc:
+            msgs.append(f"heat_err={exc}")
+
+        self.duckdb_store.update_job(
+            job_id,
+            status="completed" if (board_count > 0 or heat_count > 0) else "failed",
+            completed_items=int(board_count > 0) + int(heat_count > 0),
+            failed_items=int(board_count == 0) + int(heat_count == 0),
+            message=", ".join(msgs),
+            finished=True,
+        )
+        return {"job_id": job_id, "boards": board_count, "heat_ranks": heat_count}

@@ -1,0 +1,29 @@
+import pytest
+
+from ashare_crawler.models.symbol import Market, Symbol
+
+
+def test_symbol_parsing_and_formatting():
+    s1 = Symbol.from_any("600519.SH")
+    assert s1.code == "600519"
+    assert s1.market == Market.SH
+    assert s1.to_eastmoney() == "1.600519"
+    assert s1.to_sina() == "sh600519"
+    assert s1.to_tencent() == "sh600519"
+    assert s1.to_xueqiu() == "SH600519"
+
+    s2 = Symbol.from_any("sz000001")
+    assert s2.standard == "000001.SZ"
+    assert s2.to_eastmoney() == "0.000001"
+
+    s3 = Symbol.from_any("0.300750")
+    assert s3.standard == "300750.SZ"
+
+    s4 = Symbol.from_any("830799")
+    assert s4.standard == "830799.BJ"
+    assert s4.to_eastmoney() == "0.830799"
+
+
+def test_invalid_symbol_raises():
+    with pytest.raises(ValueError):
+        Symbol.from_any("AAPL")

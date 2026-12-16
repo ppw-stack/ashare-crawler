@@ -1,0 +1,109 @@
+"""Base provider interface, exceptions, and token-bucket rate limiter."""
+
+import asyncio
+import time
+from abc import ABC
+from dataclasses import dataclass
+from datetime import date
+
+import httpx
+
+from ashare_crawler.models.market import (
+    AdjFactor,
+    AdjustType,
+    ConceptBoard,
+    HeatRank,
+    KlineBar,
+    KlinePeriod,
+    RealtimeQuote,
+    StockInfo,
+)
+
+
+class ProviderError(Exception):
+    """Base error raised by a data provider."""
+
+
+class RateLimitError(ProviderError):
+    """Raised when a remote platform throttles requests."""
+
+
+class AuthRequiredError(ProviderError):
+    """Raised when a platform requires valid cookies or authentication."""
+
+
+@dataclass(frozen=True, slots=True)
+class ProviderCapabilities:
+    """Declares which data endpoints a provider supports."""
+
+    stock_list: bool = False
+    kline: bool = False
+    realtime: bool = False
+    adj_factor: bool = False
+    boards: bool = False
+    heat_rank: bool = False
+
+
+class TokenBucketRateLimiter:
+    """Async token-bucket rate limiter to avoid triggering remote IP bans."""
+
+    def __init__(self, rate_per_sec: float = 4.0, capacity: float | None = None) -> None:
+        self.rate = max(rate_per_sec, 0.1)
+        self.capacity = capacity if capacity is not None else max(self.rate, 1.0)
+        self._tokens = self.capacity
+        self._last_refill = time.monotonic()
+        self._lock = asyncio.Lock()
+
+    async def acquire(self) -> None:
+        """Wait until at least one token is available."""
+        while True:
+            async with self._lock:
+                now = time.monotonic()
+                elapsed = now - self._last_refill
+                self._tokens = min(self.capacity, self._tokens + elapsed * self.rate)
+                self._last_refill = now
+                if self._tokens >= 1.0:
+                    self._tokens -= 1.0
+                    return
+                wait_seconds = (1.0 - self._tokens) / self.rate
+            await asyncio.sleep(wait_seconds)
+
+
+class BaseProvider(ABC):
+    """Abstract base class for all A-share platform adapters."""
+
+    name: str = "base"
+    capabilities: ProviderCapabilities = ProviderCapabilities()
+
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        rate_per_sec: float = 4.0,
+    ) -> None:
+        self.client = client
+        self.limiter = TokenBucketRateLimiter(rate_per_sec=rate_per_sec)
+
+    async def fetch_stock_list(self) -> list[StockInfo]:
+        raise NotImplementedError(f"{self.name} does not support fetch_stock_list")
+
+    async def fetch_kline(
+        self,
+        symbol: str,
+        period: KlinePeriod,
+        start_date: date,
+        end_date: date,
+        adjust: AdjustType = AdjustType.QFQ,
+    ) -> list[KlineBar]:
+        raise NotImplementedError(f"{self.name} does not support fetch_kline")
+
+    async def fetch_realtime(self, symbols: list[str]) -> list[RealtimeQuote]:
+        raise NotImplementedError(f"{self.name} does not support fetch_realtime")
+
+    async def fetch_adj_factor(self, symbol: str) -> list[AdjFactor]:
+        raise NotImplementedError(f"{self.name} does not support fetch_adj_factor")
+
+    async def fetch_boards(self) -> list[ConceptBoard]:
+        raise NotImplementedError(f"{self.name} does not support fetch_boards")
+
+    async def fetch_heat_rank(self, limit: int = 30) -> list[HeatRank]:
+        raise NotImplementedError(f"{self.name} does not support fetch_heat_rank")

@@ -1,0 +1,146 @@
+"""Partitioned Parquet storage with idempotent upsert/deduplication."""
+
+from collections import defaultdict
+from pathlib import Path
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from ashare_crawler.models.market import AdjFactor, KlineBar
+
+_KLINE_SCHEMA = pa.schema(
+    [
+        ("symbol", pa.string()),
+        ("period", pa.string()),
+        ("adjust", pa.string()),
+        ("trade_date", pa.date32()),
+        ("open", pa.float64()),
+        ("high", pa.float64()),
+        ("low", pa.float64()),
+        ("close", pa.float64()),
+        ("volume", pa.float64()),
+        ("amount", pa.float64()),
+        ("amplitude", pa.float64()),
+        ("pct_change", pa.float64()),
+        ("change_amount", pa.float64()),
+        ("turnover_rate", pa.float64()),
+        ("source", pa.string()),
+    ]
+)
+
+_ADJ_SCHEMA = pa.schema(
+    [
+        ("symbol", pa.string()),
+        ("ex_date", pa.date32()),
+        ("qfq_factor", pa.float64()),
+        ("hfq_factor", pa.float64()),
+        ("source", pa.string()),
+    ]
+)
+
+
+def _atomic_write_table(table: pa.Table, target_path: Path) -> None:
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target_path.with_suffix(".parquet.tmp")
+    pq.write_table(table, tmp_path, compression="zstd")
+    tmp_path.replace(target_path)
+
+
+class ParquetStore:
+    """Manages Hive-partitioned Parquet files for K-lines and adjustment factors."""
+
+    def __init__(self, parquet_dir: Path) -> None:
+        self.parquet_dir = parquet_dir
+        self.kline_dir = parquet_dir / "kline"
+        self.adj_dir = parquet_dir / "adj_factor"
+        self.kline_dir.mkdir(parents=True, exist_ok=True)
+        self.adj_dir.mkdir(parents=True, exist_ok=True)
+
+    def has_klines(self) -> bool:
+        """Return True if at least one K-line Parquet file exists."""
+        return any(self.kline_dir.rglob("*.parquet"))
+
+    def kline_glob(self) -> str:
+        """Return glob pattern for DuckDB read_parquet with hive partitioning."""
+        return str(self.kline_dir / "**" / "*.parquet")
+
+    def save_klines(self, bars: list[KlineBar]) -> int:
+        """Upsert K-line bars into `(period, year)` Parquet partitions."""
+        if not bars:
+            return 0
+
+        grouped: dict[tuple[str, int], list[KlineBar]] = defaultdict(list)
+        for bar in bars:
+            grouped[(bar.period.value, bar.trade_date.year)].append(bar)
+
+        written = 0
+        for (period_val, year), group in grouped.items():
+            # Omit partition columns from file body? Keep full columns in file for direct inspection;
+            # DuckDB hive_partitioning reads path keys or columns cleanly.
+            # Note: avoid duplicate column name conflict with hive_partitioning by excluding partition keys
+            # OR not using hive_partitioning if columns are inside. Keeping columns inside & reading
+            # without hive_partitioning=true is simpler and avoids schema/partition collisions.
+            part_path = self.kline_dir / f"period={period_val}" / f"year={year}" / "data.parquet"
+
+            merged: dict[tuple[str, str, str, object], dict[str, object]] = {}
+            if part_path.exists():
+                existing_tbl = pq.read_table(part_path)
+                for row in existing_tbl.to_pylist():
+                    key = (row["symbol"], row["period"], row["adjust"], row["trade_date"])
+                    merged[key] = row
+
+            for bar in group:
+                key = (bar.symbol, bar.period.value, bar.adjust.value, bar.trade_date)
+                merged[key] = {
+                    "symbol": bar.symbol,
+                    "period": bar.period.value,
+                    "adjust": bar.adjust.value,
+                    "trade_date": bar.trade_date,
+                    "open": bar.open,
+                    "high": bar.high,
+                    "low": bar.low,
+                    "close": bar.close,
+                    "volume": bar.volume,
+                    "amount": bar.amount,
+                    "amplitude": bar.amplitude,
+                    "pct_change": bar.pct_change,
+                    "change_amount": bar.change_amount,
+                    "turnover_rate": bar.turnover_rate,
+                    "source": bar.source,
+                }
+                written += 1
+
+            rows = sorted(
+                merged.values(),
+                key=lambda r: (str(r["symbol"]), str(r["adjust"]), r["trade_date"]),
+            )
+            table = pa.Table.from_pylist(rows, schema=_KLINE_SCHEMA)
+            _atomic_write_table(table, part_path)
+
+        return written
+
+    def save_adj_factors(self, factors: list[AdjFactor]) -> int:
+        """Upsert adjustment factors into Parquet."""
+        if not factors:
+            return 0
+
+        part_path = self.adj_dir / "adj_factor.parquet"
+        merged: dict[tuple[str, object], dict[str, object]] = {}
+        if part_path.exists():
+            existing_tbl = pq.read_table(part_path)
+            for row in existing_tbl.to_pylist():
+                merged[(row["symbol"], row["ex_date"])] = row
+
+        for f in factors:
+            merged[(f.symbol, f.ex_date)] = {
+                "symbol": f.symbol,
+                "ex_date": f.ex_date,
+                "qfq_factor": f.qfq_factor,
+                "hfq_factor": f.hfq_factor,
+                "source": f.source,
+            }
+
+        rows = sorted(merged.values(), key=lambda r: (str(r["symbol"]), r["ex_date"]))
+        table = pa.Table.from_pylist(rows, schema=_ADJ_SCHEMA)
+        _atomic_write_table(table, part_path)
+        return len(factors)

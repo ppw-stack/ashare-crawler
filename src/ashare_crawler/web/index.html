@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>A股多平台数据爬取与管理平台</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen">
+  <div class="max-w-7xl mx-auto px-4 py-6 space-y-6">
+    <!-- Header -->
+    <header class="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
+      <div>
+        <h1 class="text-2xl font-bold text-white">A股多平台数据爬取与管理平台</h1>
+        <p class="text-sm text-slate-400">东方财富 · 新浪财经 · 腾讯财经 · 雪球 · 同花顺 | DuckDB + Parquet | 日/周/月线 &amp; 均线</p>
+      </div>
+      <button onclick="refreshAll()" class="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-sm border border-slate-700">
+        刷新状态
+      </button>
+    </header>
+
+    <!-- Storage Stats -->
+    <section class="grid grid-cols-2 md:grid-cols-4 gap-4" id="stats-cards">
+      <div class="bg-slate-900 border border-slate-800 rounded-lg p-4">
+        <div class="text-xs text-slate-400">股票池数量</div>
+        <div class="text-2xl font-semibold mt-1" id="stat-stocks">-</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-lg p-4">
+        <div class="text-xs text-slate-400">Parquet K线条数</div>
+        <div class="text-2xl font-semibold mt-1" id="stat-klines">-</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-lg p-4">
+        <div class="text-xs text-slate-400">实时快照缓存</div>
+        <div class="text-2xl font-semibold mt-1" id="stat-snaps">-</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-lg p-4">
+        <div class="text-xs text-slate-400">概念板块数量</div>
+        <div class="text-2xl font-semibold mt-1" id="stat-boards">-</div>
+      </div>
+    </section>
+
+    <!-- Providers & Sync Controls -->
+    <section class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <!-- Providers Health -->
+      <div class="bg-slate-900 border border-slate-800 rounded-lg p-4">
+        <h2 class="text-base font-semibold mb-3">数据源健康与主备熔断状态</h2>
+        <div class="overflow-x-auto">
+          <table class="w-full text-sm text-left">
+            <thead class="text-xs text-slate-400 border-b border-slate-800">
+              <tr>
+                <th class="py-2">平台</th>
+                <th class="py-2">状态</th>
+                <th class="py-2">请求/成功/失败</th>
+                <th class="py-2">最近错误</th>
+              </tr>
+            </thead>
+            <tbody id="providers-tbody" class="divide-y divide-slate-800/70"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Sync Console -->
+      <div class="bg-slate-900 border border-slate-800 rounded-lg p-4 space-y-3">
+        <h2 class="text-base font-semibold">同步控制台</h2>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+          <div>
+            <label class="block text-xs text-slate-400 mb-1">股票代码（逗号分隔）</label>
+            <input id="sync-symbols" type="text" value="600519.SH,000001.SZ" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5" />
+          </div>
+          <div>
+            <label class="block text-xs text-slate-400 mb-1">复权方式</label>
+            <select id="sync-adjust" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5">
+              <option value="qfq" selected>前复权 (qfq)</option>
+              <option value="hfq">后复权 (hfq)</option>
+              <option value="none">不复权 (none)</option>
+            </select>
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-4 text-sm">
+          <span class="text-xs text-slate-400">K线周期:</span>
+          <label class="inline-flex items-center gap-1"><input type="checkbox" class="sync-period" value="1d" checked /> 日线 (1d)</label>
+          <label class="inline-flex items-center gap-1"><input type="checkbox" class="sync-period" value="1w" checked /> 周线 (1w)</label>
+          <label class="inline-flex items-center gap-1"><input type="checkbox" class="sync-period" value="1M" checked /> 月线 (1M)</label>
+        </div>
+        <div class="flex flex-wrap gap-2 pt-1">
+          <button onclick="triggerSync('kline')" class="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-500 text-sm font-medium">同步 K 线</button>
+          <button onclick="triggerSync('realtime')" class="px-3 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-sm font-medium">抓取实时快照</button>
+          <button onclick="triggerSync('stock_list')" class="px-3 py-1.5 rounded bg-slate-700 hover:bg-slate-600 text-sm">同步股票池</button>
+          <button onclick="triggerSync('boards')" class="px-3 py-1.5 rounded bg-slate-700 hover:bg-slate-600 text-sm">同步板块/热度</button>
+        </div>
+        <div id="sync-msg" class="text-xs text-slate-300 min-h-[1.25rem]"></div>
+      </div>
+    </section>
+
+    <!-- Data Browser Tabs -->
+    <section class="bg-slate-900 border border-slate-800 rounded-lg p-4 space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+        <div class="flex gap-2">
+          <button onclick="switchTab('kline')" id="tab-kline" class="px-3 py-1.5 rounded text-sm bg-blue-600 text-white">K线与均线</button>
+          <button onclick="switchTab('realtime')" id="tab-realtime" class="px-3 py-1.5 rounded text-sm bg-slate-800 text-slate-300">实时快照</button>
+          <button onclick="switchTab('boards')" id="tab-boards" class="px-3 py-1.5 rounded text-sm bg-slate-800 text-slate-300">板块与热度</button>
+          <button onclick="switchTab('jobs')" id="tab-jobs" class="px-3 py-1.5 rounded text-sm bg-slate-800 text-slate-300">同步任务</button>
+        </div>
+      </div>
+
+      <!-- K-line Panel -->
+      <div id="panel-kline" class="space-y-3">
+        <div class="flex flex-wrap gap-2 items-center text-sm">
+          <input id="q-symbol" type="text" value="600519.SH" placeholder="股票代码 e.g. 600519.SH" class="bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 w-40" />
+          <select id="q-period" class="bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5">
+            <option value="1d">日线 (1d)</option>
+            <option value="1w">周线 (1w)</option>
+            <option value="1M">月线 (1M)</option>
+          </select>
+          <select id="q-adjust" class="bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5">
+            <option value="qfq">前复权 (qfq)</option>
+            <option value="hfq">后复权 (hfq)</option>
+            <option value="none">不复权 (none)</option>
+          </select>
+          <input id="q-ma" type="text" value="5,10,20,60" placeholder="均线周期" class="bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 w-36" />
+          <button onclick="loadKline()" class="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-500 text-sm">查询</button>
+        </div>
+        <div class="overflow-x-auto max-h-96">
+          <table class="w-full text-xs text-right">
+            <thead class="text-slate-400 border-b border-slate-800 sticky top-0 bg-slate-900">
+              <tr>
+                <th class="py-2 text-left">日期</th>
+                <th class="py-2">开盘</th>
+                <th class="py-2">最高</th>
+                <th class="py-2">最低</th>
+                <th class="py-2">收盘</th>
+                <th class="py-2">涨跌幅%</th>
+                <th class="py-2 text-amber-300">MA5</th>
+                <th class="py-2 text-cyan-300">MA10</th>
+                <th class="py-2 text-purple-300">MA20</th>
+                <th class="py-2 text-emerald-300">MA60</th>
+                <th class="py-2 text-left pl-3">来源</th>
+              </tr>
+            </thead>
+            <tbody id="kline-tbody" class="divide-y divide-slate-800/60"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Realtime Panel -->
+      <div id="panel-realtime" class="hidden overflow-x-auto max-h-96">
+        <table class="w-full text-xs text-right">
+          <thead class="text-slate-400 border-b border-slate-800">
+            <tr>
+              <th class="py-2 text-left">代码</th>
+              <th class="py-2 text-left">名称</th>
+              <th class="py-2">现价</th>
+              <th class="py-2">涨跌幅%</th>
+              <th class="py-2">换手%</th>
+              <th class="py-2">PE(TTM)</th>
+              <th class="py-2 text-left pl-3">时间</th>
+              <th class="py-2 text-left">来源</th>
+            </tr>
+          </thead>
+          <tbody id="realtime-tbody" class="divide-y divide-slate-800/60"></tbody>
+        </table>
+      </div>
+
+      <!-- Boards Panel -->
+      <div id="panel-boards" class="hidden grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div class="overflow-x-auto max-h-96">
+          <h3 class="text-xs font-semibold text-slate-400 mb-2">概念板块</h3>
+          <table class="w-full text-xs text-left">
+            <thead class="text-slate-400 border-b border-slate-800">
+              <tr><th class="py-1.5">板块</th><th class="py-1.5 text-right">涨跌幅%</th><th class="py-1.5 pl-2">领涨股</th></tr>
+            </thead>
+            <tbody id="boards-tbody" class="divide-y divide-slate-800/60"></tbody>
+          </table>
+        </div>
+        <div class="overflow-x-auto max-h-96">
+          <h3 class="text-xs font-semibold text-slate-400 mb-2">个股热度榜</h3>
+          <table class="w-full text-xs text-left">
+            <thead class="text-slate-400 border-b border-slate-800">
+              <tr><th class="py-1.5">#</th><th class="py-1.5">代码</th><th class="py-1.5">名称</th><th class="py-1.5">来源</th></tr>
+            </thead>
+            <tbody id="heat-tbody" class="divide-y divide-slate-800/60"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Jobs Panel -->
+      <div id="panel-jobs" class="hidden overflow-x-auto max-h-96">
+        <table class="w-full text-xs text-left">
+          <thead class="text-slate-400 border-b border-slate-800">
+            <tr>
+              <th class="py-2">Job ID</th>
+              <th class="py-2">类型</th>
+              <th class="py-2">状态</th>
+              <th class="py-2">进度</th>
+              <th class="py-2">详情</th>
+              <th class="py-2">创建时间</th>
+            </tr>
+          </thead>
+          <tbody id="jobs-tbody" class="divide-y divide-slate-800/60"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const fmt = (v, d = 2) => (v === null || v === undefined ? '-' : Number(v).toFixed(d));
+
+    async function refreshAll() {
+      await Promise.all([loadHealth(), loadProviders(), loadKline(), loadRealtime(), loadBoards(), loadJobs()]);
+    }
+
+    async function loadHealth() {
+      const res = await fetch('/api/health');
+      const data = await res.json();
+      const s = data.storage || {};
+      document.getElementById('stat-stocks').textContent = s.stock_count ?? 0;
+      document.getElementById('stat-klines').textContent = s.kline_bar_count ?? 0;
+      document.getElementById('stat-snaps').textContent = s.realtime_snapshot_count ?? 0;
+      document.getElementById('stat-boards').textContent = s.board_count ?? 0;
+    }
+
+    async function loadProviders() {
+      const res = await fetch('/api/providers/status');
+      const data = await res.json();
+      const tbody = document.getElementById('providers-tbody');
+      tbody.innerHTML = (data.providers || []).map(p => `
+        <tr>
+          <td class="py-2 font-medium text-white">${p.name}</td>
+          <td class="py-2">
+            <span class="px-2 py-0.5 rounded text-xs ${p.state === 'healthy' ? 'bg-emerald-900/60 text-emerald-300' : 'bg-amber-900/60 text-amber-300'}">
+              ${p.state}
+            </span>
+          </td>
+          <td class="py-2 text-slate-300">${p.total_requests} / ${p.success_count} / ${p.failure_count}</td>
+          <td class="py-2 text-xs text-slate-400 truncate max-w-xs">${p.last_error || '-'}</td>
+        </tr>
+      `).join('');
+    }
+
+    async function triggerSync(action) {
+      const msg = document.getElementById('sync-msg');
+      msg.textContent = `正在执行 ${action} ...`;
+      const symbols = document.getElementById('sync-symbols').value.split(',').map(s => s.trim()).filter(Boolean);
+      const periods = Array.from(document.querySelectorAll('.sync-period:checked')).map(el => el.value);
+      const adjust = document.getElementById('sync-adjust').value;
+      try {
+        const res = await fetch('/api/sync/trigger', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({ action, symbols, periods, adjust })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || '同步失败');
+        msg.textContent = `完成: ${JSON.stringify(data)}`;
+        await refreshAll();
+      } catch (err) {
+        msg.textContent = `错误: ${err.message}`;
+      }
+    }
+
+    async function loadKline() {
+      const sym = encodeURIComponent(document.getElementById('q-symbol').value.trim());
+      const period = document.getElementById('q-period').value;
+      const adjust = document.getElementById('q-adjust').value;
+      const ma = encodeURIComponent(document.getElementById('q-ma').value.trim());
+      const res = await fetch(`/api/kline?symbol=${sym}&period=${period}&adjust=${adjust}&ma=${ma}&limit=100`);
+      const tbody = document.getElementById('kline-tbody');
+      if (!res.ok) {
+        tbody.innerHTML = '<tr><td colspan="11" class="py-4 text-center text-slate-400">暂无数据或代码格式错误</td></tr>';
+        return;
+      }
+      const data = await res.json();
+      const items = (data.items || []).slice().reverse();
+      if (!items.length) {
+        tbody.innerHTML = '<tr><td colspan="11" class="py-4 text-center text-slate-400">暂无 K 线数据，请先点击上方“同步 K 线”</td></tr>';
+        return;
+      }
+      tbody.innerHTML = items.map(b => `
+        <tr>
+          <td class="py-1.5 text-left text-slate-300">${b.trade_date}</td>
+          <td class="py-1.5">${fmt(b.open)}</td>
+          <td class="py-1.5">${fmt(b.high)}</td>
+          <td class="py-1.5">${fmt(b.low)}</td>
+          <td class="py-1.5 font-medium text-white">${fmt(b.close)}</td>
+          <td class="py-1.5 ${(b.pct_change || 0) >= 0 ? 'text-rose-400' : 'text-emerald-400'}">${fmt(b.pct_change)}</td>
+          <td class="py-1.5 text-amber-300">${fmt(b.ma5)}</td>
+          <td class="py-1.5 text-cyan-300">${fmt(b.ma10)}</td>
+          <td class="py-1.5 text-purple-300">${fmt(b.ma20)}</td>
+          <td class="py-1.5 text-emerald-300">${fmt(b.ma60)}</td>
+          <td class="py-1.5 text-left pl-3 text-slate-400">${b.source}</td>
+        </tr>
+      `).join('');
+    }
+
+    async function loadRealtime() {
+      const res = await fetch('/api/quotes/realtime');
+      const data = await res.json();
+      const tbody = document.getElementById('realtime-tbody');
+      tbody.innerHTML = (data.items || []).map(q => `
+        <tr>
+          <td class="py-1.5 text-left font-medium">${q.symbol}</td>
+          <td class="py-1.5 text-left">${q.name}</td>
+          <td class="py-1.5 font-medium text-white">${fmt(q.price)}</td>
+          <td class="py-1.5 ${(q.pct_change || 0) >= 0 ? 'text-rose-400' : 'text-emerald-400'}">${fmt(q.pct_change)}</td>
+          <td class="py-1.5">${fmt(q.turnover_rate)}</td>
+          <td class="py-1.5">${fmt(q.pe_ttm)}</td>
+          <td class="py-1.5 text-left pl-3 text-slate-400">${q.quote_time}</td>
+          <td class="py-1.5 text-left text-slate-400">${q.source}</td>
+        </tr>
+      `).join('') || '<tr><td colspan="8" class="py-4 text-center text-slate-400">暂无快照</td></tr>';
+    }
+
+    async function loadBoards() {
+      const res = await fetch('/api/boards');
+      const data = await res.json();
+      document.getElementById('boards-tbody').innerHTML = (data.boards || []).map(b => `
+        <tr>
+          <td class="py-1.5">${b.board_name}</td>
+          <td class="py-1.5 text-right ${(b.pct_change || 0) >= 0 ? 'text-rose-400' : 'text-emerald-400'}">${fmt(b.pct_change)}</td>
+          <td class="py-1.5 pl-2 text-slate-400">${b.leading_stock || '-'}</td>
+        </tr>
+      `).join('') || '<tr><td colspan="3" class="py-4 text-center text-slate-400">暂无板块</td></tr>';
+
+      document.getElementById('heat-tbody').innerHTML = (data.heat_ranks || []).map(h => `
+        <tr>
+          <td class="py-1.5">${h.rank}</td>
+          <td class="py-1.5">${h.symbol}</td>
+          <td class="py-1.5">${h.name}</td>
+          <td class="py-1.5 text-slate-400">${h.source}</td>
+        </tr>
+      `).join('') || '<tr><td colspan="4" class="py-4 text-center text-slate-400">暂无热度数据</td></tr>';
+    }
+
+    async function loadJobs() {
+      const res = await fetch('/api/jobs');
+      const data = await res.json();
+      document.getElementById('jobs-tbody').innerHTML = (data.items || []).map(j => `
+        <tr>
+          <td class="py-1.5 font-mono text-slate-300">${j.job_id}</td>
+          <td class="py-1.5">${j.job_type}</td>
+          <td class="py-1.5">${j.status}</td>
+          <td class="py-1.5">${j.completed_items}/${j.total_items} (fail:${j.failed_items})</td>
+          <td class="py-1.5 text-slate-400 truncate max-w-sm">${j.message || '-'}</td>
+          <td class="py-1.5 text-slate-400">${j.created_at}</td>
+        </tr>
+      `).join('');
+    }
+
+    function switchTab(name) {
+      ['kline', 'realtime', 'boards', 'jobs'].forEach(t => {
+        document.getElementById(`panel-${t}`).classList.toggle('hidden', t !== name);
+        const btn = document.getElementById(`tab-${t}`);
+        btn.className = t === name
+          ? 'px-3 py-1.5 rounded text-sm bg-blue-600 text-white'
+          : 'px-3 py-1.5 rounded text-sm bg-slate-800 text-slate-300';
+      });
+    }
+
+    refreshAll();
+  </script>
+</body>
+</html>

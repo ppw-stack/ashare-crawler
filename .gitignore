@@ -11,6 +11,13 @@
 tmp/
 temp/
 
+# Runtime data & databases
+data/
+*.duckdb
+*.duckdb.wal
+*.parquet
+.uv-cache/
+
 # Python
 __pycache__/
 *.py[cod]

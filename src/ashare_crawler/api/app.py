@@ -1,0 +1,282 @@
+"""FastAPI application, lifespan wiring, and REST endpoints."""
+
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query
+from fastapi.responses import HTMLResponse
+import httpx
+from pydantic import BaseModel, Field
+import uvicorn
+
+from ashare_crawler.config import Settings, get_settings
+from ashare_crawler.models.market import AdjustType, KlinePeriod
+from ashare_crawler.models.symbol import Symbol
+from ashare_crawler.providers import (
+    EastmoneyProvider,
+    FailoverRouter,
+    SinaProvider,
+    THSProvider,
+    TencentProvider,
+    XueqiuProvider,
+)
+from ashare_crawler.services.scheduler import SyncScheduler
+from ashare_crawler.services.sync_service import SyncService
+from ashare_crawler.storage.duckdb_store import DuckDBStore
+from ashare_crawler.storage.parquet_store import ParquetStore
+
+_WEB_INDEX = Path(__file__).resolve().parent.parent / "web" / "index.html"
+
+
+@dataclass
+class AppContainer:
+    settings: Settings
+    client: httpx.AsyncClient
+    parquet_store: ParquetStore
+    duckdb_store: DuckDBStore
+    router: FailoverRouter
+    sync_service: SyncService
+    scheduler: SyncScheduler
+
+
+class SyncTriggerRequest(BaseModel):
+    action: str = Field(..., pattern="^(stock_list|kline|realtime|boards)$")
+    symbols: list[str] = Field(default_factory=lambda: ["600519.SH", "000001.SZ"])
+    periods: list[KlinePeriod] = Field(default_factory=lambda: [KlinePeriod.DAILY])
+    adjust: AdjustType = AdjustType.QFQ
+    start_date: date | None = None
+    end_date: date | None = None
+    incremental: bool = True
+    reverse_chronological: bool = False
+    provider: str | None = None
+    background: bool = False
+
+
+def build_container(settings: Settings) -> AppContainer:
+    settings.ensure_dirs()
+    client = httpx.AsyncClient(
+        timeout=settings.request_timeout,
+        proxy=settings.proxy_url or None,
+        follow_redirects=True,
+    )
+    providers = {
+        "eastmoney": EastmoneyProvider(client=client, rate_per_sec=settings.default_rate_limit),
+        "sina": SinaProvider(client=client, rate_per_sec=settings.default_rate_limit),
+        "tencent": TencentProvider(client=client, rate_per_sec=settings.default_rate_limit),
+        "xueqiu": XueqiuProvider(
+            client=client,
+            cookie=settings.xueqiu_cookie,
+            rate_per_sec=min(settings.default_rate_limit, 2.0),
+        ),
+        "ths": THSProvider(
+            client=client,
+            cookie=settings.ths_cookie,
+            rate_per_sec=min(settings.default_rate_limit, 2.0),
+        ),
+    }
+    router = FailoverRouter(providers=providers)
+    parquet_store = ParquetStore(settings.parquet_dir)
+    duckdb_store = DuckDBStore(settings.duckdb_path, parquet_store)
+    sync_service = SyncService(
+        router=router,
+        parquet_store=parquet_store,
+        duckdb_store=duckdb_store,
+        max_concurrency=settings.max_concurrency,
+    )
+    scheduler = SyncScheduler(
+        sync_service=sync_service,
+        duckdb_store=duckdb_store,
+        cron_expr=settings.daily_sync_cron,
+        enabled=settings.scheduler_enabled,
+    )
+    return AppContainer(
+        settings=settings,
+        client=client,
+        parquet_store=parquet_store,
+        duckdb_store=duckdb_store,
+        router=router,
+        sync_service=sync_service,
+        scheduler=scheduler,
+    )
+
+
+def create_app(custom_container: AppContainer | None = None) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(app_instance: FastAPI):
+        if custom_container is not None:
+            app_instance.state.container = custom_container
+            yield
+            return
+
+        settings = get_settings()
+        container = build_container(settings)
+        container.scheduler.start()
+        app_instance.state.container = container
+        try:
+            yield
+        finally:
+            container.scheduler.shutdown()
+            await container.client.aclose()
+            container.duckdb_store.close()
+
+    api = FastAPI(
+        title="A股多平台数据爬取与管理平台",
+        version="0.1.0",
+        lifespan=lifespan,
+    )
+
+    def _c() -> AppContainer:
+        return api.state.container
+
+    @api.get("/", response_class=HTMLResponse)
+    async def index() -> HTMLResponse:
+        if _WEB_INDEX.exists():
+            return HTMLResponse(_WEB_INDEX.read_text(encoding="utf-8"))
+        return HTMLResponse("<h1>A-Share Crawler API</h1>")
+
+    @api.get("/api/health")
+    async def health() -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "storage": _c().duckdb_store.get_storage_stats(),
+        }
+
+    @api.get("/api/providers/status")
+    async def providers_status() -> dict[str, Any]:
+        return {"providers": _c().router.get_status()}
+
+    @api.get("/api/stocks")
+    async def list_stocks(
+        q: str | None = Query(default=None, description="Search by symbol, code, or name"),
+        limit: int = Query(default=50, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+    ) -> dict[str, Any]:
+        items = _c().duckdb_store.query_stocks(q=q, limit=limit, offset=offset)
+        return {"items": items, "count": len(items)}
+
+    @api.get("/api/kline")
+    async def get_kline(
+        symbol: str = Query(..., description="Stock symbol, e.g. 600519.SH"),
+        period: KlinePeriod = Query(default=KlinePeriod.DAILY),
+        adjust: AdjustType = Query(default=AdjustType.QFQ),
+        ma: str = Query(default="5,10,20,60", description="Comma-separated MA periods"),
+        start: date | None = Query(default=None),
+        end: date | None = Query(default=None),
+        limit: int = Query(default=300, ge=1, le=5000),
+    ) -> dict[str, Any]:
+        try:
+            norm_symbol = Symbol.from_any(symbol).standard
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        try:
+            ma_periods = [int(x.strip()) for x in ma.split(",") if x.strip()]
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid ma parameter") from exc
+
+        bars = _c().duckdb_store.query_klines_with_ma(
+            symbol=norm_symbol,
+            period=period,
+            adjust=adjust,
+            start_date=start,
+            end_date=end,
+            ma_periods=ma_periods,
+            limit=limit,
+        )
+        return {
+            "symbol": norm_symbol,
+            "period": period.value,
+            "adjust": adjust.value,
+            "ma_periods": ma_periods,
+            "count": len(bars),
+            "items": [b.model_dump(mode="json") for b in bars],
+        }
+
+    @api.get("/api/quotes/realtime")
+    async def get_realtime(
+        symbols: str | None = Query(default=None, description="Comma-separated symbols"),
+        refresh: bool = Query(default=False),
+        provider: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        sym_list: list[str] = []
+        if symbols:
+            try:
+                sym_list = [Symbol.from_any(s).standard for s in symbols.split(",") if s.strip()]
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        if refresh:
+            if not sym_list:
+                raise HTTPException(status_code=400, detail="symbols required when refresh=true")
+            await _c().sync_service.sync_realtime(sym_list, preferred_provider=provider)
+
+        items = _c().duckdb_store.query_realtime_quotes(sym_list or None)
+        return {"count": len(items), "items": items}
+
+    @api.get("/api/boards")
+    async def get_boards(limit: int = Query(default=50, ge=1, le=200)) -> dict[str, Any]:
+        boards = _c().duckdb_store.query_boards(limit=limit)
+        heat = _c().duckdb_store.query_heat_ranks(limit=30)
+        return {"boards": boards, "heat_ranks": heat}
+
+    @api.get("/api/jobs")
+    async def list_jobs(limit: int = Query(default=30, ge=1, le=200)) -> dict[str, Any]:
+        return {"items": _c().duckdb_store.query_jobs(limit=limit)}
+
+    @api.post("/api/sync/trigger")
+    async def trigger_sync(req: SyncTriggerRequest, bg: BackgroundTasks) -> dict[str, Any]:
+        svc = _c().sync_service
+
+        async def _run() -> dict[str, Any]:
+            if req.action == "stock_list":
+                return await svc.sync_stock_list(preferred_provider=req.provider)
+            if req.action == "kline":
+                target_symbols = req.symbols
+                if not target_symbols or target_symbols == ["ALL"]:
+                    target_symbols = [s["symbol"] for s in _c().duckdb_store.query_stocks(limit=10000)]
+                if req.reverse_chronological:
+                    return await svc.backfill_daily_reverse(
+                        symbols=target_symbols,
+                        adjust=req.adjust,
+                        preferred_provider=req.provider,
+                    )
+                return await svc.sync_klines(
+                    symbols=target_symbols,
+                    periods=req.periods,
+                    adjust=req.adjust,
+                    start_date=req.start_date,
+                    end_date=req.end_date,
+                    incremental=req.incremental,
+                    preferred_provider=req.provider,
+                )
+            if req.action == "realtime":
+                res = await svc.sync_realtime(req.symbols, preferred_provider=req.provider)
+                return {"job_id": res["job_id"], "count": res["count"]}
+            return await svc.sync_boards_and_heat()
+
+        if req.background:
+            bg.add_task(_run)
+            return {"status": "accepted", "action": req.action}
+
+        try:
+            return await _run()
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    return api
+
+
+app = create_app()
+
+
+def main() -> None:
+    settings = get_settings()
+    uvicorn.run(
+        "ashare_crawler.api.app:app",
+        host=settings.api_host,
+        port=settings.api_port,
+        reload=False,
+    )

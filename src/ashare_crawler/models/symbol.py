@@ -1,0 +1,85 @@
+"""A-share stock symbol normalization across data platforms."""
+
+import re
+from dataclasses import dataclass
+from enum import Enum
+
+
+class Market(str, Enum):
+    """Supported A-share exchanges."""
+
+    SH = "SH"  # Shanghai Stock Exchange
+    SZ = "SZ"  # Shenzhen Stock Exchange
+    BJ = "BJ"  # Beijing Stock Exchange
+
+
+_EXCHANGE_BY_PREFIX = (
+    (("60", "68", "90"), Market.SH),
+    (("00", "30", "20"), Market.SZ),
+    (("43", "83", "87", "88", "92"), Market.BJ),
+)
+
+_CLEAN_RE = re.compile(r"^(?:(SH|SZ|BJ)[._]?|([012])\.|)?(\d{6})(?:[._]?(SH|SZ|BJ))?$", re.IGNORECASE)
+
+
+@dataclass(frozen=True, slots=True)
+class Symbol:
+    """Normalized A-share stock symbol (`<code>.<MARKET>`, e.g. `600519.SH`)."""
+
+    code: str
+    market: Market
+
+    @property
+    def standard(self) -> str:
+        """Return canonical format `600519.SH`."""
+        return f"{self.code}.{self.market.value}"
+
+    def __str__(self) -> str:
+        return self.standard
+
+    @classmethod
+    def infer_market(cls, code: str) -> Market:
+        """Infer exchange from 6-digit A-share code."""
+        if len(code) != 6 or not code.isdigit():
+            raise ValueError(f"Invalid 6-digit stock code: {code!r}")
+        for prefixes, market in _EXCHANGE_BY_PREFIX:
+            if code.startswith(prefixes):
+                return market
+        raise ValueError(f"Cannot infer A-share market for code: {code!r}")
+
+    @classmethod
+    def from_any(cls, raw: str) -> "Symbol":
+        """Parse symbols from `600519.SH`, `sh600519`, `1.600519`, or `600519`."""
+        text = raw.strip()
+        match = _CLEAN_RE.match(text)
+        if not match:
+            raise ValueError(f"Unrecognized A-share symbol format: {raw!r}")
+
+        prefix_mkt, em_mkt, code, suffix_mkt = match.groups()
+        if prefix_mkt:
+            market = Market(prefix_mkt.upper())
+        elif suffix_mkt:
+            market = Market(suffix_mkt.upper())
+        elif em_mkt is not None:
+            # Eastmoney secid: 1=SH, 0=SZ/BJ (some BJ codes use 0.)
+            market = Market.SH if em_mkt == "1" else cls.infer_market(code)
+        else:
+            market = cls.infer_market(code)
+        return cls(code=code, market=market)
+
+    def to_eastmoney(self) -> str:
+        """Return Eastmoney secid format (`1.600519` for SH, `0.000001` for SZ/BJ)."""
+        prefix = "1" if self.market == Market.SH else "0"
+        return f"{prefix}.{self.code}"
+
+    def to_sina(self) -> str:
+        """Return Sina format (`sh600519`, `sz000001`, `bj830799`)."""
+        return f"{self.market.value.lower()}{self.code}"
+
+    def to_tencent(self) -> str:
+        """Return Tencent format (`sh600519`, `sz000001`, `bj830799`)."""
+        return self.to_sina()
+
+    def to_xueqiu(self) -> str:
+        """Return Xueqiu format (`SH600519`, `SZ000001`, `BJ830799`)."""
+        return f"{self.market.value}{self.code}"

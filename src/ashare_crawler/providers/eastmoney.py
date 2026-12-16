@@ -1,0 +1,333 @@
+"""Eastmoney (东方财富) data provider."""
+
+from datetime import date, datetime
+from typing import Any
+
+import httpx
+
+from ashare_crawler.models.market import (
+    AdjFactor,
+    AdjustType,
+    ConceptBoard,
+    HeatRank,
+    KlineBar,
+    KlinePeriod,
+    RealtimeQuote,
+    StockInfo,
+)
+from ashare_crawler.models.symbol import Symbol
+from ashare_crawler.providers.base import (
+    BaseProvider,
+    ProviderCapabilities,
+    ProviderError,
+    RateLimitError,
+)
+
+_EM_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    ),
+    "Referer": "https://quote.eastmoney.com/",
+}
+
+_PERIOD_MAP = {
+    KlinePeriod.DAILY: "101",
+    KlinePeriod.WEEKLY: "102",
+    KlinePeriod.MONTHLY: "103",
+}
+
+_ADJUST_MAP = {
+    AdjustType.NONE: "0",
+    AdjustType.QFQ: "1",
+    AdjustType.HFQ: "2",
+}
+
+
+def _safe_float(val: Any, default: float | None = None) -> float | None:
+    if val is None or val == "-" or val == "":
+        return default
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return default
+
+
+class EastmoneyProvider(BaseProvider):
+    """Primary A-share data provider backed by Eastmoney public HTTP endpoints."""
+
+    name = "eastmoney"
+    capabilities = ProviderCapabilities(
+        stock_list=True,
+        kline=True,
+        realtime=True,
+        adj_factor=True,
+        boards=True,
+        heat_rank=True,
+    )
+
+    async def _get_json(self, url: str, params: dict[str, Any]) -> dict[str, Any]:
+        await self.limiter.acquire()
+        resp = await self.client.get(url, params=params, headers=_EM_HEADERS)
+        if resp.status_code == 429:
+            raise RateLimitError("Eastmoney rate limited (429)")
+        resp.raise_for_status()
+        data = resp.json()
+        if not isinstance(data, dict):
+            raise ProviderError("Unexpected non-dict JSON from Eastmoney")
+        return data
+
+    async def fetch_stock_list(self) -> list[StockInfo]:
+        url = "https://82.push2.eastmoney.com/api/qt/clist/get"
+        stocks: list[StockInfo] = []
+        page = 1
+        page_size = 100
+
+        while True:
+            params = {
+                "pn": page,
+                "pz": page_size,
+                "po": 1,
+                "np": 1,
+                "ut": "bd1d9ddb04089700cf9c27f6f7426281",
+                "fltt": 2,
+                "invt": 2,
+                "fid": "f12",
+                "fs": "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23,m:0+t:81+s:2048",
+                "fields": "f12,f13,f14,f100",
+            }
+            payload = await self._get_json(url, params)
+            data = payload.get("data") or {}
+            diff = data.get("diff") or []
+            if not diff:
+                break
+
+            for item in diff:
+                code = str(item.get("f12", "")).strip()
+                if len(code) != 6 or not code.isdigit():
+                    continue
+                try:
+                    sym = Symbol.from_any(code)
+                except ValueError:
+                    continue
+                stocks.append(
+                    StockInfo(
+                        symbol=sym.standard,
+                        code=sym.code,
+                        name=str(item.get("f14", "")).strip(),
+                        market=sym.market.value,
+                        industry=(str(item["f100"]).strip() if item.get("f100") not in (None, "-") else None),
+                        source=self.name,
+                    )
+                )
+
+            total = int(data.get("total") or 0)
+            if (total > 0 and page * page_size >= total) or len(diff) == 0:
+                break
+            page += 1
+
+        if not stocks:
+            raise ProviderError("Eastmoney returned empty stock list")
+        return stocks
+
+    async def fetch_kline(
+        self,
+        symbol: str,
+        period: KlinePeriod,
+        start_date: date,
+        end_date: date,
+        adjust: AdjustType = AdjustType.QFQ,
+    ) -> list[KlineBar]:
+        sym = Symbol.from_any(symbol)
+        url = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
+        params = {
+            "secid": sym.to_eastmoney(),
+            "ut": "fa5fd1943c7b386f172d6893dbfba10b",
+            "fields1": "f1,f2,f3,f4,f5,f6",
+            "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61",
+            "klt": _PERIOD_MAP[period],
+            "fqt": _ADJUST_MAP[adjust],
+            "beg": start_date.strftime("%Y%m%d"),
+            "end": end_date.strftime("%Y%m%d"),
+        }
+        payload = await self._get_json(url, params)
+        data = payload.get("data") or {}
+        klines = data.get("klines") or []
+
+        bars: list[KlineBar] = []
+        for row in klines:
+            parts = row.split(",")
+            if len(parts) < 11:
+                continue
+            bars.append(
+                KlineBar(
+                    symbol=sym.standard,
+                    period=period,
+                    adjust=adjust,
+                    trade_date=date.fromisoformat(parts[0]),
+                    open=float(parts[1]),
+                    close=float(parts[2]),
+                    high=float(parts[3]),
+                    low=float(parts[4]),
+                    volume=float(parts[5]),
+                    amount=float(parts[6]),
+                    amplitude=_safe_float(parts[7]),
+                    pct_change=_safe_float(parts[8]),
+                    change_amount=_safe_float(parts[9]),
+                    turnover_rate=_safe_float(parts[10]),
+                    source=self.name,
+                )
+            )
+        return bars
+
+    async def fetch_realtime(self, symbols: list[str]) -> list[RealtimeQuote]:
+        if not symbols:
+            return []
+        parsed = [Symbol.from_any(s) for s in symbols]
+        url = "https://push2.eastmoney.com/api/qt/ulist.np/get"
+        quotes: list[RealtimeQuote] = []
+        now = datetime.now()
+
+        # Batch 50 secids per request
+        for i in range(0, len(parsed), 50):
+            batch = parsed[i : i + 50]
+            params = {
+                "fltt": 2,
+                "invt": 2,
+                "fields": "f2,f3,f5,f6,f8,f9,f12,f14,f15,f16,f17,f18,f20,f23",
+                "secids": ",".join(s.to_eastmoney() for s in batch),
+            }
+            payload = await self._get_json(url, params)
+            diff = (payload.get("data") or {}).get("diff") or []
+            for item in diff:
+                code = str(item.get("f12", "")).strip()
+                price = _safe_float(item.get("f2"))
+                if not code or price is None:
+                    continue
+                sym = Symbol.from_any(code)
+                quotes.append(
+                    RealtimeQuote(
+                        symbol=sym.standard,
+                        name=str(item.get("f14", "")).strip(),
+                        price=price,
+                        pct_change=_safe_float(item.get("f3")),
+                        volume=_safe_float(item.get("f5"), 0.0) or 0.0,
+                        amount=_safe_float(item.get("f6"), 0.0) or 0.0,
+                        turnover_rate=_safe_float(item.get("f8")),
+                        pe_ttm=_safe_float(item.get("f9")),
+                        high=_safe_float(item.get("f15")),
+                        low=_safe_float(item.get("f16")),
+                        open=_safe_float(item.get("f17")),
+                        prev_close=_safe_float(item.get("f18")),
+                        total_mv=_safe_float(item.get("f20")),
+                        pb=_safe_float(item.get("f23")),
+                        quote_time=now,
+                        source=self.name,
+                    )
+                )
+        return quotes
+
+    async def fetch_adj_factor(self, symbol: str) -> list[AdjFactor]:
+        """Derive adjustment factor series from unadjusted vs qfq/hfq daily closes."""
+        end_dt = date.today()
+        start_dt = date(1990, 1, 1)
+        raw_bars = await self.fetch_kline(symbol, KlinePeriod.DAILY, start_dt, end_dt, AdjustType.NONE)
+        qfq_bars = await self.fetch_kline(symbol, KlinePeriod.DAILY, start_dt, end_dt, AdjustType.QFQ)
+        hfq_bars = await self.fetch_kline(symbol, KlinePeriod.DAILY, start_dt, end_dt, AdjustType.HFQ)
+
+        qfq_map = {b.trade_date: b.close for b in qfq_bars}
+        hfq_map = {b.trade_date: b.close for b in hfq_bars}
+        sym = Symbol.from_any(symbol)
+
+        factors: list[AdjFactor] = []
+        prev_pair: tuple[float, float] | None = None
+        for bar in raw_bars:
+            if bar.close <= 0:
+                continue
+            q_close = qfq_map.get(bar.trade_date)
+            h_close = hfq_map.get(bar.trade_date)
+            q_factor = round(q_close / bar.close, 6) if q_close is not None else 1.0
+            h_factor = round(h_close / bar.close, 6) if h_close is not None else 1.0
+            pair = (q_factor, h_factor)
+            if prev_pair is None or abs(pair[0] - prev_pair[0]) > 1e-4 or abs(pair[1] - prev_pair[1]) > 1e-4:
+                factors.append(
+                    AdjFactor(
+                        symbol=sym.standard,
+                        ex_date=bar.trade_date,
+                        qfq_factor=q_factor,
+                        hfq_factor=h_factor,
+                        source=self.name,
+                    )
+                )
+                prev_pair = pair
+        return factors
+
+    async def fetch_boards(self) -> list[ConceptBoard]:
+        url = "https://push2.eastmoney.com/api/qt/clist/get"
+        params = {
+            "pn": 1,
+            "pz": 200,
+            "po": 1,
+            "np": 1,
+            "ut": "bd1d9ddb04089700cf9c27f6f7426281",
+            "fltt": 2,
+            "invt": 2,
+            "fid": "f3",
+            "fs": "m:90+t:3+f:!50",
+            "fields": "f3,f12,f14,f104,f105,f128",
+        }
+        payload = await self._get_json(url, params)
+        diff = (payload.get("data") or {}).get("diff") or []
+        boards: list[ConceptBoard] = []
+        for item in diff:
+            code = str(item.get("f12", "")).strip()
+            name = str(item.get("f14", "")).strip()
+            if not code or not name:
+                continue
+            up = int(item.get("f104") or 0)
+            down = int(item.get("f105") or 0)
+            boards.append(
+                ConceptBoard(
+                    board_code=code,
+                    board_name=name,
+                    pct_change=_safe_float(item.get("f3")),
+                    leading_stock=(str(item["f128"]).strip() if item.get("f128") not in (None, "-") else None),
+                    stock_count=(up + down) if (up + down) > 0 else None,
+                    source=self.name,
+                )
+            )
+        return boards
+
+    async def fetch_heat_rank(self, limit: int = 30) -> list[HeatRank]:
+        """Fallback popularity rank based on Eastmoney hot rank API."""
+        await self.limiter.acquire()
+        url = "https://emappdata.eastmoney.com/stockrank/getAllCurrentList"
+        body = {
+            "appId": "appId01",
+            "globalId": "786e4c21-70dc-435a-93bb-38",
+            "marketType": "",
+            "pageNo": 1,
+            "pageSize": min(limit, 100),
+        }
+        resp = await self.client.post(url, json=body, headers=_EM_HEADERS)
+        resp.raise_for_status()
+        rows = resp.json().get("data") or []
+        ranks: list[HeatRank] = []
+        for idx, item in enumerate(rows[:limit], start=1):
+            raw_code = str(item.get("sc", "")).strip()
+            if not raw_code:
+                continue
+            try:
+                sym = Symbol.from_any(raw_code)
+            except ValueError:
+                continue
+            ranks.append(
+                HeatRank(
+                    rank=int(item.get("rk") or idx),
+                    symbol=sym.standard,
+                    name=str(item.get("sn", "")).strip(),
+                    score=_safe_float(item.get("hisRankChange")),
+                    source=self.name,
+                )
+            )
+        return ranks

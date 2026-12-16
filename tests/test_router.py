@@ -1,0 +1,70 @@
+from datetime import date
+
+import httpx
+import pytest
+
+from ashare_crawler.models.market import AdjustType, KlineBar, KlinePeriod
+from ashare_crawler.providers.base import BaseProvider, ProviderCapabilities, ProviderError
+from ashare_crawler.providers.router import FailoverRouter
+
+
+class _BrokenProvider(BaseProvider):
+    name = "eastmoney"
+    capabilities = ProviderCapabilities(kline=True)
+
+    async def fetch_kline(self, symbol, period, start_date, end_date, adjust=AdjustType.QFQ):
+        raise ProviderError("timeout")
+
+
+class _HealthyFallbackProvider(BaseProvider):
+    name = "tencent"
+    capabilities = ProviderCapabilities(kline=True)
+
+    async def fetch_kline(self, symbol, period, start_date, end_date, adjust=AdjustType.QFQ):
+        return [
+            KlineBar(
+                symbol=symbol,
+                period=period,
+                adjust=adjust,
+                trade_date=date(2026, 12, 15),
+                open=10.0,
+                high=11.0,
+                low=9.5,
+                close=10.5,
+                source=self.name,
+            )
+        ]
+
+
+@pytest.mark.asyncio
+async def test_router_failover_and_circuit_breaker():
+    async with httpx.AsyncClient() as client:
+        p1 = _BrokenProvider(client=client)
+        p2 = _HealthyFallbackProvider(client=client)
+        router = FailoverRouter(
+            providers={"eastmoney": p1, "tencent": p2},
+            priorities={"kline": ["eastmoney", "tencent"]},
+            failure_threshold=2,
+            cooldown_seconds=60.0,
+        )
+
+        # 1st & 2nd calls: eastmoney fails, falls back to tencent
+        for _ in range(2):
+            bars = await router.execute(
+                "kline",
+                lambda p: p.fetch_kline("000001.SZ", KlinePeriod.DAILY, date(2026, 12, 1), date(2026, 12, 15)),
+            )
+            assert len(bars) == 1
+            assert bars[0].source == "tencent"
+
+        # Circuit breaker should now be open for eastmoney
+        assert router.health["eastmoney"].is_open is True
+
+        # 3rd call: eastmoney is skipped completely, tencent serves directly
+        bars = await router.execute(
+            "kline",
+            lambda p: p.fetch_kline("000001.SZ", KlinePeriod.DAILY, date(2026, 12, 1), date(2026, 12, 15)),
+        )
+        assert bars[0].source == "tencent"
+        assert router.health["eastmoney"].total_requests == 2
+        assert router.health["tencent"].total_requests == 3
