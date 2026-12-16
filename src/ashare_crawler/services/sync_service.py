@@ -1,8 +1,9 @@
 """Orchestrates multi-platform fetching, checkpoints, and DuckDB/Parquet persistence."""
 
 import asyncio
-from datetime import date, timedelta
 import uuid
+from datetime import date, timedelta
+from typing import Any
 
 from loguru import logger
 
@@ -65,7 +66,7 @@ class SyncService:
         end_date: date | None = None,
         incremental: bool = True,
         preferred_provider: str | None = None,
-    ) -> dict[str, object]:
+    ) -> dict[str, Any]:
         target_periods = periods or [KlinePeriod.DAILY]
         normalized_symbols = [Symbol.from_any(s).standard for s in symbols]
         end_dt = end_date or date.today()

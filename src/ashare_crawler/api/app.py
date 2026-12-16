@@ -6,11 +6,11 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+import httpx
+import uvicorn
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse
-import httpx
 from pydantic import BaseModel, Field
-import uvicorn
 
 from ashare_crawler.config import Settings, get_settings
 from ashare_crawler.models.market import AdjustType, BoardType, KlinePeriod
@@ -19,8 +19,8 @@ from ashare_crawler.providers import (
     EastmoneyProvider,
     FailoverRouter,
     SinaProvider,
-    THSProvider,
     TencentProvider,
+    THSProvider,
     XueqiuProvider,
 )
 from ashare_crawler.services.scheduler import SyncScheduler

@@ -4,7 +4,14 @@ from fastapi.testclient import TestClient
 
 from ashare_crawler.api.app import AppContainer, build_container, create_app
 from ashare_crawler.config import Settings
-from ashare_crawler.models.market import AdjustType, BoardMember, BoardType, ConceptBoard, KlineBar, KlinePeriod
+from ashare_crawler.models.market import (
+    AdjustType,
+    BoardMember,
+    BoardType,
+    ConceptBoard,
+    KlineBar,
+    KlinePeriod,
+)
 
 
 def test_api_endpoints_and_kline_ma(tmp_path):

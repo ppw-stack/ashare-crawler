@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from pathlib import Path
+from typing import Any
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -46,7 +47,7 @@ def _atomic_write_table(table: pa.Table, target_path: Path) -> None:
     tmp_path.replace(target_path)
 
 
-def _fill_derived_bar_fields(rows: list[dict[str, object]]) -> None:
+def _fill_derived_bar_fields(rows: list[dict[str, Any]]) -> None:
     """Fill missing change_amount, pct_change, and amplitude from previous close."""
     prev_key: tuple[object, object] | None = None
     prev_close: float | None = None
@@ -104,7 +105,7 @@ class ParquetStore:
             # without hive_partitioning=true is simpler and avoids schema/partition collisions.
             part_path = self.kline_dir / f"period={period_val}" / f"year={year}" / "data.parquet"
 
-            merged: dict[tuple[str, str, str, object], dict[str, object]] = {}
+            merged: dict[tuple[str, str, str, object], dict[str, Any]] = {}
             if part_path.exists():
                 existing_tbl = pq.read_table(part_path)
                 for row in existing_tbl.to_pylist():

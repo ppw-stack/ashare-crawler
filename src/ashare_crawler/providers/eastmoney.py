@@ -3,8 +3,6 @@
 from datetime import date, datetime
 from typing import Any
 
-import httpx
-
 from ashare_crawler.models.market import (
     AdjFactor,
     AdjustType,

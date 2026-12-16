@@ -2,10 +2,10 @@
 
 import re
 from dataclasses import dataclass
-from enum import Enum
+from enum import StrEnum
 
 
-class Market(str, Enum):
+class Market(StrEnum):
     """Supported stock exchanges."""
 
     SH = "SH"  # Shanghai Stock Exchange

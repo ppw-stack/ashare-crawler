@@ -1,8 +1,8 @@
 """Sina Finance (新浪财经) data provider."""
 
-from datetime import date, datetime
 import json
 import re
+from datetime import date, datetime
 from typing import Any
 
 from ashare_crawler.models.market import (

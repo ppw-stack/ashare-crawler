@@ -1,8 +1,8 @@
 """DuckDB metadata store and analytical query engine over Parquet files."""
 
+import threading
 from datetime import date, datetime
 from pathlib import Path
-import threading
 from typing import Any
 
 import duckdb
@@ -209,7 +209,7 @@ class DuckDBStore:
                     [limit, offset],
                 )
             cols = [d[0] for d in cur.description]
-            return [dict(zip(cols, row)) for row in cur.fetchall()]
+            return [dict(zip(cols, row, strict=True)) for row in cur.fetchall()]
 
     def get_checkpoint(self, symbol: str, period: KlinePeriod, adjust: AdjustType) -> date | None:
         with self._lock:
@@ -286,7 +286,7 @@ class DuckDBStore:
                     [limit],
                 )
             cols = [d[0] for d in cur.description]
-            return [dict(zip(cols, row)) for row in cur.fetchall()]
+            return [dict(zip(cols, row, strict=True)) for row in cur.fetchall()]
 
     def upsert_boards(self, boards: list[ConceptBoard]) -> int:
         if not boards:
@@ -353,7 +353,7 @@ class DuckDBStore:
                 params,
             )
             cols = [d[0] for d in cur.description]
-            return [dict(zip(cols, row)) for row in cur.fetchall()]
+            return [dict(zip(cols, row, strict=True)) for row in cur.fetchall()]
 
     def replace_board_members(self, board_code: str, members: list[BoardMember]) -> int:
         now = datetime.now()
@@ -389,7 +389,7 @@ class DuckDBStore:
                 [board_code, limit],
             )
             cols = [d[0] for d in cur.description]
-            return [dict(zip(cols, row)) for row in cur.fetchall()]
+            return [dict(zip(cols, row, strict=True)) for row in cur.fetchall()]
 
     def query_stock_boards(self, symbol: str) -> list[dict[str, Any]]:
         with self._lock:
@@ -405,7 +405,7 @@ class DuckDBStore:
                 [symbol],
             )
             cols = [d[0] for d in cur.description]
-            return [dict(zip(cols, row)) for row in cur.fetchall()]
+            return [dict(zip(cols, row, strict=True)) for row in cur.fetchall()]
 
     def replace_heat_ranks(self, ranks: list[HeatRank]) -> int:
         if not ranks:
@@ -440,7 +440,7 @@ class DuckDBStore:
                 [limit],
             )
             cols = [d[0] for d in cur.description]
-            return [dict(zip(cols, row)) for row in cur.fetchall()]
+            return [dict(zip(cols, row, strict=True)) for row in cur.fetchall()]
 
     def create_job(self, job_id: str, job_type: str, total_items: int) -> None:
         with self._lock:
@@ -499,7 +499,7 @@ class DuckDBStore:
                 [limit],
             )
             cols = [d[0] for d in cur.description]
-            return [dict(zip(cols, row)) for row in cur.fetchall()]
+            return [dict(zip(cols, row, strict=True)) for row in cur.fetchall()]
 
     def query_klines_with_ma(
         self,
@@ -580,7 +580,7 @@ class DuckDBStore:
         with self._lock:
             cur = self._conn.execute(sql, filter_params)
             cols = [d[0] for d in cur.description]
-            rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+            rows = [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
 
         rows.reverse()  # Return ascending chronological order
         results: list[KlineWithMA] = []
@@ -617,25 +617,27 @@ class DuckDBStore:
             )
         return results
 
+    def _scalar_int(self, sql: str) -> int:
+        row = self._conn.execute(sql).fetchone()
+        return int(row[0]) if row is not None else 0
+
     def get_storage_stats(self) -> dict[str, Any]:
         """Return summary counts for UI dashboard."""
         with self._lock:
-            stock_count = self._conn.execute("SELECT COUNT(*) FROM stock_universe").fetchone()[0]
-            snap_count = self._conn.execute("SELECT COUNT(*) FROM realtime_snapshots").fetchone()[0]
-            board_count = self._conn.execute("SELECT COUNT(*) FROM concept_boards").fetchone()[0]
-            industry_board_count = self._conn.execute(
+            stock_count = self._scalar_int("SELECT COUNT(*) FROM stock_universe")
+            snap_count = self._scalar_int("SELECT COUNT(*) FROM realtime_snapshots")
+            board_count = self._scalar_int("SELECT COUNT(*) FROM concept_boards")
+            industry_board_count = self._scalar_int(
                 "SELECT COUNT(*) FROM concept_boards WHERE board_type = 'industry'"
-            ).fetchone()[0]
-            concept_board_count = self._conn.execute(
+            )
+            concept_board_count = self._scalar_int(
                 "SELECT COUNT(*) FROM concept_boards WHERE board_type = 'concept'"
-            ).fetchone()[0]
-            board_member_count = self._conn.execute("SELECT COUNT(*) FROM board_members").fetchone()[0]
+            )
+            board_member_count = self._scalar_int("SELECT COUNT(*) FROM board_members")
             kline_count = 0
             if self.parquet_store.has_klines():
                 glob_path = self.parquet_store.kline_glob().replace("'", "''")
-                kline_count = self._conn.execute(
-                    f"SELECT COUNT(*) FROM read_parquet('{glob_path}')"
-                ).fetchone()[0]
+                kline_count = self._scalar_int(f"SELECT COUNT(*) FROM read_parquet('{glob_path}')")
         return {
             "stock_count": stock_count,
             "kline_bar_count": kline_count,

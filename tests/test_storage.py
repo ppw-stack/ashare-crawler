@@ -1,6 +1,13 @@
 from datetime import date, timedelta
 
-from ashare_crawler.models.market import AdjustType, BoardMember, BoardType, ConceptBoard, KlineBar, KlinePeriod
+from ashare_crawler.models.market import (
+    AdjustType,
+    BoardMember,
+    BoardType,
+    ConceptBoard,
+    KlineBar,
+    KlinePeriod,
+)
 from ashare_crawler.storage.duckdb_store import DuckDBStore
 from ashare_crawler.storage.parquet_store import ParquetStore
 

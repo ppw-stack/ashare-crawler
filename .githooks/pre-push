@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# 可选本地防误推钩子：执行 `git config core.hooksPath .githooks` 启用。
+# 拦截直接向 main 推送，提示改为特性分支 + PR；紧急情况可用 ALLOW_DIRECT_MAIN=1 git push 跳过。
+
+if [[ "${ALLOW_DIRECT_MAIN:-0}" == "1" ]]; then
+  exit 0
+fi
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  if [[ "$remote_ref" == "refs/heads/main" ]]; then
+    echo "ERROR: Direct push to main is blocked by .githooks/pre-push."
+    echo "Please push to a feature branch and open a PR, or run:"
+    echo "  ALLOW_DIRECT_MAIN=1 git push origin main"
+    exit 1
+  fi
+done

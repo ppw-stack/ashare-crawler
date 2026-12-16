@@ -2,7 +2,6 @@
 
 import asyncio
 import time
-from abc import ABC
 from dataclasses import dataclass
 from datetime import date
 
@@ -72,7 +71,7 @@ class TokenBucketRateLimiter:
             await asyncio.sleep(wait_seconds)
 
 
-class BaseProvider(ABC):
+class BaseProvider:
     """Abstract base class for all stock data platform adapters."""
 
     name: str = "base"

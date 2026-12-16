@@ -1,8 +1,9 @@
 """Failover router with circuit breaker and per-provider health tracking."""
 
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, TypeVar
+from typing import Any, TypeVar
 
 from loguru import logger
 

@@ -1,12 +1,12 @@
 """Normalized Pydantic domain models for stock market data."""
 
 from datetime import date, datetime
-from enum import Enum
+from enum import StrEnum
 
 from pydantic import BaseModel, Field
 
 
-class KlinePeriod(str, Enum):
+class KlinePeriod(StrEnum):
     """Supported K-line periods (daily, weekly, monthly)."""
 
     DAILY = "1d"
@@ -14,7 +14,7 @@ class KlinePeriod(str, Enum):
     MONTHLY = "1M"
 
 
-class AdjustType(str, Enum):
+class AdjustType(StrEnum):
     """Price adjustment types."""
 
     NONE = "none"
@@ -98,7 +98,7 @@ class AdjFactor(BaseModel):
     source: str
 
 
-class BoardType(str, Enum):
+class BoardType(StrEnum):
     """Board classification: industry or concept."""
 
     INDUSTRY = "industry"
