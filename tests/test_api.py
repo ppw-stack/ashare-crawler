@@ -1,4 +1,6 @@
 from datetime import date
+from importlib import import_module
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import respx
@@ -14,6 +16,30 @@ from ashare_crawler.models.market import (
     KlineBar,
     KlinePeriod,
 )
+
+
+def test_lifespan_continues_cleanup_after_baostock_logout_failure(monkeypatch, tmp_path):
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        duckdb_path=tmp_path / "data" / "ashare.duckdb",
+        parquet_dir=tmp_path / "data" / "parquet",
+        scheduler_enabled=False,
+    )
+    container = build_container(settings)
+    baostock_provider = container.router.providers["baostock"]
+    baostock_provider.close = Mock(side_effect=OSError("socket closed"))
+    container.client.aclose = AsyncMock()
+    container.duckdb_store.close = Mock()
+    app_module = import_module("ashare_crawler.api.app")
+    monkeypatch.setattr(app_module, "get_settings", lambda: settings)
+    monkeypatch.setattr(app_module, "build_container", lambda _: container)
+
+    with TestClient(create_app()) as client:
+        assert client.get("/api/health").status_code == 200
+
+    baostock_provider.close.assert_called_once_with()
+    container.client.aclose.assert_awaited_once_with()
+    container.duckdb_store.close.assert_called_once_with()
 
 
 def test_api_endpoints_and_kline_ma(tmp_path):

@@ -10,6 +10,7 @@ import httpx
 import uvicorn
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse
+from loguru import logger
 from pydantic import BaseModel, Field
 
 from ashare_crawler.config import Settings, get_settings
@@ -133,7 +134,10 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
             container.scheduler.shutdown()
             baostock_provider = container.router.providers.get("baostock")
             if isinstance(baostock_provider, BaoStockProvider):
-                baostock_provider.close()
+                try:
+                    baostock_provider.close()
+                except Exception as exc:
+                    logger.warning(f"BaoStock logout failed during shutdown: {exc}")
             await container.client.aclose()
             container.duckdb_store.close()
 

@@ -19,6 +19,7 @@ from ashare_crawler.providers import (
     UnsupportedProviderError,
     XueqiuProvider,
 )
+from ashare_crawler.providers.exchange import _parse_xlsx_rows
 
 
 @pytest.mark.asyncio
@@ -596,6 +597,13 @@ async def test_baostock_stock_list_kline_and_adj_factor():
         bs_provider.close()
         assert fake_bs.logout_calls == 1
 
+        # A failed logout must not leave the provider marked as logged in.
+        fake_bs.logout = lambda: (_ for _ in ()).throw(OSError("socket closed"))
+        bs_provider._logged_in = True
+        with pytest.raises(OSError, match="socket closed"):
+            bs_provider.close()
+        assert bs_provider._logged_in is False
+
 
 def _build_minimal_xlsx(rows: list[list[str]]) -> bytes:
     """Create a minimal valid .xlsx binary in memory for SZSE tests."""
@@ -692,7 +700,10 @@ async def test_exchange_provider_sse_and_szse_stock_list():
 @pytest.mark.asyncio
 async def test_exchange_provider_realtime_and_unadjusted_kline():
     with respx.mock(assert_all_called=True) as mock:
-        mock.get("https://yunhq.sse.com.cn:32042/v1/sh1/snap/600519").mock(
+        mock.get(
+            "https://yunhq.sse.com.cn:32042/v1/sh1/snap/600519",
+            params={"select": "name,prev_close,open,high,low,last,change,chg_rate,volume,amount"},
+        ).mock(
             return_value=httpx.Response(
                 200,
                 json={
@@ -756,6 +767,11 @@ async def test_exchange_provider_realtime_and_unadjusted_kline():
             assert len(quotes) == 2
             assert quotes[0].symbol == "600519.SH"
             assert quotes[0].price == 1514.02
+            assert quotes[0].prev_close == 1525.0
+            assert quotes[0].open == 1521.11
+            assert quotes[0].high == 1528.85
+            assert quotes[0].low == 1503.88
+            assert quotes[0].pct_change == -0.72
             assert quotes[0].volume == 28208.69  # shares -> lots
             assert quotes[1].symbol == "000001.SZ"
             assert quotes[1].price == 11.85
@@ -770,7 +786,7 @@ async def test_exchange_provider_realtime_and_unadjusted_kline():
             assert sh_bars[1].volume == 28208.69
 
             sz_bars = await ex.fetch_kline(
-                "000001.SZ", KlinePeriod.DAILY, date(2026, 12, 1), date(2026, 12, 16), AdjustType.NONE
+                "000001.SZ", KlinePeriod.DAILY, date(2026, 12, 16), date(2026, 12, 16), AdjustType.NONE
             )
             assert len(sz_bars) == 1
             assert sz_bars[0].open == 11.88
@@ -785,6 +801,58 @@ async def test_exchange_provider_realtime_and_unadjusted_kline():
                 await ex.fetch_kline("830799.BJ", KlinePeriod.DAILY, date(2026, 12, 1), date(2026, 12, 16), AdjustType.NONE)
             with pytest.raises(UnsupportedProviderError):
                 await ex.fetch_realtime(["830799.BJ"])
+
+
+def test_exchange_xlsx_parse_errors_and_size_limit():
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("xl/sharedStrings.xml", "<sst>")
+        zf.writestr("xl/worksheets/sheet1.xml", "<worksheet />")
+    with pytest.raises(ProviderError, match="XML parse failed"):
+        _parse_xlsx_rows(buf.getvalue())
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("xl/sharedStrings.xml", "<sst />")
+        zf.writestr("xl/worksheets/sheet1.xml", "<worksheet />")
+    raw = bytearray(buf.getvalue())
+    entry_name = b"xl/sharedStrings.xml"
+    central_header = raw.find(b"PK\x01\x02")
+    assert central_header >= 0
+    assert raw[central_header + 46 : central_header + 46 + len(entry_name)] == entry_name
+    raw[central_header + 24 : central_header + 28] = (21 * 1024 * 1024).to_bytes(4, "little")
+    with pytest.raises(ProviderError, match="exceeds size limit"):
+        _parse_xlsx_rows(bytes(raw))
+
+
+@pytest.mark.asyncio
+async def test_exchange_transport_errors_and_truncated_szse_history():
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get("https://query.sse.com.cn/sseQuery/commonQuery.do").mock(
+            side_effect=httpx.ConnectError("connection failed")
+        )
+        async with httpx.AsyncClient() as client:
+            ex = ExchangeProvider(client=client, rate_per_sec=100.0)
+            with pytest.raises(ProviderError, match="SSE stock list request failed"):
+                await ex.fetch_stock_list()
+
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get("https://www.szse.cn/api/market/ssjjhq/getHistoryData").mock(
+            return_value=httpx.Response(
+                200,
+                json={"data": {"picupdata": [["2026-12-01", "11", "11", "10", "12", "0", "0", "1", "1"]]}},
+            )
+        )
+        async with httpx.AsyncClient() as client:
+            ex = ExchangeProvider(client=client, rate_per_sec=100.0)
+            with pytest.raises(ProviderError, match="later than requested start date"):
+                await ex.fetch_kline(
+                    "000001.SZ",
+                    KlinePeriod.DAILY,
+                    date(2026, 11, 1),
+                    date(2026, 12, 16),
+                    AdjustType.NONE,
+                )
 
 
 @pytest.mark.asyncio

@@ -1,11 +1,14 @@
 """Official Shanghai & Shenzhen Stock Exchange (上交所/深交所) stock list provider."""
 
+import asyncio
 import io
 import re
 import xml.etree.ElementTree as ET
 import zipfile
 from datetime import date, datetime
 from typing import Any
+
+import httpx
 
 from ashare_crawler.models.market import (
     AdjustType,
@@ -41,6 +44,9 @@ _SZSE_CYCLE_MAP = {
     KlinePeriod.WEEKLY: "33",
     KlinePeriod.MONTHLY: "34",
 }
+_SSE_SNAP_SELECT = "name,prev_close,open,high,low,last,change,chg_rate,volume,amount"
+_HTTP_TIMEOUT = 10.0
+_XLSX_MAX_ENTRY_SIZE = 20 * 1024 * 1024
 
 
 def _opt_float(val: Any) -> float | None:
@@ -59,25 +65,47 @@ def _col_letters_to_index(letters: str) -> int:
     return idx - 1
 
 
+def _read_xlsx_xml(zf: zipfile.ZipFile, name: str) -> bytes:
+    """Read a bounded XLSX XML entry and convert archive errors to ProviderError."""
+    try:
+        info = zf.getinfo(name)
+        if info.file_size > _XLSX_MAX_ENTRY_SIZE:
+            raise ProviderError(f"SZSE xlsx entry exceeds size limit: {name}")
+        data = zf.read(name)
+    except (KeyError, OSError, RuntimeError, zipfile.BadZipFile) as exc:
+        raise ProviderError(f"SZSE xlsx entry could not be read: {name}") from exc
+    if len(data) > _XLSX_MAX_ENTRY_SIZE:
+        raise ProviderError(f"SZSE xlsx entry exceeds size limit: {name}")
+    return data
+
+
+def _parse_xlsx_xml(data: bytes, name: str) -> ET.Element:
+    """Parse an XLSX XML entry with a domain-specific error on malformed input."""
+    try:
+        return ET.fromstring(data)
+    except ET.ParseError as exc:
+        raise ProviderError(f"SZSE xlsx XML parse failed: {name}") from exc
+
+
 def _parse_xlsx_rows(raw_bytes: bytes) -> list[list[str]]:
     """Parse the first worksheet of an .xlsx file using only Python stdlib."""
     try:
         zf = zipfile.ZipFile(io.BytesIO(raw_bytes))
-    except zipfile.BadZipFile as exc:
+    except (OSError, zipfile.BadZipFile) as exc:
         raise ProviderError("SZSE returned invalid xlsx payload") from exc
 
     with zf:
         names = set(zf.namelist())
         shared: list[str] = []
         if "xl/sharedStrings.xml" in names:
-            ss_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            ss_root = _parse_xlsx_xml(_read_xlsx_xml(zf, "xl/sharedStrings.xml"), "xl/sharedStrings.xml")
             for si in ss_root.findall("s:si", _XLSX_NS):
                 shared.append("".join(t.text or "" for t in si.findall(".//s:t", _XLSX_NS)))
 
         sheet_path = "xl/worksheets/sheet1.xml"
         if sheet_path not in names:
             raise ProviderError("SZSE xlsx missing sheet1.xml")
-        sheet_root = ET.fromstring(zf.read(sheet_path))
+        sheet_root = _parse_xlsx_xml(_read_xlsx_xml(zf, sheet_path), sheet_path)
 
         rows: list[list[str]] = []
         for row_el in sheet_root.findall(".//s:sheetData/s:row", _XLSX_NS):
@@ -153,7 +181,10 @@ class ExchangeProvider(BaseProvider):
                 "pageHelp.pageNo": str(page),
                 "pageHelp.endPage": str(page),
             }
-            resp = await self.client.get(url, params=params, headers=_SSE_HEADERS)
+            try:
+                resp = await self.client.get(url, params=params, headers=_SSE_HEADERS, timeout=_HTTP_TIMEOUT)
+            except httpx.HTTPError as exc:
+                raise ProviderError(f"SSE stock list request failed: {exc}") from exc
             if resp.status_code == 429:
                 raise RateLimitError("SSE rate limited (429)")
             resp.raise_for_status()
@@ -200,11 +231,15 @@ class ExchangeProvider(BaseProvider):
 
     async def _fetch_szse_stocks(self) -> list[StockInfo]:
         await self.limiter.acquire()
-        resp = await self.client.get(
-            "https://www.szse.cn/api/report/ShowReport",
-            params={"SHOWTYPE": "xlsx", "CATALOGID": "1110", "TABKEY": "tab1"},
-            headers=_SZSE_HEADERS,
-        )
+        try:
+            resp = await self.client.get(
+                "https://www.szse.cn/api/report/ShowReport",
+                params={"SHOWTYPE": "xlsx", "CATALOGID": "1110", "TABKEY": "tab1"},
+                headers=_SZSE_HEADERS,
+                timeout=_HTTP_TIMEOUT,
+            )
+        except httpx.HTTPError as exc:
+            raise ProviderError(f"SZSE stock list request failed: {exc}") from exc
         if resp.status_code == 429:
             raise RateLimitError("SZSE rate limited (429)")
         resp.raise_for_status()
@@ -258,16 +293,27 @@ class ExchangeProvider(BaseProvider):
         return stocks
 
     async def fetch_stock_list(self) -> list[StockInfo]:
+        """Fetch listed SH/SZ stocks from the official exchange endpoints.
+
+        Raises:
+            ProviderError: If an exchange request fails or returns invalid or empty data.
+            RateLimitError: If an exchange responds with HTTP 429.
+        """
         sse_stocks = await self._fetch_sse_stocks()
         szse_stocks = await self._fetch_szse_stocks()
         return sse_stocks + szse_stocks
 
     async def _fetch_sse_realtime(self, sym: Symbol) -> RealtimeQuote | None:
         await self.limiter.acquire()
-        resp = await self.client.get(
-            f"https://yunhq.sse.com.cn:32042/v1/sh1/snap/{sym.code}",
-            headers=_SSE_HEADERS,
-        )
+        try:
+            resp = await self.client.get(
+                f"https://yunhq.sse.com.cn:32042/v1/sh1/snap/{sym.code}",
+                params={"select": _SSE_SNAP_SELECT},
+                headers=_SSE_HEADERS,
+                timeout=_HTTP_TIMEOUT,
+            )
+        except httpx.HTTPError as exc:
+            raise ProviderError(f"SSE realtime request failed for {sym.standard}: {exc}") from exc
         if resp.status_code == 429:
             raise RateLimitError("SSE snap rate limited (429)")
         resp.raise_for_status()
@@ -304,11 +350,15 @@ class ExchangeProvider(BaseProvider):
 
     async def _fetch_szse_realtime(self, sym: Symbol) -> RealtimeQuote | None:
         await self.limiter.acquire()
-        resp = await self.client.get(
-            "https://www.szse.cn/api/market/ssjjhq/getTimeData",
-            params={"marketId": "1", "code": sym.code},
-            headers=_SZSE_HEADERS,
-        )
+        try:
+            resp = await self.client.get(
+                "https://www.szse.cn/api/market/ssjjhq/getTimeData",
+                params={"marketId": "1", "code": sym.code},
+                headers=_SZSE_HEADERS,
+                timeout=_HTTP_TIMEOUT,
+            )
+        except httpx.HTTPError as exc:
+            raise ProviderError(f"SZSE realtime request failed for {sym.standard}: {exc}") from exc
         if resp.status_code == 429:
             raise RateLimitError("SZSE snap rate limited (429)")
         resp.raise_for_status()
@@ -339,6 +389,15 @@ class ExchangeProvider(BaseProvider):
         )
 
     async def fetch_realtime(self, symbols: list[str]) -> list[RealtimeQuote]:
+        """Fetch realtime snapshots for SH/SZ symbols, preserving input order.
+
+        Unsupported BJ symbols are ignored when other supported symbols are present.
+
+        Raises:
+            UnsupportedProviderError: If no SH/SZ symbols are supplied.
+            ProviderError: If an exchange request fails or returns invalid data.
+            RateLimitError: If an exchange responds with HTTP 429.
+        """
         if not symbols:
             return []
         parsed = [Symbol.from_any(s) for s in symbols]
@@ -346,16 +405,15 @@ class ExchangeProvider(BaseProvider):
         if not supported:
             raise UnsupportedProviderError("Exchange provider only supports SH and SZ symbols")
 
-        quotes: list[RealtimeQuote] = []
-        for sym in supported:
-            quote = (
-                await self._fetch_sse_realtime(sym)
+        quotes = await asyncio.gather(
+            *(
+                self._fetch_sse_realtime(sym)
                 if sym.market == Market.SH
-                else await self._fetch_szse_realtime(sym)
+                else self._fetch_szse_realtime(sym)
+                for sym in supported
             )
-            if quote is not None:
-                quotes.append(quote)
-        return quotes
+        )
+        return [quote for quote in quotes if quote is not None]
 
     async def _fetch_sse_kline(
         self,
@@ -367,11 +425,15 @@ class ExchangeProvider(BaseProvider):
         days_needed = max((date.today() - start_date).days + 30, 120)
         begin = -min(days_needed, 10000)
         await self.limiter.acquire()
-        resp = await self.client.get(
-            f"https://yunhq.sse.com.cn:32042/v1/sh1/dayk/{sym.code}",
-            params={"begin": str(begin), "end": "-1"},
-            headers=_SSE_HEADERS,
-        )
+        try:
+            resp = await self.client.get(
+                f"https://yunhq.sse.com.cn:32042/v1/sh1/dayk/{sym.code}",
+                params={"begin": str(begin), "end": "-1"},
+                headers=_SSE_HEADERS,
+                timeout=_HTTP_TIMEOUT,
+            )
+        except httpx.HTTPError as exc:
+            raise ProviderError(f"SSE K-line request failed for {sym.standard}: {exc}") from exc
         if resp.status_code == 429:
             raise RateLimitError("SSE dayk rate limited (429)")
         resp.raise_for_status()
@@ -415,15 +477,29 @@ class ExchangeProvider(BaseProvider):
         end_date: date,
     ) -> list[KlineBar]:
         await self.limiter.acquire()
-        resp = await self.client.get(
-            "https://www.szse.cn/api/market/ssjjhq/getHistoryData",
-            params={"cycleType": _SZSE_CYCLE_MAP[period], "marketId": "1", "code": sym.code},
-            headers=_SZSE_HEADERS,
-        )
+        try:
+            resp = await self.client.get(
+                "https://www.szse.cn/api/market/ssjjhq/getHistoryData",
+                params={"cycleType": _SZSE_CYCLE_MAP[period], "marketId": "1", "code": sym.code},
+                headers=_SZSE_HEADERS,
+                timeout=_HTTP_TIMEOUT,
+            )
+        except httpx.HTTPError as exc:
+            raise ProviderError(f"SZSE K-line request failed for {sym.standard}: {exc}") from exc
         if resp.status_code == 429:
             raise RateLimitError("SZSE kline rate limited (429)")
         resp.raise_for_status()
         rows = (resp.json().get("data") or {}).get("picupdata") or []
+        available_dates = [
+            dt
+            for row in rows
+            if isinstance(row, list) and row and (dt := _parse_date(row[0])) is not None
+        ]
+        if available_dates and min(available_dates) > start_date:
+            raise ProviderError(
+                f"SZSE history for {sym.standard} starts at {min(available_dates)}, "
+                f"later than requested start date {start_date}"
+            )
 
         bars: list[KlineBar] = []
         for row in rows:
@@ -465,6 +541,15 @@ class ExchangeProvider(BaseProvider):
         end_date: date,
         adjust: AdjustType = AdjustType.QFQ,
     ) -> list[KlineBar]:
+        """Fetch unadjusted K-line bars for a SH/SZ symbol.
+
+        SZSE responses are rejected when their history starts after ``start_date``.
+
+        Raises:
+            UnsupportedProviderError: If ``adjust`` is not NONE or the symbol is a BJ symbol.
+            ProviderError: If an exchange request fails or cannot cover the requested history.
+            RateLimitError: If an exchange responds with HTTP 429.
+        """
         if adjust != AdjustType.NONE:
             raise UnsupportedProviderError(
                 f"Exchange official K-line only supports unadjusted (none) prices, got: {adjust.value}"
