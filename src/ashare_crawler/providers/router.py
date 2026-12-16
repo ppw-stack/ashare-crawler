@@ -54,6 +54,7 @@ class FailoverRouter:
         "adj_factor": ["eastmoney"],
         "boards": ["eastmoney", "sina", "ths"],
         "board_members": ["eastmoney"],
+        "board_kline": ["eastmoney"],
         "heat_rank": ["xueqiu", "eastmoney"],
     }
 
@@ -84,6 +85,7 @@ class FailoverRouter:
                     "adj_factor": p.capabilities.adj_factor,
                     "boards": p.capabilities.boards,
                     "board_members": p.capabilities.board_members,
+                    "board_kline": p.capabilities.board_kline,
                     "heat_rank": p.capabilities.heat_rank,
                 },
             }

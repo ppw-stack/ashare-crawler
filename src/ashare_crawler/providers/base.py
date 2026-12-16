@@ -43,6 +43,7 @@ class ProviderCapabilities:
     adj_factor: bool = False
     boards: bool = False
     board_members: bool = False
+    board_kline: bool = False
     heat_rank: bool = False
 
 
@@ -109,6 +110,15 @@ class BaseProvider:
 
     async def fetch_board_members(self, board_code: str, board_type: BoardType) -> list[BoardMember]:
         raise NotImplementedError(f"{self.name} does not support fetch_board_members")
+
+    async def fetch_board_kline(
+        self,
+        board_code: str,
+        period: KlinePeriod,
+        start_date: date,
+        end_date: date,
+    ) -> list[KlineBar]:
+        raise NotImplementedError(f"{self.name} does not support fetch_board_kline")
 
     async def fetch_heat_rank(self, limit: int = 30) -> list[HeatRank]:
         raise NotImplementedError(f"{self.name} does not support fetch_heat_rank")

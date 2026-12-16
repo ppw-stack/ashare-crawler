@@ -250,3 +250,38 @@ async def test_sina_boards_fallback():
             assert boards[0].board_type == BoardType.INDUSTRY
             assert boards[0].pct_change == 1.65
             assert boards[0].leading_stock == "中国平安"
+
+
+@pytest.mark.asyncio
+async def test_eastmoney_board_kline():
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get(
+            "https://push2his.eastmoney.com/api/qt/stock/kline/get",
+            params__contains={"secid": "90.BK0477", "fqt": "0", "klt": "101"},
+        ).mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "name": "酿酒行业",
+                        "klines": [
+                            "2026-12-14,1200.0,1220.0,1230.0,1195.0,500000,800000000.0,2.92,1.67,20.0,1.2",
+                            "2026-12-15,1222.0,1245.0,1250.0,1218.0,560000,910000000.0,2.62,2.05,25.0,1.4",
+                        ],
+                    }
+                },
+            )
+        )
+
+        async with httpx.AsyncClient() as client:
+            em = EastmoneyProvider(client=client, rate_per_sec=100.0)
+            bars = await em.fetch_board_kline(
+                "90.bk0477",
+                KlinePeriod.DAILY,
+                date(2026, 12, 1),
+                date(2026, 12, 16),
+            )
+            assert len(bars) == 2
+            assert bars[0].symbol == "BK0477"
+            assert bars[0].adjust == AdjustType.NONE
+            assert bars[1].close == 1245.0

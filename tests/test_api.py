@@ -1,5 +1,7 @@
 from datetime import date
 
+import httpx
+import respx
 from fastapi.testclient import TestClient
 
 from ashare_crawler.api.app import AppContainer, build_container, create_app
@@ -113,5 +115,111 @@ def test_api_endpoints_and_kline_ma(tmp_path):
         r_sb = client.get("/api/stocks/600519.SH/boards")
         assert r_sb.status_code == 200
         assert r_sb.json()["items"][0]["board_name"] == "酿酒行业"
+
+    container.duckdb_store.close()
+
+
+def test_sync_kline_all_three_adjusts_and_board_kline(tmp_path):
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        duckdb_path=tmp_path / "data" / "ashare.duckdb",
+        parquet_dir=tmp_path / "data" / "parquet",
+        scheduler_enabled=False,
+    )
+    container: AppContainer = build_container(settings)
+    container.duckdb_store.upsert_boards(
+        [
+            ConceptBoard(
+                board_code="BK0477",
+                board_name="酿酒行业",
+                board_type=BoardType.INDUSTRY,
+                pct_change=2.1,
+                source="eastmoney",
+            ),
+        ]
+    )
+
+    with respx.mock(assert_all_called=True) as mock:
+        # Stock K-line: must be called for all 3 adjust types (fqt=1, 2, 0)
+        for fqt, close_px in (("1", "1510.0"), ("2", "9800.0"), ("0", "1515.0")):
+            mock.get(
+                "https://push2his.eastmoney.com/api/qt/stock/kline/get",
+                params__contains={"secid": "1.600519", "fqt": fqt, "klt": "101"},
+            ).mock(
+                return_value=httpx.Response(
+                    200,
+                    json={
+                        "data": {
+                            "klines": [
+                                f"2026-12-15,1500.0,{close_px},{close_px},1495.0,10000,15000000.0,1.5,0.7,10.0,0.5"
+                            ]
+                        }
+                    },
+                )
+            )
+
+        # Board K-line: called with secid=90.BK0477 and fqt=0
+        mock.get(
+            "https://push2his.eastmoney.com/api/qt/stock/kline/get",
+            params__contains={"secid": "90.BK0477", "fqt": "0", "klt": "101"},
+        ).mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "klines": [
+                            "2026-12-14,1200.0,1220.0,1230.0,1195.0,500000,800000000.0,2.92,1.67,20.0,1.2",
+                            "2026-12-15,1222.0,1245.0,1250.0,1218.0,560000,910000000.0,2.62,2.05,25.0,1.4",
+                        ]
+                    }
+                },
+            )
+        )
+
+        app = create_app(custom_container=container)
+        with TestClient(app) as client:
+            r_sync = client.post(
+                "/api/sync/trigger",
+                json={
+                    "action": "kline",
+                    "symbols": ["600519.SH"],
+                    "periods": ["1d"],
+                    "provider": "eastmoney",
+                },
+            )
+            assert r_sync.status_code == 200
+            body = r_sync.json()
+            assert body["completed"] == 3
+            assert body["bars_written"] == 3
+
+            # All 3 adjust types should be queryable immediately
+            for adj, expected_close in (("qfq", 1510.0), ("hfq", 9800.0), ("none", 1515.0)):
+                r_q = client.get(f"/api/kline?symbol=600519.SH&period=1d&adjust={adj}")
+                assert r_q.status_code == 200
+                assert r_q.json()["count"] == 1
+                assert r_q.json()["items"][0]["close"] == expected_close
+
+            # Sync board K-line
+            r_bsync = client.post(
+                "/api/sync/trigger",
+                json={
+                    "action": "board_kline",
+                    "board_type": "industry",
+                    "periods": ["1d"],
+                    "provider": "eastmoney",
+                },
+            )
+            assert r_bsync.status_code == 200
+            assert r_bsync.json()["bars_written"] == 2
+
+            # Query board K-line (even if adjust=qfq is passed, resolves to none)
+            r_bk = client.get("/api/kline?symbol=BK0477&period=1d&adjust=qfq&ma=2")
+            assert r_bk.status_code == 200
+            bk_data = r_bk.json()
+            assert bk_data["symbol"] == "BK0477"
+            assert bk_data["adjust"] == "none"
+            assert bk_data["count"] == 2
+            assert bk_data["items"][1]["close"] == 1245.0
+            assert bk_data["items"][1]["ma_custom"]["ma2"] == 1232.5
 
     container.duckdb_store.close()
