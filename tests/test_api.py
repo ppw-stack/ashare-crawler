@@ -120,6 +120,7 @@ def test_api_endpoints_and_kline_ma(tmp_path):
 
 
 def test_sync_kline_all_three_adjusts_and_board_kline(tmp_path):
+    """Verify default three-adjust K-line sync and board K-line sync/query."""
     settings = Settings(
         data_dir=tmp_path / "data",
         duckdb_path=tmp_path / "data" / "ashare.duckdb",

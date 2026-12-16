@@ -7,7 +7,13 @@ from typing import Any
 
 from loguru import logger
 
-from ashare_crawler.models.market import ALL_ADJUST_TYPES, AdjustType, BoardType, KlinePeriod
+from ashare_crawler.models.market import (
+    ALL_ADJUST_TYPES,
+    AdjustType,
+    BoardType,
+    KlineBar,
+    KlinePeriod,
+)
 from ashare_crawler.models.symbol import (
     Symbol,
     is_board_code,
@@ -94,8 +100,9 @@ class SyncService:
         bars_written = 0
         errors: list[str] = []
 
-        async def _sync_one(sym: str, period: KlinePeriod, adj: AdjustType) -> None:
-            nonlocal completed, failed, bars_written
+        async def _fetch_one(
+            sym: str, period: KlinePeriod, adj: AdjustType
+        ) -> tuple[str, KlinePeriod, AdjustType, list[KlineBar], str | None]:
             async with sem:
                 eff_start = default_start
                 if incremental and start_date is None:
@@ -118,25 +125,50 @@ class SyncService:
                             lambda p: p.fetch_kline(sym, period, eff_start, end_dt, adj),
                             preferred_provider=preferred_provider,
                         )
-                    if bars:
-                        bars_written += self.parquet_store.save_klines(bars)
-                        max_dt = max(b.trade_date for b in bars)
-                        self.duckdb_store.update_checkpoint(sym, period, adj, max_dt)
-                    completed += 1
+                    return sym, period, adj, bars, None
                 except Exception as exc:
-                    failed += 1
-                    errors.append(f"{sym}({period.value}/{adj.value}): {exc}")
                     logger.warning(f"Failed kline sync for {sym} {period.value} {adj.value}: {exc}")
+                    return sym, period, adj, [], str(exc)
 
-                if (completed + failed) % 50 == 0:
-                    self.duckdb_store.update_job(
-                        job_id,
-                        completed_items=completed,
-                        failed_items=failed,
-                        message=f"progress: bars={bars_written}, ok={completed}, failed={failed}",
-                    )
+        # Fetch in bounded waves and persist each partition once per wave to avoid repeated rewrites.
+        batch_size = 100
+        for start in range(0, len(tasks_spec), batch_size):
+            batch = tasks_spec[start : start + batch_size]
+            outcomes = await asyncio.gather(
+                *(_fetch_one(sym, period, adj) for sym, period, adj in batch)
+            )
+            successes: list[tuple[str, KlinePeriod, AdjustType, list[KlineBar]]] = []
+            batch_bars: list[KlineBar] = []
+            for sym, period, adj, bars, err in outcomes:
+                if err is not None:
+                    failed += 1
+                    errors.append(f"{sym}({period.value}/{adj.value}): {err}")
+                    continue
+                successes.append((sym, period, adj, bars))
+                batch_bars.extend(bars)
 
-        await asyncio.gather(*(_sync_one(sym, period, adj) for sym, period, adj in tasks_spec))
+            if batch_bars:
+                try:
+                    bars_written += self.parquet_store.save_klines(batch_bars)
+                    for sym, period, adj, bars in successes:
+                        if bars:
+                            max_dt = max(b.trade_date for b in bars)
+                            self.duckdb_store.update_checkpoint(sym, period, adj, max_dt)
+                    completed += len(successes)
+                except Exception as exc:
+                    failed += len(successes)
+                    errors.append(f"batch save failed: {exc}")
+                    logger.warning(f"Failed to persist kline batch: {exc}")
+            else:
+                completed += len(successes)
+
+            self.duckdb_store.update_job(
+                job_id,
+                completed_items=completed,
+                failed_items=failed,
+                message=f"progress: bars={bars_written}, ok={completed}, failed={failed}",
+            )
+
         self.duckdb_store.refresh_views()
 
         status = "completed" if failed == 0 else ("partial" if completed > 0 else "failed")
@@ -376,7 +408,11 @@ class SyncService:
         default_start = start_date or (end_dt - timedelta(days=365))
 
         if board_codes:
-            targets = [normalize_board_code(c) for c in board_codes if is_board_code(c)]
+            targets = []
+            for c in board_codes:
+                if not is_board_code(c):
+                    raise ValueError(f"Invalid board code: {c}")
+                targets.append(normalize_board_code(c))
         else:
             boards = self.duckdb_store.query_boards(board_type=board_type, limit=2000)
             if not boards:

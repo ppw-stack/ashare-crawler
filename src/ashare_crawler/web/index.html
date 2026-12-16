@@ -1305,7 +1305,7 @@
           boardType: b.board_type
         };
         return `
-          <button type="button" onclick='selectBoard(${JSON.stringify(b.board_code)}, ${JSON.stringify(meta)})'
+          <button type="button" onclick='selectBoard(${escapeHtml(JSON.stringify(b.board_code))}, ${escapeHtml(JSON.stringify(meta))})'
             class="w-full grid grid-cols-12 items-center px-3 py-2.5 text-left transition-colors border-l-2 ${active ? 'bg-primary-fixed/45 border-primary' : 'hover:bg-surface-container-low/70 border-transparent'}">
             <div class="col-span-5 min-w-0 pr-1">
               <div class="text-[13px] ${active ? 'font-semibold' : 'font-medium'} text-on-surface truncate">${escapeHtml(b.board_name)}</div>
@@ -1774,7 +1774,7 @@
               boardType: b.board_type
             };
             return `
-            <tr onclick='selectBoard(${JSON.stringify(b.board_code)}, ${JSON.stringify(meta)})'
+            <tr onclick='selectBoard(${escapeHtml(JSON.stringify(b.board_code))}, ${escapeHtml(JSON.stringify(meta))})'
               class="cursor-pointer transition-colors ${activeRow ? 'bg-primary-fixed/40' : 'hover:bg-surface-container-low/70'}">
               <td class="py-2 px-4 font-medium text-on-surface">
                 <span>${escapeHtml(b.board_name)}</span>

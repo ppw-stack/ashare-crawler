@@ -190,6 +190,7 @@ class EastmoneyProvider(BaseProvider):
         end_date: date,
         adjust: AdjustType = AdjustType.QFQ,
     ) -> list[KlineBar]:
+        """Fetch K-line bars for a stock symbol or board code."""
         if is_board_code(symbol):
             return await self.fetch_board_kline(symbol, period, start_date, end_date)
         sym = Symbol.from_any(symbol)
@@ -209,6 +210,7 @@ class EastmoneyProvider(BaseProvider):
         start_date: date,
         end_date: date,
     ) -> list[KlineBar]:
+        """Fetch unadjusted K-line bars for an industry or concept board."""
         code = normalize_board_code(board_code)
         return await self._fetch_kline_by_secid(
             secid=f"90.{code}",

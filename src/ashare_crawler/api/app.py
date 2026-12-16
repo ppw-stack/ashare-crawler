@@ -261,14 +261,17 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
                 target_symbols = req.symbols
                 if not target_symbols or target_symbols == ["ALL"]:
                     target_symbols = [s["symbol"] for s in _c().duckdb_store.query_stocks(limit=10000)]
+                requested_adjusts = [req.adjust] if req.adjust is not None else None
                 if req.reverse_chronological:
                     return await svc.backfill_daily_reverse(
                         symbols=target_symbols,
+                        adjusts=requested_adjusts,
                         preferred_provider=req.provider,
                     )
                 return await svc.sync_klines(
                     symbols=target_symbols,
                     periods=req.periods,
+                    adjusts=requested_adjusts,
                     start_date=req.start_date,
                     end_date=req.end_date,
                     incremental=req.incremental,
