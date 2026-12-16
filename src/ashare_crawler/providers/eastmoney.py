@@ -21,6 +21,7 @@ from ashare_crawler.providers.base import (
     ProviderCapabilities,
     ProviderError,
     RateLimitError,
+    UnsupportedProviderError,
 )
 
 _EM_HEADERS = {
@@ -334,6 +335,13 @@ class EastmoneyProvider(BaseProvider):
         return boards
 
     async def fetch_board_members(self, board_code: str, board_type: BoardType) -> list[BoardMember]:
+        """Fetch member stocks of an Eastmoney BK* board.
+
+        Raises:
+            ProviderError: If board_code does not start with ``BK``.
+        """
+        if not board_code.startswith("BK"):
+            raise UnsupportedProviderError(f"Eastmoney only supports BK* board codes, got: {board_code}")
         url = "https://push2.eastmoney.com/api/qt/clist/get"
         page = 1
         page_size = 100
@@ -414,7 +422,9 @@ class EastmoneyProvider(BaseProvider):
                     rank=int(item.get("rk") or idx),
                     symbol=sym.standard,
                     name=str(item.get("sn", "")).strip(),
-                    score=_safe_float(item.get("hisRankChange")),
+                    score=_safe_float(
+                        item.get("hisRankChange") if item.get("hisRankChange") is not None else item.get("hisRc")
+                    ),
                     source=self.name,
                 )
             )
