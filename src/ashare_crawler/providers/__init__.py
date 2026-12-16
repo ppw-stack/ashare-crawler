@@ -11,6 +11,7 @@ from ashare_crawler.providers.base import (
     UnsupportedProviderError,
 )
 from ashare_crawler.providers.eastmoney import EastmoneyProvider
+from ashare_crawler.providers.exchange import ExchangeProvider
 from ashare_crawler.providers.router import FailoverRouter
 from ashare_crawler.providers.sina import SinaProvider
 from ashare_crawler.providers.tencent import TencentProvider
@@ -22,6 +23,7 @@ __all__ = [
     "BaoStockProvider",
     "BaseProvider",
     "EastmoneyProvider",
+    "ExchangeProvider",
     "FailoverRouter",
     "ProviderCapabilities",
     "ProviderError",

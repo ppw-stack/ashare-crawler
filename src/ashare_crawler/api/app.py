@@ -18,6 +18,7 @@ from ashare_crawler.models.symbol import Symbol
 from ashare_crawler.providers import (
     BaoStockProvider,
     EastmoneyProvider,
+    ExchangeProvider,
     FailoverRouter,
     SinaProvider,
     TencentProvider,
@@ -80,6 +81,10 @@ def build_container(settings: Settings) -> AppContainer:
             rate_per_sec=min(settings.default_rate_limit, 2.0),
         ),
         "baostock": BaoStockProvider(
+            client=client,
+            rate_per_sec=settings.default_rate_limit,
+        ),
+        "exchange": ExchangeProvider(
             client=client,
             rate_per_sec=settings.default_rate_limit,
         ),

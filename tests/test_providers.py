@@ -1,3 +1,5 @@
+import io
+import zipfile
 from datetime import date, timedelta
 
 import httpx
@@ -9,6 +11,7 @@ from ashare_crawler.providers import (
     AuthRequiredError,
     BaoStockProvider,
     EastmoneyProvider,
+    ExchangeProvider,
     ProviderError,
     RateLimitError,
     SinaProvider,
@@ -592,3 +595,193 @@ async def test_baostock_stock_list_kline_and_adj_factor():
 
         bs_provider.close()
         assert fake_bs.logout_calls == 1
+
+
+def _build_minimal_xlsx(rows: list[list[str]]) -> bytes:
+    """Create a minimal valid .xlsx binary in memory for SZSE tests."""
+    buf = io.BytesIO()
+    shared_strings: list[str] = []
+    ss_index: dict[str, int] = {}
+
+    def _ss_id(val: str) -> int:
+        if val not in ss_index:
+            ss_index[val] = len(shared_strings)
+            shared_strings.append(val)
+        return ss_index[val]
+
+    sheet_rows_xml: list[str] = []
+    for r_idx, row in enumerate(rows, start=1):
+        cells_xml: list[str] = []
+        for c_idx, val in enumerate(row):
+            col_letter = chr(ord("A") + c_idx)
+            sid = _ss_id(val)
+            cells_xml.append(f'<c r="{col_letter}{r_idx}" t="s"><v>{sid}</v></c>')
+        sheet_rows_xml.append(f'<row r="{r_idx}">{"".join(cells_xml)}</row>')
+
+    ss_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        + "".join(f"<si><t>{s}</t></si>" for s in shared_strings)
+        + "</sst>"
+    )
+    sheet_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        f'<sheetData>{"".join(sheet_rows_xml)}</sheetData>'
+        "</worksheet>"
+    )
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("xl/sharedStrings.xml", ss_xml)
+        zf.writestr("xl/worksheets/sheet1.xml", sheet_xml)
+    return buf.getvalue()
+
+
+@pytest.mark.asyncio
+async def test_exchange_provider_sse_and_szse_stock_list():
+    szse_xlsx = _build_minimal_xlsx(
+        [
+            ["板块", "A股代码", "A股简称", "A股上市日期", "所属行业"],
+            ["主板", "000001", "平安银行", "1991-04-03", "J 金融业"],
+            ["创业板", "300750", "宁德时代", "2018-06-11", "C 制造业"],
+        ]
+    )
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get("https://query.sse.com.cn/sseQuery/commonQuery.do").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "pageHelp": {
+                        "total": 2,
+                        "data": [
+                            {
+                                "A_STOCK_CODE": "600519",
+                                "SEC_NAME_CN": "贵州茅台",
+                                "LIST_DATE": "20010827",
+                                "CSRC_CODE_DESC": "制造业",
+                            },
+                            {
+                                "A_STOCK_CODE": "688981",
+                                "SEC_NAME_CN": "中芯国际",
+                                "LIST_DATE": "20200716",
+                                "CSRC_CODE_DESC": "制造业",
+                            },
+                        ],
+                    }
+                },
+            )
+        )
+        mock.get("https://www.szse.cn/api/report/ShowReport").mock(
+            return_value=httpx.Response(200, content=szse_xlsx)
+        )
+
+        async with httpx.AsyncClient() as client:
+            ex = ExchangeProvider(client=client, rate_per_sec=100.0)
+            stocks = await ex.fetch_stock_list()
+            assert len(stocks) == 4
+            by_sym = {s.symbol: s for s in stocks}
+            assert by_sym["600519.SH"].name == "贵州茅台"
+            assert by_sym["600519.SH"].list_date == date(2001, 8, 27)
+            assert by_sym["600519.SH"].industry == "制造业"
+            assert by_sym["688981.SH"].market == "SH"
+            assert by_sym["000001.SZ"].name == "平安银行"
+            assert by_sym["000001.SZ"].list_date == date(1991, 4, 3)
+            assert by_sym["300750.SZ"].industry == "C 制造业"
+            assert all(s.source == "exchange" for s in stocks)
+
+
+@pytest.mark.asyncio
+async def test_exchange_provider_realtime_and_unadjusted_kline():
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get("https://yunhq.sse.com.cn:32042/v1/sh1/snap/600519").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "code": "600519",
+                    "date": 20261216,
+                    "time": 150000,
+                    "snap": ["贵州茅台", 1525.0, 1521.11, 1528.85, 1503.88, 1514.02, -10.98, -0.72, 2820869, 4272482854],
+                },
+            )
+        )
+        mock.get("https://www.szse.cn/api/market/ssjjhq/getTimeData").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "code": "000001",
+                        "name": "平安银行",
+                        "open": "11.88",
+                        "close": "11.91",
+                        "now": "11.85",
+                        "high": "11.95",
+                        "low": "11.85",
+                        "deltaPercent": "-0.50",
+                        "volume": 1143263,
+                        "amount": 1359371443.71,
+                        "marketTime": "2026-12-16 15:30:00",
+                    }
+                },
+            )
+        )
+        mock.get("https://yunhq.sse.com.cn:32042/v1/sh1/dayk/600519").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "code": "600519",
+                    "kline": [
+                        [20261215, 1520.0, 1530.0, 1510.0, 1525.0, 2000000, 3050000000.0],
+                        [20261216, 1521.11, 1528.85, 1503.88, 1514.02, 2820869, 4272482854.0],
+                    ],
+                },
+            )
+        )
+        mock.get("https://www.szse.cn/api/market/ssjjhq/getHistoryData").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "code": "0",
+                    "data": {
+                        "picupdata": [
+                            ["2026-12-16", "11.88", "11.85", "11.85", "11.95", "-0.06", "-0.50", 1143263, 1359371444.0],
+                        ]
+                    },
+                },
+            )
+        )
+
+        async with httpx.AsyncClient() as client:
+            ex = ExchangeProvider(client=client, rate_per_sec=100.0)
+
+            quotes = await ex.fetch_realtime(["600519.SH", "000001.SZ"])
+            assert len(quotes) == 2
+            assert quotes[0].symbol == "600519.SH"
+            assert quotes[0].price == 1514.02
+            assert quotes[0].volume == 28208.69  # shares -> lots
+            assert quotes[1].symbol == "000001.SZ"
+            assert quotes[1].price == 11.85
+            assert quotes[1].prev_close == 11.91
+            assert quotes[1].volume == 1143263.0
+
+            sh_bars = await ex.fetch_kline(
+                "600519.SH", KlinePeriod.DAILY, date(2026, 12, 1), date(2026, 12, 16), AdjustType.NONE
+            )
+            assert len(sh_bars) == 2
+            assert sh_bars[1].close == 1514.02
+            assert sh_bars[1].volume == 28208.69
+
+            sz_bars = await ex.fetch_kline(
+                "000001.SZ", KlinePeriod.DAILY, date(2026, 12, 1), date(2026, 12, 16), AdjustType.NONE
+            )
+            assert len(sz_bars) == 1
+            assert sz_bars[0].open == 11.88
+            assert sz_bars[0].high == 11.95
+            assert sz_bars[0].low == 11.85
+            assert sz_bars[0].close == 11.85
+
+            # Adjusted K-line and BJ symbols raise UnsupportedProviderError
+            with pytest.raises(UnsupportedProviderError):
+                await ex.fetch_kline("600519.SH", KlinePeriod.DAILY, date(2026, 12, 1), date(2026, 12, 16), AdjustType.QFQ)
+            with pytest.raises(UnsupportedProviderError):
+                await ex.fetch_kline("830799.BJ", KlinePeriod.DAILY, date(2026, 12, 1), date(2026, 12, 16), AdjustType.NONE)
+            with pytest.raises(UnsupportedProviderError):
+                await ex.fetch_realtime(["830799.BJ"])
