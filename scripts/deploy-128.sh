@@ -58,6 +58,9 @@ if [[ "$SEED_DATA" == "true" ]]; then
       fi
     }
     trap restart_local EXIT
+    # Stop the remote production container so DuckDB is not writing while its
+    # data directory is replaced; step [3.5/4] recreates it afterward.
+    ssh "${SSH_OPTS[@]}" "$HOST" "cd $(shell_quote "$REMOTE_APP") && docker compose -f docker-compose.prod.yml stop"
     rsync -az \
       -e "ssh ${SSH_OPTS[*]}" \
       data/docker-test/ "${HOST}:${REMOTE_DATA}/"
@@ -73,8 +76,15 @@ docker buildx build --platform linux/amd64 -t ashare-crawler:prod --load .
 docker save ashare-crawler:prod | gzip | ssh "${SSH_OPTS[@]}" "$HOST" "gunzip | docker load"
 
 echo "==> [3.5/4] Starting production container on ${HOST}..."
-REMOTE_ENV="ASHARE_PROD_PORT=$(shell_quote "$PROD_PORT") ASHARE_XUEQIU_COOKIE=$(shell_quote "${ASHARE_XUEQIU_COOKIE:-}") ASHARE_THS_COOKIE=$(shell_quote "${ASHARE_THS_COOKIE:-}") ASHARE_PROXY_URL=$(shell_quote "${ASHARE_PROXY_URL:-}")"
-ssh "${SSH_OPTS[@]}" "$HOST" "cd $(shell_quote "$REMOTE_APP") && ${REMOTE_ENV} docker compose -f docker-compose.prod.yml up -d --force-recreate"
+# Pass secrets via ssh stdin rather than argv so they do not appear in `ps`.
+{
+  printf 'cd %s && ASHARE_PROD_PORT=%s ASHARE_XUEQIU_COOKIE=%s ASHARE_THS_COOKIE=%s ASHARE_PROXY_URL=%s docker compose -f docker-compose.prod.yml up -d --force-recreate\n' \
+    "$(shell_quote "$REMOTE_APP")" \
+    "$(shell_quote "$PROD_PORT")" \
+    "$(shell_quote "${ASHARE_XUEQIU_COOKIE:-}")" \
+    "$(shell_quote "${ASHARE_THS_COOKIE:-}")" \
+    "$(shell_quote "${ASHARE_PROXY_URL:-}")"
+} | ssh "${SSH_OPTS[@]}" "$HOST" "bash -s"
 
 HEALTH_HOST="${HOST#*@}"
 echo "==> [4/4] Waiting for production health check (http://${HEALTH_HOST}:${PROD_PORT}/api/health)..."
