@@ -8,6 +8,8 @@ from ashare_crawler.models.market import AdjustType, BoardType, KlinePeriod
 from ashare_crawler.providers import (
     AuthRequiredError,
     EastmoneyProvider,
+    ProviderError,
+    RateLimitError,
     SinaProvider,
     TencentProvider,
     XueqiuProvider,
@@ -98,6 +100,9 @@ async def test_sina_realtime_and_weekly_resample():
                     {"day": "2026-12-08", "open": "1506", "high": "1520", "low": "1500", "close": "1515", "volume": "200000"},
                 ],
             )
+        )
+        mock.get("https://finance.sina.com.cn/realstock/company/sh600519/qfq.js").mock(
+            return_value=httpx.Response(200, text='var sh600519qfq={"total":0,"data":[]};')
         )
 
         async with httpx.AsyncClient() as client:
@@ -325,6 +330,55 @@ async def test_sina_stock_list_board_members_and_adjust():
             )
             assert hfq[0].close == round(1212.1 * 8.67, 2)
             assert hfq[1].close == round(1168.63 * 8.88, 2)
+
+
+@pytest.mark.asyncio
+async def test_sina_adjust_factor_cache_and_failures():
+    with respx.mock(assert_all_called=True) as mock:
+        factor_route = mock.get(
+            "https://finance.sina.com.cn/realstock/company/sh600519/qfq.js"
+        ).mock(
+            return_value=httpx.Response(
+                200,
+                text='var sh600519qfq={"data":[{"d":"2026-06-26","f":"1.0"}]};',
+            )
+        )
+        async with httpx.AsyncClient() as client:
+            sina = SinaProvider(client=client, rate_per_sec=100.0)
+            first = await sina._fetch_adjust_factors("sh600519", AdjustType.QFQ)
+            second = await sina._fetch_adjust_factors("sh600519", AdjustType.QFQ)
+            assert first == second == [(date(2026, 6, 26), 1.0)]
+            assert factor_route.call_count == 1
+
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get("https://finance.sina.com.cn/realstock/company/sh600519/qfq.js").mock(
+            return_value=httpx.Response(429)
+        )
+        async with httpx.AsyncClient() as client:
+            sina = SinaProvider(client=client, rate_per_sec=100.0)
+            with pytest.raises(RateLimitError):
+                await sina._fetch_adjust_factors("sh600519", AdjustType.QFQ)
+
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get("https://finance.sina.com.cn/realstock/company/sh600519/qfq.js").mock(
+            return_value=httpx.Response(200, text="not a json payload")
+        )
+        async with httpx.AsyncClient() as client:
+            sina = SinaProvider(client=client, rate_per_sec=100.0)
+            with pytest.raises(ProviderError):
+                await sina._fetch_adjust_factors("sh600519", AdjustType.QFQ)
+
+
+@pytest.mark.asyncio
+async def test_sina_board_members_empty_raises():
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get(
+            "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData"
+        ).mock(return_value=httpx.Response(200, text="null"))
+        async with httpx.AsyncClient() as client:
+            sina = SinaProvider(client=client, rate_per_sec=100.0)
+            with pytest.raises(ProviderError):
+                await sina.fetch_board_members("sina_gn_gtk", BoardType.CONCEPT)
 
 
 @pytest.mark.asyncio

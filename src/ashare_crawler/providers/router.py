@@ -7,7 +7,12 @@ from typing import Any, TypeVar
 
 from loguru import logger
 
-from ashare_crawler.providers.base import AuthRequiredError, BaseProvider, ProviderError
+from ashare_crawler.providers.base import (
+    AuthRequiredError,
+    BaseProvider,
+    ProviderError,
+    UnsupportedProviderError,
+)
 
 T = TypeVar("T")
 
@@ -128,6 +133,11 @@ class FailoverRouter:
                 stat.last_error = None
                 stat.last_success_at = time.monotonic()
                 return result
+            except UnsupportedProviderError as exc:
+                # Input is outside this provider's scope; do not penalize its health.
+                stat.total_requests -= 1
+                logger.debug(f"Provider {name} does not support this request: {exc}")
+                errors.append(f"{name}: {exc}")
             except AuthRequiredError as exc:
                 stat.failure_count += 1
                 stat.consecutive_failures += 1

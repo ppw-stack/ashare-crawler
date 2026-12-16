@@ -2,10 +2,9 @@
 
 import json
 import re
+import time
 from datetime import date, datetime
 from typing import Any
-
-from loguru import logger
 
 from ashare_crawler.models.market import (
     AdjustType,
@@ -23,6 +22,7 @@ from ashare_crawler.providers.base import (
     ProviderCapabilities,
     ProviderError,
     RateLimitError,
+    UnsupportedProviderError,
 )
 
 _SINA_HEADERS = {
@@ -34,6 +34,7 @@ _SINA_HEADERS = {
 }
 
 _HQ_LINE_RE = re.compile(r'var hq_str_(\w+)="(.*?)";')
+_ADJUST_FACTOR_CACHE_TTL_SECONDS = 6 * 60 * 60
 
 
 def resample_daily_bars(bars: list[KlineBar], period: KlinePeriod) -> list[KlineBar]:
@@ -90,6 +91,16 @@ class SinaProvider(BaseProvider):
         boards=True,
         board_members=True,
     )
+
+    def __init__(
+        self,
+        client: Any,
+        rate_per_sec: float = 4.0,
+    ) -> None:
+        super().__init__(client=client, rate_per_sec=rate_per_sec)
+        self._adjust_factor_cache: dict[
+            tuple[str, str], tuple[float, list[tuple[date, float]]]
+        ] = {}
 
     async def _fetch_hq_node_pages(self, node: str, page_size: int = 100) -> list[dict[str, Any]]:
         """Paginate Sina Market_Center.getHQNodeData for stock lists or board constituents."""
@@ -151,24 +162,44 @@ class SinaProvider(BaseProvider):
         return stocks
 
     async def _fetch_adjust_factors(self, sina_sym: str, adjust: AdjustType) -> list[tuple[date, float]]:
-        """Fetch Sina qfq.js or hfq.js adjustment factor table sorted descending by ex-date."""
+        """Fetch Sina qfq.js or hfq.js adjustment factors sorted descending by ex-date.
+
+        Successful responses are cached per symbol/adjust pair for a short TTL so
+        syncing multiple periods does not re-download the same factor table.
+        """
         if adjust == AdjustType.NONE:
             return []
+        cache_key = (sina_sym, adjust.value)
+        cached = self._adjust_factor_cache.get(cache_key)
+        if cached is not None and cached[0] > time.monotonic():
+            return cached[1]
         url = f"https://finance.sina.com.cn/realstock/company/{sina_sym}/{adjust.value}.js"
         try:
             await self.limiter.acquire()
             resp = await self.client.get(url, headers=_SINA_HEADERS)
+            if resp.status_code in (429, 456):
+                raise RateLimitError(f"Sina {adjust.value} factor rate limited ({resp.status_code})")
             if resp.status_code != 200:
-                return []
+                raise ProviderError(
+                    f"Sina {adjust.value} factor request failed for {sina_sym}: HTTP {resp.status_code}"
+                )
             text = resp.text
             start = text.find("{")
             end = text.rfind("}")
             if start == -1 or end == -1 or end <= start:
-                return []
+                raise ProviderError(
+                    f"Invalid Sina {adjust.value} factor payload for {sina_sym}: no JSON object"
+                )
             payload = json.loads(text[start : end + 1])
+            if not isinstance(payload, dict):
+                raise ProviderError(
+                    f"Invalid Sina {adjust.value} factor payload for {sina_sym}: expected JSON object"
+                )
             entries = payload.get("data") or []
             factors: list[tuple[date, float]] = []
             for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
                 raw_d = str(entry.get("d", "")).strip()[:10]
                 raw_f = entry.get("f")
                 if not raw_d or raw_f is None:
@@ -177,10 +208,17 @@ class SinaProvider(BaseProvider):
                 if f_val > 0:
                     factors.append((date.fromisoformat(raw_d), f_val))
             factors.sort(key=lambda pair: pair[0], reverse=True)
-            return factors
+        except (RateLimitError, ProviderError):
+            raise
         except Exception as exc:
-            logger.debug(f"Sina {adjust.value} factor unavailable for {sina_sym}: {exc}")
-            return []
+            raise ProviderError(
+                f"Sina {adjust.value} factor request failed for {sina_sym}: {exc}"
+            ) from exc
+        self._adjust_factor_cache[cache_key] = (
+            time.monotonic() + _ADJUST_FACTOR_CACHE_TTL_SECONDS,
+            factors,
+        )
+        return factors
 
     @staticmethod
     def _apply_adjust(raw_price: float, trade_date: date, adjust: AdjustType, factors: list[tuple[date, float]]) -> float:
@@ -384,7 +422,7 @@ class SinaProvider(BaseProvider):
 
     async def fetch_board_members(self, board_code: str, board_type: BoardType) -> list[BoardMember]:
         if board_code.startswith("BK"):
-            raise ProviderError(f"Sina does not support Eastmoney board code: {board_code}")
+            raise UnsupportedProviderError(f"Sina does not support Eastmoney board code: {board_code}")
         node = board_code.removeprefix("sina_")
         rows = await self._fetch_hq_node_pages(node, page_size=100)
         members: list[BoardMember] = []
@@ -409,4 +447,6 @@ class SinaProvider(BaseProvider):
                     source=self.name,
                 )
             )
+        if not members:
+            raise ProviderError(f"Sina returned empty member list for {board_code}")
         return members
