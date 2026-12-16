@@ -226,7 +226,7 @@ class DuckDBStore:
                             LAG(close) OVER (PARTITION BY symbol ORDER BY trade_date) AS prev_close,
                             ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY trade_date DESC) AS rn
                         FROM read_parquet('{glob_path}')
-                        WHERE period = '1d' AND symbol IN ({placeholders})
+                        WHERE period = '1d' AND adjust = 'qfq' AND symbol IN ({placeholders})
                     )
                     SELECT
                         symbol,

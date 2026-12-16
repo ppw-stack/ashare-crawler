@@ -18,7 +18,12 @@ if [[ "${1:-}" == "--seed-data" ]]; then
   SEED_DATA=true
 fi
 
-SSH_OPTS=(-i "$SSH_KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null)
+SSH_OPTS=(-i "$SSH_KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new)
+
+shell_quote() {
+  local value=${1//\'/\'\\\'\'}
+  printf "'%s'" "$value"
+}
 
 echo "==> [1/4] Preparing remote directories on ${HOST}..."
 ssh "${SSH_OPTS[@]}" "$HOST" "mkdir -p '${REMOTE_APP}' '${REMOTE_DATA}'"
@@ -41,10 +46,23 @@ if [[ "$SEED_DATA" == "true" ]]; then
   echo "==> [2.5/4] Seeding initial data from data/docker-test/ ..."
   if [[ -d "data/docker-test" ]]; then
     # Stop local test container briefly so DuckDB flushes WAL cleanly
-    docker compose stop ashare-crawler >/dev/null 2>&1 || true
+    LOCAL_STOPPED=false
+    if docker compose stop ashare-crawler >/dev/null 2>&1; then
+      LOCAL_STOPPED=true
+    fi
+    restart_local() {
+      if [[ "$LOCAL_STOPPED" == "true" ]]; then
+        echo "==> Restarting local test container..."
+        docker compose start ashare-crawler || true
+        LOCAL_STOPPED=false
+      fi
+    }
+    trap restart_local EXIT
     rsync -az \
       -e "ssh ${SSH_OPTS[*]}" \
       data/docker-test/ "${HOST}:${REMOTE_DATA}/"
+    restart_local
+    trap - EXIT
   else
     echo "WARN: data/docker-test/ not found, skipping data seed."
   fi
@@ -55,13 +73,15 @@ docker buildx build --platform linux/amd64 -t ashare-crawler:prod --load .
 docker save ashare-crawler:prod | gzip | ssh "${SSH_OPTS[@]}" "$HOST" "gunzip | docker load"
 
 echo "==> [3.5/4] Starting production container on ${HOST}..."
-ssh "${SSH_OPTS[@]}" "$HOST" "cd '${REMOTE_APP}' && ASHARE_PROD_PORT='${PROD_PORT}' docker compose -f docker-compose.prod.yml up -d --force-recreate"
+REMOTE_ENV="ASHARE_PROD_PORT=$(shell_quote "$PROD_PORT") ASHARE_XUEQIU_COOKIE=$(shell_quote "${ASHARE_XUEQIU_COOKIE:-}") ASHARE_THS_COOKIE=$(shell_quote "${ASHARE_THS_COOKIE:-}") ASHARE_PROXY_URL=$(shell_quote "${ASHARE_PROXY_URL:-}")"
+ssh "${SSH_OPTS[@]}" "$HOST" "cd $(shell_quote "$REMOTE_APP") && ${REMOTE_ENV} docker compose -f docker-compose.prod.yml up -d --force-recreate"
 
-echo "==> [4/4] Waiting for production health check (http://192.168.0.128:${PROD_PORT}/api/health)..."
+HEALTH_HOST="${HOST#*@}"
+echo "==> [4/4] Waiting for production health check (http://${HEALTH_HOST}:${PROD_PORT}/api/health)..."
 for i in $(seq 1 30); do
-  if curl -fsS "http://192.168.0.128:${PROD_PORT}/api/health" >/dev/null 2>&1; then
+  if curl -fsS "http://${HEALTH_HOST}:${PROD_PORT}/api/health" >/dev/null 2>&1; then
     echo "Production is UP and HEALTHY!"
-    curl -sS "http://192.168.0.128:${PROD_PORT}/api/health" && echo ""
+    curl -sS "http://${HEALTH_HOST}:${PROD_PORT}/api/health" && echo ""
     exit 0
   fi
   sleep 2

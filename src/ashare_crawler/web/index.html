@@ -1284,8 +1284,8 @@
       container.innerHTML = headerHint + items.map(s => {
         const rt = state.realtimeMap[s.symbol];
         const active = s.symbol === state.currentSymbol;
-        const latestPrice = s.latest_close != null ? s.latest_close : (rt ? rt.price : null);
-        const latestPct = s.latest_pct_change != null ? s.latest_pct_change : (rt ? rt.pct_change : null);
+        const latestPrice = rt && rt.price != null ? rt.price : (s.latest_close != null ? s.latest_close : null);
+        const latestPct = rt && rt.pct_change != null ? rt.pct_change : (s.latest_pct_change != null ? s.latest_pct_change : null);
         const priceStr = latestPrice != null ? fmtNum(latestPrice) : '--';
         const pctStr = latestPct != null ? fmtSignedPct(latestPct) : '--';
         const clr = latestPct != null ? pctColorClass(latestPct) : 'text-on-surface-variant';
