@@ -84,19 +84,21 @@ if [[ "$SEED_DATA" == "true" ]]; then
     ssh "${SSH_OPTS[@]}" "$HOST" "cd $(shell_quote "$REMOTE_APP") && docker compose -f docker-compose.prod.yml stop"
     PROD_STOPPED=true
 
+    # Prune old backups BEFORE creating the new one so peak disk usage stays at
+    # 3 copies (2 retained old + 1 new), and the fresh backup can never be
+    # pruned itself. The trap restarts prod on any failure.
+    echo "==> Pruning old backups under ${REMOTE_BACKUP} to leave room for the new one..."
+    if ! ssh "${SSH_OPTS[@]}" "$HOST" "cd $(shell_quote "$REMOTE_BACKUP") && ls -1d data-* 2>/dev/null | sort | head -n -2 | xargs -r rm -rf --"; then
+      echo "WARN: Failed to prune old backups under ${REMOTE_BACKUP}; continuing."
+    fi
+
     # Back up the production data directory (including DuckDB) so a partial or
-    # rejected sync can be rolled back; the trap restarts prod on any failure.
+    # rejected sync can be rolled back. UTC timestamp avoids local TZ/DST skew.
     # A failed backup aborts before rsync, and the trap restarts prod.
-    ts="$(date +%Y%m%d-%H%M%S)"
+    ts="$(date -u +%Y%m%d-%H%M%S)"
     backup_dir="${REMOTE_BACKUP}/data-${ts}"
     echo "==> Backing up ${REMOTE_DATA} to ${backup_dir} ..."
     ssh "${SSH_OPTS[@]}" "$HOST" "mkdir -p $(shell_quote "$backup_dir") && cp -a $(shell_quote "$REMOTE_DATA")/. $(shell_quote "$backup_dir")/"
-
-    # Keep only the latest 3 backups so repeated seeding does not grow unbounded.
-    echo "==> Pruning old backups under ${REMOTE_BACKUP} (keeping latest 3)..."
-    if ! ssh "${SSH_OPTS[@]}" "$HOST" "cd $(shell_quote "$REMOTE_BACKUP") && ls -1d data-* 2>/dev/null | sort | head -n -3 | xargs -r rm -rf --"; then
-      echo "WARN: Failed to prune old backups under ${REMOTE_BACKUP}; continuing."
-    fi
 
     rsync -az \
       -e "ssh ${SSH_OPTS[*]}" \
