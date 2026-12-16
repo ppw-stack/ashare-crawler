@@ -16,6 +16,7 @@ from ashare_crawler.config import Settings, get_settings
 from ashare_crawler.models.market import AdjustType, BoardType, KlinePeriod
 from ashare_crawler.models.symbol import Symbol
 from ashare_crawler.providers import (
+    BaoStockProvider,
     EastmoneyProvider,
     FailoverRouter,
     SinaProvider,
@@ -78,6 +79,10 @@ def build_container(settings: Settings) -> AppContainer:
             cookie=settings.ths_cookie,
             rate_per_sec=min(settings.default_rate_limit, 2.0),
         ),
+        "baostock": BaoStockProvider(
+            client=client,
+            rate_per_sec=settings.default_rate_limit,
+        ),
     }
     router = FailoverRouter(providers=providers)
     parquet_store = ParquetStore(settings.parquet_dir)
@@ -121,6 +126,9 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
             yield
         finally:
             container.scheduler.shutdown()
+            baostock_provider = container.router.providers.get("baostock")
+            if isinstance(baostock_provider, BaoStockProvider):
+                baostock_provider.close()
             await container.client.aclose()
             container.duckdb_store.close()
 

@@ -7,11 +7,13 @@ import respx
 from ashare_crawler.models.market import AdjustType, BoardType, KlinePeriod
 from ashare_crawler.providers import (
     AuthRequiredError,
+    BaoStockProvider,
     EastmoneyProvider,
     ProviderError,
     RateLimitError,
     SinaProvider,
     TencentProvider,
+    UnsupportedProviderError,
     XueqiuProvider,
 )
 
@@ -459,3 +461,134 @@ async def test_eastmoney_heat_rank_hisrc():
             assert len(ranks) == 1
             assert ranks[0].symbol == "000158.SZ"
             assert ranks[0].score == 2.0
+
+
+class _FakeBSResult:
+    def __init__(self, fields, rows, error_code="0", error_msg="success"):
+        self.fields = fields
+        self._rows = rows
+        self._idx = -1
+        self.error_code = error_code
+        self.error_msg = error_msg
+
+    def next(self):
+        self._idx += 1
+        return self._idx < len(self._rows)
+
+    def get_row_data(self):
+        return self._rows[self._idx]
+
+
+class _FakeBaoStock:
+    def __init__(self):
+        self.login_calls = 0
+        self.logout_calls = 0
+        self.last_kline_kwargs = None
+        self.fail_once = False
+
+    def login(self):
+        self.login_calls += 1
+        return _FakeBSResult([], [])
+
+    def logout(self):
+        self.logout_calls += 1
+        return _FakeBSResult([], [])
+
+    def query_stock_basic(self):
+        return _FakeBSResult(
+            ["code", "code_name", "ipoDate", "outDate", "type", "status"],
+            [
+                ["sh.600519", "贵州茅台", "2001-08-27", "", "1", "1"],
+                ["sz.000001", "平安银行", "1991-04-03", "", "1", "1"],
+                ["sh.000001", "上证综指", "1991-07-15", "", "2", "1"],  # index -> filtered out
+                ["sh.600001", "已退市", "1999-01-01", "2020-01-01", "1", "0"],  # delisted -> filtered out
+            ],
+        )
+
+    def query_history_k_data_plus(self, **kwargs):
+        self.last_kline_kwargs = kwargs
+        if self.fail_once:
+            self.fail_once = False
+            return _FakeBSResult([], [], error_code="10001001", error_msg="session expired")
+        if kwargs["frequency"] == "d":
+            return _FakeBSResult(
+                ["date", "open", "high", "low", "close", "volume", "amount", "turn", "pctChg"],
+                [
+                    ["2026-12-15", "1500.0", "1530.0", "1495.0", "1525.0", "1200000", "1800000000.0", "0.6", "1.25"],
+                    ["2026-12-16", "", "", "", "", "", "", "", ""],  # suspended row -> skipped
+                ],
+            )
+        return _FakeBSResult(
+            ["date", "open", "high", "low", "close", "volume", "amount", "turn"],
+            [
+                ["2026-12-11", "1480.0", "1520.0", "1470.0", "1510.0", "5000000", "7500000000.0", "2.1"],
+            ],
+        )
+
+    def query_adjust_factor(self, **kwargs):
+        return _FakeBSResult(
+            ["code", "dividOperateDate", "foreAdjustFactor", "backAdjustFactor", "adjustFactor"],
+            [
+                ["sh.600519", "2025-06-20", "0.985432", "12.345678", "1.014783"],
+            ],
+        )
+
+
+@pytest.mark.asyncio
+async def test_baostock_stock_list_kline_and_adj_factor():
+    fake_bs = _FakeBaoStock()
+    async with httpx.AsyncClient() as client:
+        bs_provider = BaoStockProvider(client=client, rate_per_sec=100.0, bs_module=fake_bs)
+
+        stocks = await bs_provider.fetch_stock_list()
+        assert len(stocks) == 2
+        assert stocks[0].symbol == "600519.SH"
+        assert stocks[0].list_date == date(2001, 8, 27)
+        assert stocks[1].symbol == "000001.SZ"
+
+        # Daily QFQ with auto-relogin recovery
+        fake_bs.fail_once = True
+        bars = await bs_provider.fetch_kline(
+            "600519.SH",
+            KlinePeriod.DAILY,
+            date(2026, 12, 1),
+            date(2026, 12, 16),
+            AdjustType.QFQ,
+        )
+        assert fake_bs.login_calls == 2
+        assert fake_bs.last_kline_kwargs["code"] == "sh.600519"
+        assert fake_bs.last_kline_kwargs["adjustflag"] == "2"
+        assert len(bars) == 1
+        assert bars[0].close == 1525.0
+        assert bars[0].volume == 12000.0  # shares -> lots
+        assert bars[0].pct_change == 1.25
+        assert bars[0].source == "baostock"
+
+        # Weekly HFQ
+        weekly = await bs_provider.fetch_kline(
+            "600519.SH",
+            KlinePeriod.WEEKLY,
+            date(2026, 12, 1),
+            date(2026, 12, 16),
+            AdjustType.HFQ,
+        )
+        assert fake_bs.last_kline_kwargs["frequency"] == "w"
+        assert fake_bs.last_kline_kwargs["adjustflag"] == "1"
+        assert len(weekly) == 1
+        assert weekly[0].close == 1510.0
+
+        # Adjustment factors
+        factors = await bs_provider.fetch_adj_factor("600519.SH")
+        assert len(factors) == 1
+        assert factors[0].ex_date == date(2025, 6, 20)
+        assert factors[0].qfq_factor == 0.985432
+        assert factors[0].hfq_factor == 12.345678
+
+        # BJ symbols are unsupported (should not penalize circuit breaker)
+        with pytest.raises(UnsupportedProviderError):
+            await bs_provider.fetch_kline("830799.BJ", KlinePeriod.DAILY, date(2026, 12, 1), date(2026, 12, 16))
+        with pytest.raises(UnsupportedProviderError):
+            await bs_provider.fetch_adj_factor("830799.BJ")
+
+        bs_provider.close()
+        assert fake_bs.logout_calls == 1

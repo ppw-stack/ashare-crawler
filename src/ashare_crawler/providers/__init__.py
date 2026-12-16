@@ -1,5 +1,6 @@
 """Multi-platform data providers and failover router."""
 
+from ashare_crawler.providers.baostock import BaoStockProvider
 from ashare_crawler.providers.base import (
     AuthRequiredError,
     BaseProvider,
@@ -18,6 +19,7 @@ from ashare_crawler.providers.xueqiu import XueqiuProvider
 
 __all__ = [
     "AuthRequiredError",
+    "BaoStockProvider",
     "BaseProvider",
     "EastmoneyProvider",
     "FailoverRouter",

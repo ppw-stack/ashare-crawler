@@ -83,3 +83,7 @@ class Symbol:
     def to_xueqiu(self) -> str:
         """Return Xueqiu format (`SH600519`, `SZ000001`, `BJ830799`)."""
         return f"{self.market.value}{self.code}"
+
+    def to_baostock(self) -> str:
+        """Return BaoStock format (`sh.600519`, `sz.000001`)."""
+        return f"{self.market.value.lower()}.{self.code}"
