@@ -29,6 +29,10 @@ class RateLimitError(ProviderError):
     """Raised when a remote platform throttles requests."""
 
 
+class UnsupportedProviderError(ProviderError):
+    """Raised when a provider does not support the requested symbol or board code."""
+
+
 class AuthRequiredError(ProviderError):
     """Raised when a platform requires valid cookies or authentication."""
 

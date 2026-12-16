@@ -1,7 +1,7 @@
 """Tencent Finance (腾讯财经) data provider."""
 
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from ashare_crawler.models.market import (
@@ -120,38 +120,57 @@ class TencentProvider(BaseProvider):
         tx_sym = sym.to_tencent()
         tx_period = _TX_PERIOD_MAP[period]
         fq_flag = "" if adjust == AdjustType.NONE else adjust.value
+        url = "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get"
+        page_limit = 640
 
-        await self.limiter.acquire()
-        url = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
-        params: dict[str, Any] = {
-            "param": f"{tx_sym},{tx_period},{start_date.isoformat()},{end_date.isoformat()},640,{fq_flag}"
-        }
-        resp = await self.client.get(url, params=params, headers=_TX_HEADERS)
-        if resp.status_code == 429:
-            raise RateLimitError("Tencent kline rate limited")
-        resp.raise_for_status()
-        payload = resp.json()
+        by_date: dict[date, KlineBar] = {}
+        cur_end = end_date
 
-        stock_data = (payload.get("data") or {}).get(tx_sym)
-        if not isinstance(stock_data, dict):
-            raise ProviderError(f"Tencent returned no data for {sym.standard}")
+        # Tencent returns at most 640 bars per request; walk backwards for long windows
+        for _ in range(25):
+            if cur_end < start_date:
+                break
+            await self.limiter.acquire()
+            params: dict[str, Any] = {
+                "param": f"{tx_sym},{tx_period},{start_date.isoformat()},{cur_end.isoformat()},{page_limit},{fq_flag}"
+            }
+            resp = await self.client.get(url, params=params, headers=_TX_HEADERS)
+            if resp.status_code == 429:
+                raise RateLimitError("Tencent kline rate limited")
+            resp.raise_for_status()
+            payload = resp.json()
 
-        key_candidates = [f"{fq_flag}{tx_period}", tx_period]
-        raw_rows: list[Any] = []
-        for k in key_candidates:
-            if k in stock_data and isinstance(stock_data[k], list):
-                raw_rows = stock_data[k]
+            stock_data = (payload.get("data") or {}).get(tx_sym)
+            if not isinstance(stock_data, dict):
+                if by_date:
+                    break
+                raise ProviderError(f"Tencent returned no data for {sym.standard}")
+
+            key_candidates = [f"{fq_flag}{tx_period}", tx_period]
+            raw_rows: list[Any] = []
+            for k in key_candidates:
+                if k in stock_data and isinstance(stock_data[k], list):
+                    raw_rows = stock_data[k]
+                    break
+
+            if not raw_rows:
                 break
 
-        bars: list[KlineBar] = []
-        for row in raw_rows:
-            if not isinstance(row, list) or len(row) < 6:
-                continue
-            dt = date.fromisoformat(str(row[0])[:10])
-            if dt < start_date or dt > end_date:
-                continue
-            bars.append(
-                KlineBar(
+            earliest_dt: date | None = None
+            new_added = 0
+            for row in raw_rows:
+                if not isinstance(row, list) or len(row) < 6:
+                    continue
+                dt = date.fromisoformat(str(row[0])[:10])
+                if earliest_dt is None or dt < earliest_dt:
+                    earliest_dt = dt
+                if dt < start_date or dt > cur_end:
+                    continue
+                turnover = _opt_float(str(row[7])) if len(row) > 7 and isinstance(row[7], (str, int, float)) else None
+                amt_wan = _opt_float(str(row[8])) if len(row) > 8 and isinstance(row[8], (str, int, float)) else None
+                if dt not in by_date:
+                    new_added += 1
+                by_date[dt] = KlineBar(
                     symbol=sym.standard,
                     period=period,
                     adjust=adjust,
@@ -161,7 +180,13 @@ class TencentProvider(BaseProvider):
                     high=float(row[3]),
                     low=float(row[4]),
                     volume=float(row[5]),
+                    amount=(amt_wan * 10000.0) if amt_wan is not None else 0.0,
+                    turnover_rate=turnover,
                     source=self.name,
                 )
-            )
-        return bars
+
+            if len(raw_rows) < page_limit or earliest_dt is None or earliest_dt <= start_date or new_added == 0:
+                break
+            cur_end = earliest_dt - timedelta(days=1)
+
+        return [by_date[d] for d in sorted(by_date)]

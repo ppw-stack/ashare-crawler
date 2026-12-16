@@ -7,7 +7,12 @@ from typing import Any, TypeVar
 
 from loguru import logger
 
-from ashare_crawler.providers.base import AuthRequiredError, BaseProvider, ProviderError
+from ashare_crawler.providers.base import (
+    AuthRequiredError,
+    BaseProvider,
+    ProviderError,
+    UnsupportedProviderError,
+)
 
 T = TypeVar("T")
 
@@ -48,12 +53,12 @@ class FailoverRouter:
     """Routes requests across prioritized providers with automatic failover."""
 
     DEFAULT_PRIORITIES: dict[str, list[str]] = {
-        "stock_list": ["eastmoney"],
+        "stock_list": ["eastmoney", "sina"],
         "kline": ["eastmoney", "tencent", "sina"],
         "realtime": ["sina", "tencent", "eastmoney", "xueqiu"],
         "adj_factor": ["eastmoney"],
         "boards": ["eastmoney", "sina", "ths"],
-        "board_members": ["eastmoney"],
+        "board_members": ["eastmoney", "sina"],
         "board_kline": ["eastmoney"],
         "heat_rank": ["xueqiu", "eastmoney"],
     }
@@ -112,9 +117,10 @@ class FailoverRouter:
         if not candidates:
             raise ProviderError(f"No provider registered for capability: {capability}")
 
-        # Prefer healthy providers first; fall back to cooling-down ones only if all are open
+        # Prefer healthy providers first; fall back to cooling-down ones if all healthy fail
         healthy = [name for name in candidates if not self.health[name].is_open]
-        ordered_candidates = healthy if healthy else candidates
+        cooling = [name for name in candidates if self.health[name].is_open]
+        ordered_candidates = healthy + cooling
 
         errors: list[str] = []
         for name in ordered_candidates:
@@ -129,6 +135,11 @@ class FailoverRouter:
                 stat.last_error = None
                 stat.last_success_at = time.monotonic()
                 return result
+            except UnsupportedProviderError as exc:
+                # Input is outside this provider's scope; do not penalize its health.
+                stat.total_requests -= 1
+                logger.debug(f"Provider {name} does not support this request: {exc}")
+                errors.append(f"{name}: {exc}")
             except AuthRequiredError as exc:
                 stat.failure_count += 1
                 stat.consecutive_failures += 1

@@ -3,8 +3,13 @@ from datetime import date
 import httpx
 import pytest
 
-from ashare_crawler.models.market import AdjustType, KlineBar, KlinePeriod
-from ashare_crawler.providers.base import BaseProvider, ProviderCapabilities, ProviderError
+from ashare_crawler.models.market import AdjustType, BoardType, KlineBar, KlinePeriod
+from ashare_crawler.providers.base import (
+    BaseProvider,
+    ProviderCapabilities,
+    ProviderError,
+    UnsupportedProviderError,
+)
 from ashare_crawler.providers.router import FailoverRouter
 
 
@@ -68,3 +73,67 @@ async def test_router_failover_and_circuit_breaker():
         assert bars[0].source == "tencent"
         assert router.health["eastmoney"].total_requests == 2
         assert router.health["tencent"].total_requests == 3
+
+
+@pytest.mark.asyncio
+async def test_router_falls_back_to_cooling_provider_when_healthy_fails():
+    async with httpx.AsyncClient() as client:
+        p_fail = _BrokenProvider(client=client)
+        p_fail.name = "xueqiu"
+        p_cooling = _HealthyFallbackProvider(client=client)
+        p_cooling.name = "eastmoney"
+        router = FailoverRouter(
+            providers={"xueqiu": p_fail, "eastmoney": p_cooling},
+            priorities={"kline": ["xueqiu", "eastmoney"]},
+            failure_threshold=2,
+            cooldown_seconds=60.0,
+        )
+        # Put eastmoney in cooldown while xueqiu is still healthy
+        router.health["eastmoney"].cooldown_until = 1e18
+
+        bars = await router.execute(
+            "kline",
+            lambda p: p.fetch_kline("000001.SZ", KlinePeriod.DAILY, date(2026, 12, 1), date(2026, 12, 15)),
+        )
+        assert len(bars) == 1
+        assert bars[0].source == "eastmoney"
+        assert router.health["eastmoney"].is_open is False
+
+
+class _UnsupportedBoardProvider(BaseProvider):
+    name = "sina"
+    capabilities = ProviderCapabilities(board_members=True)
+
+    async def fetch_board_members(self, board_code, board_type):
+        raise UnsupportedProviderError(f"Sina does not support Eastmoney board code: {board_code}")
+
+
+@pytest.mark.asyncio
+async def test_router_ignores_unsupported_errors_for_health():
+    async with httpx.AsyncClient() as client:
+        p_em = _BrokenProvider(client=client)
+        p_em.name = "eastmoney"
+        p_em.capabilities = ProviderCapabilities(board_members=True)
+
+        async def fail_members(board_code, board_type):
+            raise ProviderError("upstream failure")
+
+        p_em.fetch_board_members = fail_members  # type: ignore[method-assign]
+        p_sina = _UnsupportedBoardProvider(client=client)
+        router = FailoverRouter(
+            providers={"eastmoney": p_em, "sina": p_sina},
+            priorities={"board_members": ["eastmoney", "sina"]},
+            failure_threshold=2,
+            cooldown_seconds=60.0,
+        )
+
+        for _ in range(3):
+            with pytest.raises(ProviderError):
+                await router.execute(
+                    "board_members",
+                    lambda p: p.fetch_board_members("BK0477", BoardType.INDUSTRY),
+                )
+
+        assert router.health["sina"].failure_count == 0
+        assert router.health["sina"].total_requests == 0
+        assert router.health["sina"].is_open is False
