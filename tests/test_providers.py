@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 
 import httpx
 import pytest
@@ -161,6 +161,65 @@ async def test_tencent_kline_and_xueqiu_auth_required():
             xq = XueqiuProvider(client=client, cookie=None)
             with pytest.raises(AuthRequiredError):
                 await xq.fetch_heat_rank()
+
+
+@pytest.mark.asyncio
+async def test_tencent_kline_paginates_backwards_and_dedups():
+    end = date(2026, 12, 31)
+    page1_start = end - timedelta(days=639)
+    page1_rows = [
+        [
+            (page1_start + timedelta(days=i)).isoformat(),
+            "10.0",
+            "11.0",
+            "9.5",
+            "10.5",
+            "1000.0",
+            {},
+            "0.5",
+            "100.0",
+        ]
+        for i in range(640)
+    ]
+    page2_rows = [
+        [
+            (page1_start - timedelta(days=i)).isoformat(),
+            "9.0",
+            "10.0",
+            "8.5",
+            "9.5",
+            "900.0",
+            {},
+            "0.4",
+            "90.0",
+        ]
+        for i in (1, 2)
+    ]
+    with respx.mock(assert_all_called=True) as mock:
+        route = mock.get(
+            "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get"
+        ).mock(
+            side_effect=[
+                httpx.Response(200, json={"data": {"sh600519": {"day": page1_rows}}}),
+                httpx.Response(200, json={"data": {"sh600519": {"day": page2_rows}}}),
+            ]
+        )
+        async with httpx.AsyncClient() as client:
+            tx = TencentProvider(client=client, rate_per_sec=100.0)
+            bars = await tx.fetch_kline(
+                "600519.SH",
+                KlinePeriod.DAILY,
+                date(2025, 1, 1),
+                end,
+                AdjustType.NONE,
+            )
+            assert route.call_count == 2
+            assert len(bars) == 642
+            assert bars[0].trade_date == page1_start - timedelta(days=2)
+            assert bars[-1].trade_date == end
+            assert bars[0].amount == 900000.0
+            assert bars[0].turnover_rate == 0.4
+            assert [b.trade_date for b in bars] == sorted(b.trade_date for b in bars)
 
 
 @pytest.mark.asyncio
