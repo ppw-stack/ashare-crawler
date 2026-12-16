@@ -1,4 +1,4 @@
-"""Normalized Pydantic domain models for A-share market data."""
+"""Normalized Pydantic domain models for stock market data."""
 
 from datetime import date, datetime
 from enum import Enum
@@ -23,7 +23,7 @@ class AdjustType(str, Enum):
 
 
 class StockInfo(BaseModel):
-    """Basic A-share security metadata."""
+    """Basic security metadata."""
 
     symbol: str
     code: str
@@ -98,14 +98,37 @@ class AdjFactor(BaseModel):
     source: str
 
 
+class BoardType(str, Enum):
+    """Board classification: industry or concept."""
+
+    INDUSTRY = "industry"
+    CONCEPT = "concept"
+
+
 class ConceptBoard(BaseModel):
-    """Concept / industry board summary."""
+    """Industry or concept board summary."""
 
     board_code: str
     board_name: str
+    board_type: BoardType = BoardType.CONCEPT
     pct_change: float | None = None
     leading_stock: str | None = None
+    leading_pct_change: float | None = None
     stock_count: int | None = None
+    up_count: int | None = None
+    down_count: int | None = None
+    turnover_rate: float | None = None
+    total_mv: float | None = None
+    source: str
+
+
+class BoardMember(BaseModel):
+    """Constituent stock belonging to an industry or concept board."""
+
+    board_code: str
+    board_type: BoardType
+    symbol: str
+    stock_name: str = ""
     source: str
 
 

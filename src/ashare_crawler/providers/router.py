@@ -51,7 +51,8 @@ class FailoverRouter:
         "kline": ["eastmoney", "tencent", "sina"],
         "realtime": ["sina", "tencent", "eastmoney", "xueqiu"],
         "adj_factor": ["eastmoney"],
-        "boards": ["eastmoney", "ths"],
+        "boards": ["eastmoney", "sina", "ths"],
+        "board_members": ["eastmoney"],
         "heat_rank": ["xueqiu", "eastmoney"],
     }
 
@@ -81,6 +82,7 @@ class FailoverRouter:
                     "realtime": p.capabilities.realtime,
                     "adj_factor": p.capabilities.adj_factor,
                     "boards": p.capabilities.boards,
+                    "board_members": p.capabilities.board_members,
                     "heat_rank": p.capabilities.heat_rank,
                 },
             }

@@ -4,7 +4,7 @@ from fastapi.testclient import TestClient
 
 from ashare_crawler.api.app import AppContainer, build_container, create_app
 from ashare_crawler.config import Settings
-from ashare_crawler.models.market import AdjustType, KlineBar, KlinePeriod
+from ashare_crawler.models.market import AdjustType, BoardMember, BoardType, ConceptBoard, KlineBar, KlinePeriod
 
 
 def test_api_endpoints_and_kline_ma(tmp_path):
@@ -42,6 +42,36 @@ def test_api_endpoints_and_kline_ma(tmp_path):
         ]
     )
     container.duckdb_store.refresh_views()
+    container.duckdb_store.upsert_boards(
+        [
+            ConceptBoard(
+                board_code="BK0477",
+                board_name="酿酒行业",
+                board_type=BoardType.INDUSTRY,
+                pct_change=2.1,
+                source="eastmoney",
+            ),
+            ConceptBoard(
+                board_code="BK0800",
+                board_name="人工智能",
+                board_type=BoardType.CONCEPT,
+                pct_change=3.5,
+                source="eastmoney",
+            ),
+        ]
+    )
+    container.duckdb_store.replace_board_members(
+        "BK0477",
+        [
+            BoardMember(
+                board_code="BK0477",
+                board_type=BoardType.INDUSTRY,
+                symbol="600519.SH",
+                stock_name="贵州茅台",
+                source="eastmoney",
+            )
+        ],
+    )
 
     app = create_app(custom_container=container)
     with TestClient(app) as client:
@@ -63,5 +93,18 @@ def test_api_endpoints_and_kline_ma(tmp_path):
         r_home = client.get("/")
         assert r_home.status_code == 200
         assert "股票多平台数据爬取与管理平台" in r_home.text
+
+        r_ind = client.get("/api/boards?board_type=industry")
+        assert r_ind.status_code == 200
+        assert r_ind.json()["count"] == 1
+        assert r_ind.json()["boards"][0]["board_code"] == "BK0477"
+
+        r_mem = client.get("/api/boards/BK0477/members")
+        assert r_mem.status_code == 200
+        assert r_mem.json()["items"][0]["symbol"] == "600519.SH"
+
+        r_sb = client.get("/api/stocks/600519.SH/boards")
+        assert r_sb.status_code == 200
+        assert r_sb.json()["items"][0]["board_name"] == "酿酒行业"
 
     container.duckdb_store.close()

@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 import uvicorn
 
 from ashare_crawler.config import Settings, get_settings
-from ashare_crawler.models.market import AdjustType, KlinePeriod
+from ashare_crawler.models.market import AdjustType, BoardType, KlinePeriod
 from ashare_crawler.models.symbol import Symbol
 from ashare_crawler.providers import (
     EastmoneyProvider,
@@ -43,7 +43,7 @@ class AppContainer:
 
 
 class SyncTriggerRequest(BaseModel):
-    action: str = Field(..., pattern="^(stock_list|kline|realtime|boards)$")
+    action: str = Field(..., pattern="^(stock_list|kline|realtime|boards|board_members)$")
     symbols: list[str] = Field(default_factory=lambda: ["600519.SH", "000001.SZ"])
     periods: list[KlinePeriod] = Field(default_factory=lambda: [KlinePeriod.DAILY])
     adjust: AdjustType = AdjustType.QFQ
@@ -51,6 +51,8 @@ class SyncTriggerRequest(BaseModel):
     end_date: date | None = None
     incremental: bool = True
     reverse_chronological: bool = False
+    board_type: BoardType | None = None
+    board_codes: list[str] | None = None
     provider: str | None = None
     background: bool = False
 
@@ -135,7 +137,7 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
     async def index() -> HTMLResponse:
         if _WEB_INDEX.exists():
             return HTMLResponse(_WEB_INDEX.read_text(encoding="utf-8"))
-        return HTMLResponse("<h1>A-Share Crawler API</h1>")
+        return HTMLResponse("<h1>Stock Crawler API</h1>")
 
     @api.get("/api/health")
     async def health() -> dict[str, Any]:
@@ -217,10 +219,31 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
         return {"count": len(items), "items": items}
 
     @api.get("/api/boards")
-    async def get_boards(limit: int = Query(default=50, ge=1, le=200)) -> dict[str, Any]:
-        boards = _c().duckdb_store.query_boards(limit=limit)
+    async def get_boards(
+        board_type: BoardType | None = Query(default=None, description="industry or concept"),
+        q: str | None = Query(default=None, description="Search by board name or code"),
+        limit: int = Query(default=200, ge=1, le=1000),
+    ) -> dict[str, Any]:
+        boards = _c().duckdb_store.query_boards(board_type=board_type, q=q, limit=limit)
         heat = _c().duckdb_store.query_heat_ranks(limit=30)
-        return {"boards": boards, "heat_ranks": heat}
+        return {"count": len(boards), "boards": boards, "heat_ranks": heat}
+
+    @api.get("/api/boards/{board_code}/members")
+    async def get_board_members(
+        board_code: str,
+        limit: int = Query(default=500, ge=1, le=2000),
+    ) -> dict[str, Any]:
+        items = _c().duckdb_store.query_board_members(board_code=board_code, limit=limit)
+        return {"board_code": board_code, "count": len(items), "items": items}
+
+    @api.get("/api/stocks/{symbol}/boards")
+    async def get_stock_boards(symbol: str) -> dict[str, Any]:
+        try:
+            norm_symbol = Symbol.from_any(symbol).standard
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        items = _c().duckdb_store.query_stock_boards(symbol=norm_symbol)
+        return {"symbol": norm_symbol, "count": len(items), "items": items}
 
     @api.get("/api/jobs")
     async def list_jobs(limit: int = Query(default=30, ge=1, le=200)) -> dict[str, Any]:
@@ -255,7 +278,16 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
             if req.action == "realtime":
                 res = await svc.sync_realtime(req.symbols, preferred_provider=req.provider)
                 return {"job_id": res["job_id"], "count": res["count"]}
-            return await svc.sync_boards_and_heat()
+            if req.action == "board_members":
+                return await svc.sync_board_members(
+                    board_codes=req.board_codes,
+                    board_type=req.board_type,
+                    preferred_provider=req.provider,
+                )
+            return await svc.sync_boards_and_heat(
+                board_type=req.board_type,
+                preferred_provider=req.provider,
+            )
 
         if req.background:
             bg.add_task(_run)

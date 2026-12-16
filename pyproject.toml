@@ -1,7 +1,7 @@
 [project]
 name = "ashare-crawler"
 version = "0.1.0"
-description = "A-share multi-platform stock data crawler with DuckDB + Parquet storage and FastAPI management UI"
+description = "Multi-platform stock data crawler with DuckDB + Parquet storage and FastAPI management UI"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [

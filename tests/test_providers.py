@@ -4,7 +4,7 @@ import httpx
 import pytest
 import respx
 
-from ashare_crawler.models.market import AdjustType, KlinePeriod
+from ashare_crawler.models.market import AdjustType, BoardType, KlinePeriod
 from ashare_crawler.providers import (
     AuthRequiredError,
     EastmoneyProvider,
@@ -154,3 +154,99 @@ async def test_tencent_kline_and_xueqiu_auth_required():
             xq = XueqiuProvider(client=client, cookie=None)
             with pytest.raises(AuthRequiredError):
                 await xq.fetch_heat_rank()
+
+
+@pytest.mark.asyncio
+async def test_eastmoney_industry_concept_boards_and_members():
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get("https://push2.eastmoney.com/api/qt/clist/get", params__contains={"fs": "m:90+t:2+f:!50"}).mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "total": 1,
+                        "diff": [
+                            {
+                                "f12": "BK0477",
+                                "f14": "酿酒行业",
+                                "f3": 2.35,
+                                "f8": 1.45,
+                                "f20": 3500000000000.0,
+                                "f104": 30,
+                                "f105": 5,
+                                "f128": "贵州茅台",
+                                "f136": 3.12,
+                            }
+                        ],
+                    }
+                },
+            )
+        )
+        mock.get("https://push2.eastmoney.com/api/qt/clist/get", params__contains={"fs": "m:90+t:3+f:!50"}).mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "total": 1,
+                        "diff": [
+                            {
+                                "f12": "BK0800",
+                                "f14": "人工智能",
+                                "f3": 4.18,
+                                "f8": 3.21,
+                                "f20": 5200000000000.0,
+                                "f104": 80,
+                                "f105": 12,
+                                "f128": "科大讯飞",
+                                "f136": 9.98,
+                            }
+                        ],
+                    }
+                },
+            )
+        )
+        mock.get("https://push2.eastmoney.com/api/qt/clist/get", params__contains={"fs": "b:BK0477+f:!50"}).mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "total": 2,
+                        "diff": [
+                            {"f12": "600519", "f14": "贵州茅台"},
+                            {"f12": "000858", "f14": "五粮液"},
+                        ],
+                    }
+                },
+            )
+        )
+
+        async with httpx.AsyncClient() as client:
+            em = EastmoneyProvider(client=client, rate_per_sec=100.0)
+            boards = await em.fetch_boards()
+            assert len(boards) == 2
+            ind = next(b for b in boards if b.board_type == BoardType.INDUSTRY)
+            con = next(b for b in boards if b.board_type == BoardType.CONCEPT)
+            assert ind.board_code == "BK0477"
+            assert ind.up_count == 30 and ind.down_count == 5 and ind.stock_count == 35
+            assert ind.leading_pct_change == 3.12
+            assert con.board_code == "BK0800"
+
+            members = await em.fetch_board_members("BK0477", BoardType.INDUSTRY)
+            assert [m.symbol for m in members] == ["600519.SH", "000858.SZ"]
+
+
+@pytest.mark.asyncio
+async def test_sina_boards_fallback():
+    sina_hy = 'var S_Finance_bankuai_sinaindustry = {"new_jrhy":"new_jrhy,金融行业,100,12.5,0.2,1.65,1000,2000,sh601318,2.1,50.0,1.0,中国平安"};'.encode("gbk")
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get("https://vip.stock.finance.sina.com.cn/q/view/newSinaHy.php").mock(
+            return_value=httpx.Response(200, content=sina_hy)
+        )
+        async with httpx.AsyncClient() as client:
+            sina = SinaProvider(client=client, rate_per_sec=100.0)
+            boards = await sina.fetch_boards(BoardType.INDUSTRY)
+            assert len(boards) == 1
+            assert boards[0].board_name == "金融行业"
+            assert boards[0].board_type == BoardType.INDUSTRY
+            assert boards[0].pct_change == 1.65
+            assert boards[0].leading_stock == "中国平安"

@@ -3,6 +3,8 @@
 from ashare_crawler.models.market import (
     AdjFactor,
     AdjustType,
+    BoardMember,
+    BoardType,
     ConceptBoard,
     HeatRank,
     KlineBar,
@@ -16,6 +18,8 @@ from ashare_crawler.models.symbol import Market, Symbol
 __all__ = [
     "AdjFactor",
     "AdjustType",
+    "BoardMember",
+    "BoardType",
     "ConceptBoard",
     "HeatRank",
     "KlineBar",

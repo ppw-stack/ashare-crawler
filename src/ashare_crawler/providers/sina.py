@@ -7,6 +7,8 @@ from typing import Any
 
 from ashare_crawler.models.market import (
     AdjustType,
+    BoardType,
+    ConceptBoard,
     KlineBar,
     KlinePeriod,
     RealtimeQuote,
@@ -80,6 +82,7 @@ class SinaProvider(BaseProvider):
     capabilities = ProviderCapabilities(
         kline=True,
         realtime=True,
+        boards=True,
     )
 
     async def fetch_realtime(self, symbols: list[str]) -> list[RealtimeQuote]:
@@ -194,3 +197,71 @@ class SinaProvider(BaseProvider):
                 )
             )
         return resample_daily_bars(daily_bars, period)
+
+    async def _fetch_sina_board_map(self, url: str, btype: BoardType) -> list[ConceptBoard]:
+        await self.limiter.acquire()
+        resp = await self.client.get(url, headers=_SINA_HEADERS)
+        if resp.status_code == 429:
+            raise RateLimitError("Sina boards rate limited (429)")
+        resp.raise_for_status()
+        text = resp.content.decode("gbk", errors="replace")
+        start = text.find("{")
+        end = text.rfind("}")
+        if start == -1 or end == -1 or end <= start:
+            return []
+        try:
+            mapping = json.loads(text[start : end + 1])
+        except json.JSONDecodeError:
+            return []
+
+        boards: list[ConceptBoard] = []
+        for raw_key, raw_val in mapping.items():
+            if not isinstance(raw_val, str):
+                continue
+            parts = raw_val.split(",")
+            if len(parts) < 13:
+                continue
+            code = str(parts[0] or raw_key).strip()
+            name = str(parts[1]).strip()
+            if not code or not name:
+                continue
+            try:
+                stock_cnt = int(parts[2])
+            except ValueError:
+                stock_cnt = None
+            try:
+                pct = float(parts[5])
+            except ValueError:
+                pct = None
+            try:
+                lead_pct = float(parts[9])
+            except ValueError:
+                lead_pct = None
+            lead_name = str(parts[12]).strip() if len(parts) > 12 and parts[12] else None
+            boards.append(
+                ConceptBoard(
+                    board_code=f"sina_{code}",
+                    board_name=name,
+                    board_type=btype,
+                    pct_change=pct,
+                    leading_stock=lead_name,
+                    leading_pct_change=lead_pct,
+                    stock_count=stock_cnt,
+                    source=self.name,
+                )
+            )
+        return boards
+
+    async def fetch_boards(self, board_type: BoardType | None = None) -> list[ConceptBoard]:
+        targets = [board_type] if board_type is not None else [BoardType.INDUSTRY, BoardType.CONCEPT]
+        boards: list[ConceptBoard] = []
+        for btype in targets:
+            url = (
+                "https://vip.stock.finance.sina.com.cn/q/view/newSinaHy.php"
+                if btype == BoardType.INDUSTRY
+                else "https://vip.stock.finance.sina.com.cn/q/view/newFLJK.php?param=class"
+            )
+            boards.extend(await self._fetch_sina_board_map(url, btype))
+        if not boards:
+            raise ProviderError("Sina returned empty board list")
+        return boards

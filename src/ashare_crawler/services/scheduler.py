@@ -1,4 +1,4 @@
-"""APScheduler wrapper for post-market incremental A-share synchronization."""
+"""APScheduler wrapper for post-market incremental stock synchronization."""
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -44,17 +44,35 @@ class SyncScheduler:
             self._scheduler.shutdown(wait=False)
 
     async def _run_post_market_sync(self) -> None:
-        stocks = self.duckdb_store.query_stocks(limit=5000)
-        if not stocks:
+        # 1. Refresh full stock universe daily to capture new listings / renames
+        try:
             await self.sync_service.sync_stock_list()
-            stocks = self.duckdb_store.query_stocks(limit=5000)
+        except Exception as exc:
+            logger.warning(f"Post-market stock_list refresh failed, using cached universe: {exc}")
 
+        stocks = self.duckdb_store.query_stocks(limit=10000)
         symbols = [s["symbol"] for s in stocks]
+
+        # 2. Incremental daily / weekly / monthly K-line sync
         if symbols:
-            await self.sync_service.sync_klines(
-                symbols=symbols,
-                periods=[KlinePeriod.DAILY, KlinePeriod.WEEKLY, KlinePeriod.MONTHLY],
-                adjust=AdjustType.QFQ,
-                incremental=True,
-            )
-        await self.sync_service.sync_boards_and_heat()
+            try:
+                await self.sync_service.sync_klines(
+                    symbols=symbols,
+                    periods=[KlinePeriod.DAILY, KlinePeriod.WEEKLY, KlinePeriod.MONTHLY],
+                    adjust=AdjustType.QFQ,
+                    incremental=True,
+                )
+            except Exception as exc:
+                logger.warning(f"Post-market kline incremental sync failed: {exc}")
+
+        # 3. Refresh industry & concept boards
+        try:
+            await self.sync_service.sync_boards_and_heat()
+        except Exception as exc:
+            logger.warning(f"Post-market boards sync failed: {exc}")
+
+        # 4. Refresh board constituent stock mappings
+        try:
+            await self.sync_service.sync_board_members()
+        except Exception as exc:
+            logger.warning(f"Post-market board_members sync failed: {exc}")

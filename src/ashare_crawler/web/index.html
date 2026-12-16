@@ -76,7 +76,7 @@
           <span class="material-symbols-outlined text-[19px]">candlestick_chart</span>
         </div>
         <div class="flex items-baseline gap-2.5 min-w-0">
-          <span class="text-[17px] font-bold tracking-tight text-on-surface truncate">Fluke · A股多平台数据引擎</span>
+          <span class="text-[17px] font-bold tracking-tight text-on-surface truncate">Fluke · 股票多平台数据引擎</span>
           <span class="hidden xl:inline-block text-[11px] font-medium text-on-surface-variant bg-surface-container-low px-2 py-0.5 rounded border border-outline-variant">股票多平台数据爬取与管理平台 · DuckDB + Parquet</span>
         </div>
       </div>
@@ -117,7 +117,7 @@
   <main id="view-scraping" class="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-5 space-y-5">
 
     <!-- Section 1: Storage KPI Strip -->
-    <section aria-label="存储引擎概览" class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+    <section aria-label="存储引擎概览" class="grid grid-cols-1 sm:grid-cols-3 gap-4">
       <div class="bg-surface-container-lowest border border-outline-variant rounded-xl p-4 shadow-sm hover:border-outline transition-colors">
         <div class="flex items-center justify-between mb-1.5">
           <span class="text-[12px] font-semibold text-on-surface-variant">股票池数量</span>
@@ -144,26 +144,14 @@
 
       <div class="bg-surface-container-lowest border border-outline-variant rounded-xl p-4 shadow-sm hover:border-outline transition-colors">
         <div class="flex items-center justify-between mb-1.5">
-          <span class="text-[12px] font-semibold text-on-surface-variant">实时快照缓存</span>
-          <span class="material-symbols-outlined text-secondary">bolt</span>
-        </div>
-        <div class="flex items-baseline gap-1.5">
-          <span class="font-mono text-[24px] font-semibold text-on-surface tabular-nums" id="stat-snaps">-</span>
-          <span class="text-[12px] text-on-surface-variant">条</span>
-        </div>
-        <p class="text-[11px] text-on-surface-variant mt-1 font-mono tabular-nums" id="stat-updated">等待加载...</p>
-      </div>
-
-      <div class="bg-surface-container-lowest border border-outline-variant rounded-xl p-4 shadow-sm hover:border-outline transition-colors">
-        <div class="flex items-center justify-between mb-1.5">
-          <span class="text-[12px] font-semibold text-on-surface-variant">概念板块数量</span>
+          <span class="text-[12px] font-semibold text-on-surface-variant">行业 / 概念板块</span>
           <span class="material-symbols-outlined text-tertiary">category</span>
         </div>
         <div class="flex items-baseline gap-1.5">
           <span class="font-mono text-[24px] font-semibold text-on-surface tabular-nums" id="stat-boards">-</span>
           <span class="text-[12px] text-on-surface-variant">个</span>
         </div>
-        <p class="text-[11px] text-on-surface-variant mt-1">含概念板块与热度排行</p>
+        <p class="text-[11px] text-on-surface-variant mt-1" id="stat-boards-sub">含行业与概念板块</p>
       </div>
     </section>
 
@@ -183,11 +171,11 @@
           <table class="w-full text-left border-collapse">
             <thead>
               <tr class="border-b border-outline-variant bg-surface-container-low/70 text-[11px] font-semibold text-on-surface-variant">
-                <th class="py-2.5 px-4">平台</th>
-                <th class="py-2.5 px-3">熔断状态</th>
+                <th onclick="toggleTableSort('providers', 'name')" class="py-2.5 px-4 cursor-pointer select-none hover:text-on-surface">平台<span data-sort="providers:name" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
+                <th onclick="toggleTableSort('providers', 'state')" class="py-2.5 px-3 cursor-pointer select-none hover:text-on-surface">熔断状态<span data-sort="providers:state" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
                 <th class="py-2.5 px-3">支持能力</th>
-                <th class="py-2.5 px-3 text-right">请求 / 成功 / 失败</th>
-                <th class="py-2.5 px-4">最近错误</th>
+                <th onclick="toggleTableSort('providers', 'total_requests')" class="py-2.5 px-3 text-right cursor-pointer select-none hover:text-on-surface">请求 / 成功 / 失败<span data-sort="providers:total_requests" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
+                <th onclick="toggleTableSort('providers', 'last_error')" class="py-2.5 px-4 cursor-pointer select-none hover:text-on-surface">最近错误<span data-sort="providers:last_error" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
               </tr>
             </thead>
             <tbody id="providers-tbody" class="divide-y divide-outline-variant text-[13px]">
@@ -210,15 +198,15 @@
         <!-- Action Pills -->
         <div>
           <label class="block text-[11px] font-semibold text-on-surface-variant mb-1.5">任务类型</label>
-          <div class="grid grid-cols-4 gap-1.5 bg-surface-container-low p-1 rounded-lg border border-outline-variant" id="sync-action-group">
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5 bg-surface-container-low p-1 rounded-lg border border-outline-variant" id="sync-action-group">
             <button type="button" data-action="kline" onclick="selectSyncAction('kline')"
               class="sync-action-btn py-1.5 px-2 rounded-md text-[12px] font-semibold bg-surface-container-lowest text-primary shadow-sm transition-all">K线数据</button>
             <button type="button" data-action="stock_list" onclick="selectSyncAction('stock_list')"
               class="sync-action-btn py-1.5 px-2 rounded-md text-[12px] font-medium text-on-surface-variant hover:text-on-surface transition-all">股票列表</button>
-            <button type="button" data-action="realtime" onclick="selectSyncAction('realtime')"
-              class="sync-action-btn py-1.5 px-2 rounded-md text-[12px] font-medium text-on-surface-variant hover:text-on-surface transition-all">实时行情</button>
             <button type="button" data-action="boards" onclick="selectSyncAction('boards')"
-              class="sync-action-btn py-1.5 px-2 rounded-md text-[12px] font-medium text-on-surface-variant hover:text-on-surface transition-all">板块热度</button>
+              class="sync-action-btn py-1.5 px-2 rounded-md text-[12px] font-medium text-on-surface-variant hover:text-on-surface transition-all">行业/概念板块</button>
+            <button type="button" data-action="board_members" onclick="selectSyncAction('board_members')"
+              class="sync-action-btn py-1.5 px-2 rounded-md text-[12px] font-medium text-on-surface-variant hover:text-on-surface transition-all">板块成分股</button>
           </div>
         </div>
 
@@ -235,6 +223,24 @@
           </div>
           <input id="sync-symbols" type="text" value="600519.SH, 000001.SZ" placeholder="例如: 600519.SH, 000001.SZ 或 ALL"
             class="w-full h-9 px-3 rounded-lg border border-outline-variant bg-surface-container-lowest font-mono text-[13px] text-on-surface focus:outline-none focus:border-primary-container focus:ring-2 focus:ring-primary-container/15" />
+        </div>
+
+        <!-- Board Options (for boards / board_members) -->
+        <div id="field-board-options" class="hidden grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label for="sync-board-type" class="block text-[11px] font-semibold text-on-surface-variant mb-1">板块类型</label>
+            <select id="sync-board-type"
+              class="w-full h-9 px-2.5 rounded-lg border border-outline-variant bg-surface-container-lowest text-[12px] text-on-surface focus:outline-none focus:border-primary-container focus:ring-2 focus:ring-primary-container/15">
+              <option value="">全部（行业 + 概念）</option>
+              <option value="industry">仅行业板块</option>
+              <option value="concept">仅概念板块</option>
+            </select>
+          </div>
+          <div>
+            <label for="sync-board-codes" class="block text-[11px] font-semibold text-on-surface-variant mb-1">指定板块代码（可选，逗号分隔）</label>
+            <input id="sync-board-codes" type="text" placeholder="留空同步全部，如 BK0477, BK0800"
+              class="w-full h-9 px-2.5 rounded-lg border border-outline-variant bg-surface-container-lowest font-mono text-[12px] text-on-surface focus:outline-none focus:border-primary-container focus:ring-2 focus:ring-primary-container/15" />
+          </div>
         </div>
 
         <!-- K-line Only Options -->
@@ -354,13 +360,13 @@
         <table class="w-full text-left border-collapse">
           <thead class="sticky top-0 z-10 bg-surface-container-low border-b border-outline-variant text-[11px] font-semibold text-on-surface-variant">
             <tr>
-              <th class="py-2.5 px-4">任务 ID</th>
-              <th class="py-2.5 px-3">任务类型</th>
-              <th class="py-2.5 px-3">状态</th>
-              <th class="py-2.5 px-3 text-right">进度 (成功/总数)</th>
+              <th onclick="toggleTableSort('jobs', 'job_id')" class="py-2.5 px-4 cursor-pointer select-none hover:text-on-surface">任务 ID<span data-sort="jobs:job_id" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
+              <th onclick="toggleTableSort('jobs', 'job_type')" class="py-2.5 px-3 cursor-pointer select-none hover:text-on-surface">任务类型<span data-sort="jobs:job_type" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
+              <th onclick="toggleTableSort('jobs', 'status')" class="py-2.5 px-3 cursor-pointer select-none hover:text-on-surface">状态<span data-sort="jobs:status" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
+              <th onclick="toggleTableSort('jobs', 'completed_items')" class="py-2.5 px-3 text-right cursor-pointer select-none hover:text-on-surface">进度 (成功/总数)<span data-sort="jobs:completed_items" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
               <th class="py-2.5 px-3">详情 / 写入信息</th>
-              <th class="py-2.5 px-3 text-right">耗时</th>
-              <th class="py-2.5 px-4 text-right">创建时间</th>
+              <th onclick="toggleTableSort('jobs', 'duration_sec')" class="py-2.5 px-3 text-right cursor-pointer select-none hover:text-on-surface">耗时<span data-sort="jobs:duration_sec" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
+              <th onclick="toggleTableSort('jobs', 'created_at')" class="py-2.5 px-4 text-right cursor-pointer select-none hover:text-on-surface">创建时间<span data-sort="jobs:created_at" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
             </tr>
           </thead>
           <tbody id="jobs-tbody" class="divide-y divide-outline-variant text-[12px]">
@@ -451,11 +457,6 @@
             </div>
 
             <div class="flex items-center gap-2">
-              <button onclick="refreshCurrentQuote()" id="btn-refresh-quote" type="button"
-                class="h-8 px-3 rounded-lg bg-surface-container-lowest border border-outline-variant text-on-surface text-[12px] font-medium flex items-center gap-1.5 hover:bg-surface-container-low active:scale-[0.98] transition">
-                <span class="material-symbols-outlined text-[15px] text-secondary">bolt</span>
-                <span>刷新实时快照</span>
-              </button>
               <button onclick="syncCurrentSymbolKline()" id="btn-sync-kline" type="button"
                 class="h-8 px-3 rounded-lg bg-primary-container hover:bg-primary text-on-primary text-[12px] font-medium flex items-center gap-1.5 active:scale-[0.98] transition shadow-sm">
                 <span class="material-symbols-outlined text-[15px]">sync</span>
@@ -552,18 +553,18 @@
             <table class="w-full text-[12px] text-right font-mono tabular-nums">
               <thead class="text-[11px] text-on-surface-variant border-b border-outline-variant sticky top-0 bg-surface-container-low">
                 <tr>
-                  <th class="py-2 px-2 text-left font-sans">日期</th>
-                  <th class="py-2 px-2 font-sans">开盘</th>
-                  <th class="py-2 px-2 font-sans">最高</th>
-                  <th class="py-2 px-2 font-sans">最低</th>
-                  <th class="py-2 px-2 font-sans">收盘</th>
-                  <th class="py-2 px-2 font-sans">涨跌幅%</th>
-                  <th class="py-2 px-2 font-sans">成交量</th>
-                  <th class="py-2 px-2 text-[#2563eb]">MA5</th>
-                  <th class="py-2 px-2 text-[#f59e0b]">MA10</th>
-                  <th class="py-2 px-2 text-[#9333ea]">MA20</th>
-                  <th class="py-2 px-2 text-[#0d9488]">MA60</th>
-                  <th class="py-2 px-2 text-left font-sans">来源</th>
+                  <th onclick="toggleTableSort('kline', 'trade_date')" class="py-2 px-2 text-left font-sans cursor-pointer select-none hover:text-on-surface">日期<span data-sort="kline:trade_date" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
+                  <th onclick="toggleTableSort('kline', 'open')" class="py-2 px-2 font-sans cursor-pointer select-none hover:text-on-surface">开盘<span data-sort="kline:open" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
+                  <th onclick="toggleTableSort('kline', 'high')" class="py-2 px-2 font-sans cursor-pointer select-none hover:text-on-surface">最高<span data-sort="kline:high" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
+                  <th onclick="toggleTableSort('kline', 'low')" class="py-2 px-2 font-sans cursor-pointer select-none hover:text-on-surface">最低<span data-sort="kline:low" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
+                  <th onclick="toggleTableSort('kline', 'close')" class="py-2 px-2 font-sans cursor-pointer select-none hover:text-on-surface">收盘<span data-sort="kline:close" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
+                  <th onclick="toggleTableSort('kline', 'pct_change')" class="py-2 px-2 font-sans cursor-pointer select-none hover:text-on-surface">涨跌幅%<span data-sort="kline:pct_change" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
+                  <th onclick="toggleTableSort('kline', 'volume')" class="py-2 px-2 font-sans cursor-pointer select-none hover:text-on-surface">成交量<span data-sort="kline:volume" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
+                  <th onclick="toggleTableSort('kline', 'ma5')" class="py-2 px-2 text-[#2563eb] cursor-pointer select-none">MA5<span data-sort="kline:ma5" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
+                  <th onclick="toggleTableSort('kline', 'ma10')" class="py-2 px-2 text-[#f59e0b] cursor-pointer select-none">MA10<span data-sort="kline:ma10" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
+                  <th onclick="toggleTableSort('kline', 'ma20')" class="py-2 px-2 text-[#9333ea] cursor-pointer select-none">MA20<span data-sort="kline:ma20" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
+                  <th onclick="toggleTableSort('kline', 'ma60')" class="py-2 px-2 text-[#0d9488] cursor-pointer select-none">MA60<span data-sort="kline:ma60" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
+                  <th onclick="toggleTableSort('kline', 'source')" class="py-2 px-2 text-left font-sans cursor-pointer select-none hover:text-on-surface">来源<span data-sort="kline:source" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
                 </tr>
               </thead>
               <tbody id="kline-tbody" class="divide-y divide-outline-variant/60"></tbody>
@@ -572,57 +573,50 @@
         </div>
       </section>
 
-      <!-- 3. Bottom Two-Column Intelligence Cards -->
-      <section class="grid grid-cols-1 xl:grid-cols-2 gap-4">
-        <!-- Concept Boards -->
+      <!-- 3. Bottom Intelligence Card: Industry & Concept Boards -->
+      <section class="grid grid-cols-1 gap-4">
+        <!-- Industry & Concept Boards -->
         <div class="bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm overflow-hidden">
-          <div class="px-4 py-3 border-b border-outline-variant flex items-center justify-between">
+          <div class="px-4 py-3 border-b border-outline-variant flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-2">
               <span class="material-symbols-outlined text-primary-container text-[17px]">category</span>
-              <h3 class="text-[14px] font-semibold text-on-surface">概念板块涨跌</h3>
+              <h3 class="text-[14px] font-semibold text-on-surface">行业与概念板块</h3>
+              <div class="inline-flex rounded-md bg-surface-container-low p-0.5 text-[11px]">
+                <button type="button" onclick="setBoardFilter('')" id="bf-all" class="px-2 py-0.5 rounded bg-surface-container-lowest text-primary font-semibold shadow-sm">全部</button>
+                <button type="button" onclick="setBoardFilter('industry')" id="bf-industry" class="px-2 py-0.5 rounded text-on-surface-variant hover:text-on-surface">行业</button>
+                <button type="button" onclick="setBoardFilter('concept')" id="bf-concept" class="px-2 py-0.5 rounded text-on-surface-variant hover:text-on-surface">概念</button>
+              </div>
             </div>
-            <button type="button" onclick="quickSyncBoards()" class="text-[11px] text-primary hover:underline font-medium">同步板块</button>
+            <div class="flex items-center gap-2">
+              <input id="board-search" type="text" placeholder="搜板块..." oninput="loadBoards()"
+                class="w-24 sm:w-32 px-2 py-1 text-[11px] bg-surface-container-low border border-outline-variant rounded-md focus:outline-none focus:border-primary" />
+              <button type="button" onclick="quickSyncBoards()" class="text-[11px] text-primary hover:underline font-medium">同步板块</button>
+              <button type="button" onclick="quickSyncBoardMembers()" class="text-[11px] text-on-surface-variant hover:text-primary font-medium">同步成分股</button>
+            </div>
           </div>
           <div class="overflow-x-auto max-h-64">
             <table class="w-full text-left border-collapse text-[12px]">
               <thead class="sticky top-0 bg-surface-container-low text-[11px] font-semibold text-on-surface-variant border-b border-outline-variant">
                 <tr>
-                  <th class="py-2 px-4">板块名称</th>
-                  <th class="py-2 px-3 text-right">涨跌幅</th>
-                  <th class="py-2 px-3">领涨股</th>
-                  <th class="py-2 px-4 text-right">数据源</th>
+                  <th onclick="toggleTableSort('boards', 'board_name')" class="py-2 px-4 cursor-pointer select-none hover:text-on-surface">板块名称<span data-sort="boards:board_name" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
+                  <th onclick="toggleTableSort('boards', 'board_type')" class="py-2 px-2 cursor-pointer select-none hover:text-on-surface">类型<span data-sort="boards:board_type" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
+                  <th onclick="toggleTableSort('boards', 'pct_change')" class="py-2 px-3 text-right cursor-pointer select-none hover:text-on-surface">涨跌幅<span data-sort="boards:pct_change" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
+                  <th onclick="toggleTableSort('boards', 'up_count')" class="py-2 px-2 text-right cursor-pointer select-none hover:text-on-surface">涨/跌<span data-sort="boards:up_count" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
+                  <th onclick="toggleTableSort('boards', 'leading_stock')" class="py-2 px-3 cursor-pointer select-none hover:text-on-surface">领涨股<span data-sort="boards:leading_stock" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
+                  <th onclick="toggleTableSort('boards', 'source')" class="py-2 px-3 text-right cursor-pointer select-none hover:text-on-surface">数据源<span data-sort="boards:source" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
                 </tr>
               </thead>
               <tbody id="boards-tbody" class="divide-y divide-outline-variant/60">
-                <tr><td colspan="4" class="py-6 text-center text-on-surface-variant">暂无板块数据</td></tr>
+                <tr><td colspan="6" class="py-6 text-center text-on-surface-variant">暂无板块数据</td></tr>
               </tbody>
             </table>
           </div>
-        </div>
-
-        <!-- Heat Ranks -->
-        <div class="bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm overflow-hidden">
-          <div class="px-4 py-3 border-b border-outline-variant flex items-center justify-between">
-            <div class="flex items-center gap-2">
-              <span class="material-symbols-outlined text-up text-[17px]">local_fire_department</span>
-              <h3 class="text-[14px] font-semibold text-on-surface">市场热度排行</h3>
+          <div id="board-members-panel" class="hidden border-t border-outline-variant bg-surface-container-low/40 px-4 py-2.5">
+            <div class="flex items-center justify-between mb-1.5">
+              <span class="text-[12px] font-semibold text-on-surface" id="board-members-title">成分股</span>
+              <button type="button" onclick="document.getElementById('board-members-panel').classList.add('hidden')" class="text-[11px] text-on-surface-variant hover:text-on-surface">收起</button>
             </div>
-            <span class="text-[11px] text-on-surface-variant">点击标的切换K线</span>
-          </div>
-          <div class="overflow-x-auto max-h-64">
-            <table class="w-full text-left border-collapse text-[12px]">
-              <thead class="sticky top-0 bg-surface-container-low text-[11px] font-semibold text-on-surface-variant border-b border-outline-variant">
-                <tr>
-                  <th class="py-2 px-3 w-12 text-center">#</th>
-                  <th class="py-2 px-3">股票</th>
-                  <th class="py-2 px-3 text-right">热度 / 涨跌幅</th>
-                  <th class="py-2 px-4 text-right">来源</th>
-                </tr>
-              </thead>
-              <tbody id="heat-tbody" class="divide-y divide-outline-variant/60">
-                <tr><td colspan="4" class="py-6 text-center text-on-surface-variant">暂无热度数据</td></tr>
-              </tbody>
-            </table>
+            <div id="board-members-list" class="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto text-[11px]"></div>
           </div>
         </div>
       </section>
@@ -709,7 +703,7 @@
       if (m === 'SH') return '上交所';
       if (m === 'SZ') return '深交所';
       if (m === 'BJ') return '北交所';
-      return m || 'A股';
+      return m || '沪深京';
     };
     const pctColorClass = (v) => {
       if (v === null || v === undefined || Number(v) === 0) return 'text-on-surface-variant';
@@ -765,17 +759,123 @@
         const s = data.storage || {};
         document.getElementById('stat-stocks').textContent = fmtInt(s.stock_count ?? 0);
         document.getElementById('stat-klines').textContent = fmtInt(s.kline_bar_count ?? 0);
-        document.getElementById('stat-snaps').textContent = fmtInt(s.realtime_snapshot_count ?? 0);
         document.getElementById('stat-boards').textContent = fmtInt(s.board_count ?? 0);
+        const sub = document.getElementById('stat-boards-sub');
+        if (sub) {
+          sub.textContent = `行业 ${fmtInt(s.industry_board_count ?? 0)} · 概念 ${fmtInt(s.concept_board_count ?? 0)} · 成分 ${fmtInt(s.board_member_count ?? 0)}`;
+        }
         if (s.parquet_dir) {
           document.getElementById('stat-parquet-dir').textContent = s.parquet_dir;
           document.getElementById('stat-parquet-dir').title = s.parquet_dir;
         }
-        document.getElementById('stat-updated').textContent = `刷新于 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`;
         document.getElementById('health-pill-text').textContent = 'DuckDB + Parquet 就绪';
       } catch (err) {
         document.getElementById('health-pill-text').textContent = '后端连接异常';
       }
+    }
+
+    const tableSort = {
+      providers: { col: null, dir: 'desc' },
+      jobs: { col: 'created_at', dir: 'desc' },
+      kline: { col: 'trade_date', dir: 'desc' },
+      boards: { col: 'pct_change', dir: 'desc' },
+      heat: { col: 'rank', dir: 'asc' },
+    };
+    const tableCache = {
+      providers: [],
+      kline: [],
+      boards: [],
+      heat: [],
+    };
+
+    function sortRows(rows, tableKey, valueGetter) {
+      const cfg = tableSort[tableKey];
+      if (!cfg || !cfg.col) return rows.slice();
+      const mult = cfg.dir === 'asc' ? 1 : -1;
+      return rows.slice().sort((a, b) => {
+        const va = valueGetter ? valueGetter(a, cfg.col) : a[cfg.col];
+        const vb = valueGetter ? valueGetter(b, cfg.col) : b[cfg.col];
+        const aNull = va === null || va === undefined || va === '';
+        const bNull = vb === null || vb === undefined || vb === '';
+        if (aNull && bNull) return 0;
+        if (aNull) return 1;
+        if (bNull) return -1;
+        if (typeof va === 'number' && typeof vb === 'number') {
+          return (va - vb) * mult;
+        }
+        return String(va).localeCompare(String(vb), 'zh-CN', { numeric: true }) * mult;
+      });
+    }
+
+    function updateSortIcons(tableKey) {
+      const cfg = tableSort[tableKey];
+      document.querySelectorAll(`[data-sort^="${tableKey}:"]`).forEach(el => {
+        const col = el.getAttribute('data-sort').split(':')[1];
+        if (cfg && cfg.col === col) {
+          el.textContent = cfg.dir === 'asc' ? '↑' : '↓';
+          el.className = 'ml-0.5 text-[10px] text-primary opacity-100 font-bold';
+        } else {
+          el.textContent = '⇅';
+          el.className = 'ml-0.5 text-[10px] opacity-40';
+        }
+      });
+    }
+
+    function toggleTableSort(tableKey, col) {
+      const cfg = tableSort[tableKey];
+      if (!cfg) return;
+      if (cfg.col === col) {
+        cfg.dir = cfg.dir === 'desc' ? 'asc' : 'desc';
+      } else {
+        cfg.col = col;
+        cfg.dir = (col === 'rank' || col === 'board_name' || col === 'name') ? 'asc' : 'desc';
+      }
+      updateSortIcons(tableKey);
+      if (tableKey === 'providers') renderProvidersTable();
+      else if (tableKey === 'jobs') renderJobsTable();
+      else if (tableKey === 'kline') renderKlineTable(tableCache.kline);
+      else if (tableKey === 'boards') renderBoardsTable();
+      else if (tableKey === 'heat') renderHeatTable();
+    }
+
+    function renderProvidersTable() {
+      const list = sortRows(tableCache.providers, 'providers');
+      updateSortIcons('providers');
+      const tbody = document.getElementById('providers-tbody');
+      if (!list.length) {
+        tbody.innerHTML = '<tr><td colspan="5" class="py-6 text-center text-on-surface-variant text-xs">暂无数据源注册</td></tr>';
+        return;
+      }
+      tbody.innerHTML = list.map(p => {
+        const isHealthy = p.state === 'healthy';
+        const badge = isHealthy
+          ? `<span class="inline-flex items-center gap-1.5 whitespace-nowrap px-2 py-0.5 rounded-md bg-secondary-container text-on-secondary-container font-mono text-[11px] font-medium"><span class="w-1.5 h-1.5 rounded-full bg-secondary"></span>健康</span>`
+          : `<span class="inline-flex items-center gap-1.5 whitespace-nowrap px-2 py-0.5 rounded-md bg-up-bg text-up font-mono text-[11px] font-medium"><span class="w-1.5 h-1.5 rounded-full bg-up"></span>熔断 (${p.cooldown_remaining_sec || 0}s)</span>`;
+
+        const caps = Object.entries(p.capabilities || {})
+          .filter(([, enabled]) => enabled)
+          .map(([k]) => `<span class="px-1.5 py-0.5 rounded bg-surface-container-low text-on-surface-variant text-[10px]">${CAP_LABELS[k] || k}</span>`)
+          .join('');
+
+        return `
+          <tr class="hover:bg-surface-container-low/50 transition-colors">
+            <td class="py-2.5 px-4">
+              <div class="font-medium text-on-surface">${PROVIDER_LABELS[p.name] || p.name}</div>
+              <div class="font-mono text-[11px] text-on-surface-variant">${escapeHtml(p.name)}</div>
+            </td>
+            <td class="py-2.5 px-3">${badge}</td>
+            <td class="py-2.5 px-3"><div class="flex flex-wrap gap-1">${caps || '-'}</div></td>
+            <td class="py-2.5 px-3 text-right font-mono text-[12px] tabular-nums">
+              <span>${fmtInt(p.total_requests)}</span> /
+              <span class="text-secondary">${fmtInt(p.success_count)}</span> /
+              <span class="${p.failure_count > 0 ? 'text-up font-semibold' : 'text-on-surface-variant'}">${fmtInt(p.failure_count)}</span>
+            </td>
+            <td class="py-2.5 px-4 font-mono text-[11px] ${p.last_error ? 'text-up' : 'text-on-surface-variant'} max-w-[220px] truncate" title="${escapeHtml(p.last_error || '')}">
+              ${escapeHtml(p.last_error || '-')}
+            </td>
+          </tr>
+        `;
+      }).join('');
     }
 
     async function loadProviders() {
@@ -785,43 +885,8 @@
         const list = data.providers || [];
         const healthyCount = list.filter(p => p.state === 'healthy').length;
         document.getElementById('providers-summary').textContent = `${healthyCount}/${list.length} 健康 · 自动故障转移`;
-
-        const tbody = document.getElementById('providers-tbody');
-        if (!list.length) {
-          tbody.innerHTML = '<tr><td colspan="5" class="py-6 text-center text-on-surface-variant text-xs">暂无数据源注册</td></tr>';
-          return;
-        }
-
-        tbody.innerHTML = list.map(p => {
-          const isHealthy = p.state === 'healthy';
-          const badge = isHealthy
-            ? `<span class="inline-flex items-center gap-1.5 whitespace-nowrap px-2 py-0.5 rounded-md bg-secondary-container text-on-secondary-container font-mono text-[11px] font-medium"><span class="w-1.5 h-1.5 rounded-full bg-secondary"></span>健康</span>`
-            : `<span class="inline-flex items-center gap-1.5 whitespace-nowrap px-2 py-0.5 rounded-md bg-up-bg text-up font-mono text-[11px] font-medium"><span class="w-1.5 h-1.5 rounded-full bg-up"></span>熔断 (${p.cooldown_remaining_sec || 0}s)</span>`;
-
-          const caps = Object.entries(p.capabilities || {})
-            .filter(([, enabled]) => enabled)
-            .map(([k]) => `<span class="px-1.5 py-0.5 rounded bg-surface-container-low text-on-surface-variant text-[10px]">${CAP_LABELS[k] || k}</span>`)
-            .join('');
-
-          return `
-            <tr class="hover:bg-surface-container-low/50 transition-colors">
-              <td class="py-2.5 px-4">
-                <div class="font-medium text-on-surface">${PROVIDER_LABELS[p.name] || p.name}</div>
-                <div class="font-mono text-[11px] text-on-surface-variant">${escapeHtml(p.name)}</div>
-              </td>
-              <td class="py-2.5 px-3">${badge}</td>
-              <td class="py-2.5 px-3"><div class="flex flex-wrap gap-1">${caps || '-'}</div></td>
-              <td class="py-2.5 px-3 text-right font-mono text-[12px] tabular-nums">
-                <span>${fmtInt(p.total_requests)}</span> /
-                <span class="text-secondary">${fmtInt(p.success_count)}</span> /
-                <span class="${p.failure_count > 0 ? 'text-up font-semibold' : 'text-on-surface-variant'}">${fmtInt(p.failure_count)}</span>
-              </td>
-              <td class="py-2.5 px-4 font-mono text-[11px] ${p.last_error ? 'text-up' : 'text-on-surface-variant'} max-w-[220px] truncate" title="${escapeHtml(p.last_error || '')}">
-                ${escapeHtml(p.last_error || '-')}
-              </td>
-            </tr>
-          `;
-        }).join('');
+        tableCache.providers = list;
+        renderProvidersTable();
       } catch (err) {
         document.getElementById('providers-tbody').innerHTML = `<tr><td colspan="5" class="py-6 text-center text-up text-xs">加载失败: ${escapeHtml(err.message)}</td></tr>`;
       }
@@ -835,10 +900,12 @@
           ? 'sync-action-btn py-1.5 px-2 rounded-md text-[12px] font-semibold bg-surface-container-lowest text-primary shadow-sm transition-all'
           : 'sync-action-btn py-1.5 px-2 rounded-md text-[12px] font-medium text-on-surface-variant hover:text-on-surface transition-all';
       });
-      const needsSymbols = action === 'kline' || action === 'realtime';
+      const needsSymbols = action === 'kline';
       const needsKline = action === 'kline';
-      document.getElementById('field-symbols').classList.toggle('opacity-50', !needsSymbols);
+      const needsBoard = action === 'boards' || action === 'board_members';
+      document.getElementById('field-symbols').classList.toggle('hidden', !needsSymbols);
       document.getElementById('field-kline-options').classList.toggle('hidden', !needsKline);
+      document.getElementById('field-board-options').classList.toggle('hidden', !needsBoard);
     }
 
     function selectSyncAdjust(adjust) {
@@ -875,6 +942,10 @@
         return;
       }
 
+      const boardType = document.getElementById('sync-board-type')?.value || null;
+      const boardCodesRaw = (document.getElementById('sync-board-codes')?.value || '')
+        .split(/[,，\s]+/).map(s => s.trim()).filter(Boolean);
+
       const payload = {
         action: state.syncAction,
         symbols: symbols.length ? symbols : ['600519.SH', '000001.SZ'],
@@ -884,6 +955,8 @@
         end_date: endDate,
         incremental,
         reverse_chronological: reverseChronological,
+        board_type: boardType,
+        board_codes: boardCodesRaw.length ? boardCodesRaw : null,
         provider,
         background
       };
@@ -960,13 +1033,24 @@
       });
 
       document.getElementById('jobs-count-badge').textContent = `${filtered.length} 条`;
+      const sortedJobs = sortRows(filtered, 'jobs', (j, col) => {
+        if (col === 'duration_sec') {
+          if (j.created_at && j.finished_at) {
+            const sec = (new Date(j.finished_at) - new Date(j.created_at)) / 1000;
+            return Number.isNaN(sec) ? null : sec;
+          }
+          return null;
+        }
+        return j[col];
+      });
+      updateSortIcons('jobs');
       const tbody = document.getElementById('jobs-tbody');
-      if (!filtered.length) {
+      if (!sortedJobs.length) {
         tbody.innerHTML = '<tr><td colspan="7" class="py-8 text-center text-on-surface-variant">暂无匹配的同步任务记录</td></tr>';
         return;
       }
 
-      tbody.innerHTML = filtered.map(j => {
+      tbody.innerHTML = sortedJobs.map(j => {
         const st = (j.status || '').toLowerCase();
         let badge = `<span class="px-2 py-0.5 rounded bg-surface-container-low text-on-surface-variant font-mono text-[11px]">${escapeHtml(j.status)}</span>`;
         if (st === 'completed' || st === 'success') {
@@ -1047,7 +1131,7 @@
         }
       });
 
-      // A-share convention: Red = Up, Green = Down
+      // Market convention: Red = Up, Green = Down
       candleSeries = tvChart.addCandlestickSeries({
         upColor: '#dc2626',
         downColor: '#16a34a',
@@ -1152,7 +1236,7 @@
     }
 
     async function loadKlineWorkspace() {
-      await Promise.all([loadRealtimeCache(), loadBoards()]);
+      await loadBoards();
       await loadStockList(document.getElementById('stock-search').value.trim());
       await selectSymbol(state.currentSymbol, state.currentStockMeta);
     }
@@ -1441,13 +1525,15 @@
     }
 
     function renderKlineTable(items) {
+      tableCache.kline = items || [];
       const tbody = document.getElementById('kline-tbody');
-      const rev = items.slice().reverse().slice(0, 200);
-      if (!rev.length) {
+      const sorted = sortRows(tableCache.kline, 'kline').slice(0, 200);
+      updateSortIcons('kline');
+      if (!sorted.length) {
         tbody.innerHTML = '<tr><td colspan="12" class="py-4 text-center text-on-surface-variant">暂无数据</td></tr>';
         return;
       }
-      tbody.innerHTML = rev.map(b => `
+      tbody.innerHTML = sorted.map(b => `
         <tr class="hover:bg-surface-container-low/50">
           <td class="py-1.5 px-2 text-left text-on-surface">${escapeHtml(b.trade_date)}</td>
           <td class="py-1.5 px-2">${fmtNum(b.open)}</td>
@@ -1524,62 +1610,147 @@
       }
     }
 
+    let currentBoardFilter = '';
+
+    function setBoardFilter(val) {
+      currentBoardFilter = val;
+      ['all', 'industry', 'concept'].forEach(k => {
+        const el = document.getElementById(`bf-${k}`);
+        if (!el) return;
+        const active = (k === 'all' && val === '') || k === val;
+        el.className = active
+          ? 'px-2 py-0.5 rounded bg-surface-container-lowest text-primary font-semibold shadow-sm'
+          : 'px-2 py-0.5 rounded text-on-surface-variant hover:text-on-surface';
+      });
+      loadBoards();
+    }
+
+    function renderBoardsTable() {
+      const boards = sortRows(tableCache.boards, 'boards');
+      updateSortIcons('boards');
+      document.getElementById('boards-tbody').innerHTML = boards.length
+        ? boards.map(b => {
+            const isInd = b.board_type === 'industry';
+            const badge = isInd
+              ? '<span class="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 text-[10px] font-medium">行业</span>'
+              : '<span class="px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 text-[10px] font-medium">概念</span>';
+            const upDown = (b.up_count != null || b.down_count != null)
+              ? `<span class="text-up">${b.up_count ?? 0}</span>/<span class="text-down">${b.down_count ?? 0}</span>`
+              : '-';
+            return `
+            <tr onclick='loadBoardMembers(${JSON.stringify(b.board_code)}, ${JSON.stringify(b.board_name)})'
+              class="hover:bg-surface-container-low/70 cursor-pointer transition-colors">
+              <td class="py-2 px-4 font-medium text-on-surface">${escapeHtml(b.board_name)}</td>
+              <td class="py-2 px-2">${badge}</td>
+              <td class="py-2 px-3 text-right font-mono font-semibold tabular-nums ${pctColorClass(b.pct_change)}">${fmtSignedPct(b.pct_change)}</td>
+              <td class="py-2 px-2 text-right font-mono text-[11px] tabular-nums">${upDown}</td>
+              <td class="py-2 px-3 text-on-surface-variant">${escapeHtml(b.leading_stock || '-')}</td>
+              <td class="py-2 px-3 text-right text-[11px] text-on-surface-variant">${PROVIDER_LABELS[b.source] || escapeHtml(b.source)}</td>
+            </tr>`;
+          }).join('')
+        : '<tr><td colspan="6" class="py-6 text-center text-on-surface-variant">暂无板块数据，点击右上角“同步板块”获取</td></tr>';
+    }
+
+    function renderHeatTable() {
+      const heat = sortRows(tableCache.heat, 'heat', (h, col) => {
+        if (col === 'metric') return h.pct_change != null ? h.pct_change : h.score;
+        return h[col];
+      });
+      updateSortIcons('heat');
+      document.getElementById('heat-tbody').innerHTML = heat.length
+        ? heat.map(h => `
+            <tr onclick='selectSymbol(${JSON.stringify(h.symbol)}, {symbol:${JSON.stringify(h.symbol)}, name:${JSON.stringify(h.name)}})'
+              class="hover:bg-surface-container-low/70 cursor-pointer transition-colors">
+              <td class="py-2 px-3 text-center font-mono text-[11px]">
+                <span class="inline-flex items-center justify-center w-5 h-5 rounded ${h.rank <= 3 ? 'bg-up-bg text-up font-bold' : 'bg-surface-container-low text-on-surface-variant'}">${h.rank}</span>
+              </td>
+              <td class="py-2 px-3">
+                <span class="font-medium text-on-surface">${escapeHtml(h.name)}</span>
+                <span class="font-mono text-[11px] text-on-surface-variant ml-1.5">${escapeHtml(h.symbol)}</span>
+              </td>
+              <td class="py-2 px-3 text-right font-mono tabular-nums ${pctColorClass(h.pct_change)}">
+                ${h.pct_change != null ? fmtSignedPct(h.pct_change) : (h.score != null ? fmtNum(h.score, 0) : '-')}
+              </td>
+              <td class="py-2 px-4 text-right text-[11px] text-on-surface-variant">${PROVIDER_LABELS[h.source] || escapeHtml(h.source)}</td>
+            </tr>
+          `).join('')
+        : '<tr><td colspan="4" class="py-6 text-center text-on-surface-variant">暂无热度排行数据</td></tr>';
+    }
+
     async function loadBoards() {
       try {
-        const res = await fetch('/api/boards?limit=30');
+        const params = new URLSearchParams({ limit: '100' });
+        if (currentBoardFilter) params.set('board_type', currentBoardFilter);
+        const q = (document.getElementById('board-search')?.value || '').trim();
+        if (q) params.set('q', q);
+
+        const res = await fetch(`/api/boards?${params.toString()}`);
         if (!res.ok) return;
         const data = await res.json();
-        const boards = data.boards || [];
-        const heat = data.heat_ranks || [];
+        tableCache.boards = data.boards || [];
+        renderBoardsTable();
+      } catch (_) {}
+    }
 
-        document.getElementById('boards-tbody').innerHTML = boards.length
-          ? boards.map(b => `
-              <tr class="hover:bg-surface-container-low/50">
-                <td class="py-2 px-4 font-medium text-on-surface">${escapeHtml(b.board_name)}</td>
-                <td class="py-2 px-3 text-right font-mono font-semibold tabular-nums ${pctColorClass(b.pct_change)}">${fmtSignedPct(b.pct_change)}</td>
-                <td class="py-2 px-3 text-on-surface-variant">${escapeHtml(b.leading_stock || '-')}</td>
-                <td class="py-2 px-4 text-right text-[11px] text-on-surface-variant">${PROVIDER_LABELS[b.source] || escapeHtml(b.source)}</td>
-              </tr>
+    async function loadBoardMembers(boardCode, boardName) {
+      const panel = document.getElementById('board-members-panel');
+      const title = document.getElementById('board-members-title');
+      const list = document.getElementById('board-members-list');
+      panel.classList.remove('hidden');
+      title.textContent = `${boardName} (${boardCode}) 成分股加载中...`;
+      list.innerHTML = '';
+      try {
+        const res = await fetch(`/api/boards/${encodeURIComponent(boardCode)}/members?limit=200`);
+        if (!res.ok) return;
+        const data = await res.json();
+        const items = data.items || [];
+        title.textContent = `${boardName} (${boardCode}) 成分股 · 共 ${items.length} 只`;
+        list.innerHTML = items.length
+          ? items.map(m => `
+              <button type="button"
+                onclick='selectSymbol(${JSON.stringify(m.symbol)}, {symbol:${JSON.stringify(m.symbol)}, name:${JSON.stringify(m.stock_name || m.symbol)}})'
+                class="px-2 py-0.5 rounded bg-surface-container-lowest border border-outline-variant hover:border-primary text-on-surface transition-colors">
+                ${escapeHtml(m.stock_name || m.symbol)} <span class="font-mono text-on-surface-variant">${escapeHtml(m.symbol)}</span>
+              </button>
             `).join('')
-          : '<tr><td colspan="4" class="py-6 text-center text-on-surface-variant">暂无板块数据，点击右上角“同步板块”获取</td></tr>';
-
-        document.getElementById('heat-tbody').innerHTML = heat.length
-          ? heat.map(h => `
-              <tr onclick='selectSymbol(${JSON.stringify(h.symbol)}, {symbol:${JSON.stringify(h.symbol)}, name:${JSON.stringify(h.name)}})'
-                class="hover:bg-surface-container-low/70 cursor-pointer transition-colors">
-                <td class="py-2 px-3 text-center font-mono text-[11px]">
-                  <span class="inline-flex items-center justify-center w-5 h-5 rounded ${h.rank <= 3 ? 'bg-up-bg text-up font-bold' : 'bg-surface-container-low text-on-surface-variant'}">${h.rank}</span>
-                </td>
-                <td class="py-2 px-3">
-                  <span class="font-medium text-on-surface">${escapeHtml(h.name)}</span>
-                  <span class="font-mono text-[11px] text-on-surface-variant ml-1.5">${escapeHtml(h.symbol)}</span>
-                </td>
-                <td class="py-2 px-3 text-right font-mono tabular-nums ${pctColorClass(h.pct_change)}">
-                  ${h.pct_change != null ? fmtSignedPct(h.pct_change) : (h.score != null ? fmtNum(h.score, 0) : '-')}
-                </td>
-                <td class="py-2 px-4 text-right text-[11px] text-on-surface-variant">${PROVIDER_LABELS[h.source] || escapeHtml(h.source)}</td>
-              </tr>
-            `).join('')
-          : '<tr><td colspan="4" class="py-6 text-center text-on-surface-variant">暂无热度排行数据</td></tr>';
+          : '<span class="text-on-surface-variant">暂无成分股，请点击右上角“同步成分股”</span>';
       } catch (_) {}
     }
 
     async function quickSyncBoards() {
-      showKlineToast('正在同步概念板块与市场热度...', 'info');
+      showKlineToast('正在同步行业与概念板块及市场热度...', 'info');
       try {
         const res = await fetch('/api/sync/trigger', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'boards' })
+          body: JSON.stringify({ action: 'boards', board_type: currentBoardFilter || null })
         });
         if (!res.ok) {
           const d = await res.json().catch(() => ({}));
           throw new Error(d.detail || `HTTP ${res.status}`);
         }
-        await loadBoards();
-        showKlineToast('板块与热度同步完成', 'success');
+        await Promise.all([loadBoards(), loadHealth()]);
+        showKlineToast('行业与概念板块同步完成', 'success');
       } catch (err) {
         showKlineToast(`板块同步失败: ${err.message}`, 'error');
+      }
+    }
+
+    async function quickSyncBoardMembers() {
+      showKlineToast('已在后台启动板块成分股同步任务...', 'info');
+      try {
+        const res = await fetch('/api/sync/trigger', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'board_members', board_type: currentBoardFilter || null, background: true })
+        });
+        if (!res.ok) {
+          const d = await res.json().catch(() => ({}));
+          throw new Error(d.detail || `HTTP ${res.status}`);
+        }
+        showKlineToast('板块成分股后台同步已启动，可在任务日志查看进度', 'success');
+      } catch (err) {
+        showKlineToast(`成分股同步启动失败: ${err.message}`, 'error');
       }
     }
 
@@ -1597,7 +1768,7 @@
           if (match) {
             selectSymbol(match.symbol, match);
           } else {
-            // Normalize bare 6-digit A-share code if user typed e.g. 600519
+            // Normalize bare 6-digit stock code if user typed e.g. 600519
             let sym = val;
             if (/^\d{6}$/.test(val)) {
               sym = val.startsWith('6') ? `${val}.SH` : (val.startsWith('8') || val.startsWith('4') ? `${val}.BJ` : `${val}.SZ`);

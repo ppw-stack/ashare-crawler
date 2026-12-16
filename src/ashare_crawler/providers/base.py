@@ -11,6 +11,8 @@ import httpx
 from ashare_crawler.models.market import (
     AdjFactor,
     AdjustType,
+    BoardMember,
+    BoardType,
     ConceptBoard,
     HeatRank,
     KlineBar,
@@ -41,6 +43,7 @@ class ProviderCapabilities:
     realtime: bool = False
     adj_factor: bool = False
     boards: bool = False
+    board_members: bool = False
     heat_rank: bool = False
 
 
@@ -70,7 +73,7 @@ class TokenBucketRateLimiter:
 
 
 class BaseProvider(ABC):
-    """Abstract base class for all A-share platform adapters."""
+    """Abstract base class for all stock data platform adapters."""
 
     name: str = "base"
     capabilities: ProviderCapabilities = ProviderCapabilities()
@@ -102,8 +105,11 @@ class BaseProvider(ABC):
     async def fetch_adj_factor(self, symbol: str) -> list[AdjFactor]:
         raise NotImplementedError(f"{self.name} does not support fetch_adj_factor")
 
-    async def fetch_boards(self) -> list[ConceptBoard]:
+    async def fetch_boards(self, board_type: BoardType | None = None) -> list[ConceptBoard]:
         raise NotImplementedError(f"{self.name} does not support fetch_boards")
+
+    async def fetch_board_members(self, board_code: str, board_type: BoardType) -> list[BoardMember]:
+        raise NotImplementedError(f"{self.name} does not support fetch_board_members")
 
     async def fetch_heat_rank(self, limit: int = 30) -> list[HeatRank]:
         raise NotImplementedError(f"{self.name} does not support fetch_heat_rank")

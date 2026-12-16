@@ -8,6 +8,8 @@ import httpx
 from ashare_crawler.models.market import (
     AdjFactor,
     AdjustType,
+    BoardMember,
+    BoardType,
     ConceptBoard,
     HeatRank,
     KlineBar,
@@ -54,7 +56,7 @@ def _safe_float(val: Any, default: float | None = None) -> float | None:
 
 
 class EastmoneyProvider(BaseProvider):
-    """Primary A-share data provider backed by Eastmoney public HTTP endpoints."""
+    """Primary stock data provider backed by Eastmoney public HTTP endpoints."""
 
     name = "eastmoney"
     capabilities = ProviderCapabilities(
@@ -63,6 +65,7 @@ class EastmoneyProvider(BaseProvider):
         realtime=True,
         adj_factor=True,
         boards=True,
+        board_members=True,
         heat_rank=True,
     )
 
@@ -262,41 +265,128 @@ class EastmoneyProvider(BaseProvider):
                 prev_pair = pair
         return factors
 
-    async def fetch_boards(self) -> list[ConceptBoard]:
+    async def _fetch_boards_by_type(self, btype: BoardType) -> list[ConceptBoard]:
         url = "https://push2.eastmoney.com/api/qt/clist/get"
-        params = {
-            "pn": 1,
-            "pz": 200,
-            "po": 1,
-            "np": 1,
-            "ut": "bd1d9ddb04089700cf9c27f6f7426281",
-            "fltt": 2,
-            "invt": 2,
-            "fid": "f3",
-            "fs": "m:90+t:3+f:!50",
-            "fields": "f3,f12,f14,f104,f105,f128",
-        }
-        payload = await self._get_json(url, params)
-        diff = (payload.get("data") or {}).get("diff") or []
+        fs = "m:90+t:2+f:!50" if btype == BoardType.INDUSTRY else "m:90+t:3+f:!50"
+        page = 1
+        page_size = 100
         boards: list[ConceptBoard] = []
-        for item in diff:
-            code = str(item.get("f12", "")).strip()
-            name = str(item.get("f14", "")).strip()
-            if not code or not name:
-                continue
-            up = int(item.get("f104") or 0)
-            down = int(item.get("f105") or 0)
-            boards.append(
-                ConceptBoard(
-                    board_code=code,
-                    board_name=name,
-                    pct_change=_safe_float(item.get("f3")),
-                    leading_stock=(str(item["f128"]).strip() if item.get("f128") not in (None, "-") else None),
-                    stock_count=(up + down) if (up + down) > 0 else None,
-                    source=self.name,
+
+        while True:
+            params = {
+                "pn": page,
+                "pz": page_size,
+                "po": 1,
+                "np": 1,
+                "ut": "bd1d9ddb04089700cf9c27f6f7426281",
+                "fltt": 2,
+                "invt": 2,
+                "fid": "f3",
+                "fs": fs,
+                "fields": "f3,f8,f12,f14,f20,f104,f105,f128,f136",
+            }
+            payload = await self._get_json(url, params)
+            data = payload.get("data") or {}
+            diff = data.get("diff") or []
+            if not diff:
+                break
+
+            for item in diff:
+                code = str(item.get("f12", "")).strip()
+                name = str(item.get("f14", "")).strip()
+                if not code or not name:
+                    continue
+                up_raw = item.get("f104")
+                down_raw = item.get("f105")
+                up = int(up_raw) if up_raw not in (None, "-", "") else None
+                down = int(down_raw) if down_raw not in (None, "-", "") else None
+                stock_count = (up or 0) + (down or 0) if (up is not None or down is not None) else None
+                boards.append(
+                    ConceptBoard(
+                        board_code=code,
+                        board_name=name,
+                        board_type=btype,
+                        pct_change=_safe_float(item.get("f3")),
+                        leading_stock=(
+                            str(item["f128"]).strip() if item.get("f128") not in (None, "-", "") else None
+                        ),
+                        leading_pct_change=_safe_float(item.get("f136")),
+                        stock_count=stock_count,
+                        up_count=up,
+                        down_count=down,
+                        turnover_rate=_safe_float(item.get("f8")),
+                        total_mv=_safe_float(item.get("f20")),
+                        source=self.name,
+                    )
                 )
-            )
+
+            total = int(data.get("total") or 0)
+            if (total > 0 and page * page_size >= total) or len(diff) == 0:
+                break
+            page += 1
         return boards
+
+    async def fetch_boards(self, board_type: BoardType | None = None) -> list[ConceptBoard]:
+        target_types = [board_type] if board_type is not None else [BoardType.INDUSTRY, BoardType.CONCEPT]
+        boards: list[ConceptBoard] = []
+        for btype in target_types:
+            boards.extend(await self._fetch_boards_by_type(btype))
+        if not boards:
+            raise ProviderError("Eastmoney returned empty board list")
+        return boards
+
+    async def fetch_board_members(self, board_code: str, board_type: BoardType) -> list[BoardMember]:
+        url = "https://push2.eastmoney.com/api/qt/clist/get"
+        page = 1
+        page_size = 100
+        members: list[BoardMember] = []
+        seen: set[str] = set()
+
+        while True:
+            params = {
+                "pn": page,
+                "pz": page_size,
+                "po": 1,
+                "np": 1,
+                "ut": "bd1d9ddb04089700cf9c27f6f7426281",
+                "fltt": 2,
+                "invt": 2,
+                "fid": "f12",
+                "fs": f"b:{board_code}+f:!50",
+                "fields": "f12,f14",
+            }
+            payload = await self._get_json(url, params)
+            data = payload.get("data") or {}
+            diff = data.get("diff") or []
+            if not diff:
+                break
+
+            for item in diff:
+                code = str(item.get("f12", "")).strip()
+                if len(code) != 6 or not code.isdigit():
+                    continue
+                try:
+                    sym = Symbol.from_any(code).standard
+                except ValueError:
+                    continue
+                if sym in seen:
+                    continue
+                seen.add(sym)
+                members.append(
+                    BoardMember(
+                        board_code=board_code,
+                        board_type=board_type,
+                        symbol=sym,
+                        stock_name=str(item.get("f14", "")).strip(),
+                        source=self.name,
+                    )
+                )
+
+            total = int(data.get("total") or 0)
+            if (total > 0 and page * page_size >= total) or len(diff) == 0:
+                break
+            page += 1
+        return members
 
     async def fetch_heat_rank(self, limit: int = 30) -> list[HeatRank]:
         """Fallback popularity rank based on Eastmoney hot rank API."""

@@ -46,6 +46,28 @@ def _atomic_write_table(table: pa.Table, target_path: Path) -> None:
     tmp_path.replace(target_path)
 
 
+def _fill_derived_bar_fields(rows: list[dict[str, object]]) -> None:
+    """Fill missing change_amount, pct_change, and amplitude from previous close."""
+    prev_key: tuple[object, object] | None = None
+    prev_close: float | None = None
+    for row in rows:
+        cur_key = (row["symbol"], row["adjust"])
+        close_val = float(row["close"])
+        high_val = float(row["high"])
+        low_val = float(row["low"])
+
+        if prev_key == cur_key and prev_close is not None and prev_close > 0:
+            if row["change_amount"] is None:
+                row["change_amount"] = round(close_val - prev_close, 4)
+            if row["pct_change"] is None:
+                row["pct_change"] = round((close_val - prev_close) / prev_close * 100.0, 2)
+            if row["amplitude"] is None:
+                row["amplitude"] = round((high_val - low_val) / prev_close * 100.0, 2)
+
+        prev_key = cur_key
+        prev_close = close_val
+
+
 class ParquetStore:
     """Manages Hive-partitioned Parquet files for K-lines and adjustment factors."""
 
@@ -114,6 +136,7 @@ class ParquetStore:
                 merged.values(),
                 key=lambda r: (str(r["symbol"]), str(r["adjust"]), r["trade_date"]),
             )
+            _fill_derived_bar_fields(rows)
             table = pa.Table.from_pylist(rows, schema=_KLINE_SCHEMA)
             _atomic_write_table(table, part_path)
 

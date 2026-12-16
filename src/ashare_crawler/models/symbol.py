@@ -1,4 +1,4 @@
-"""A-share stock symbol normalization across data platforms."""
+"""Stock symbol normalization across data platforms."""
 
 import re
 from dataclasses import dataclass
@@ -6,7 +6,7 @@ from enum import Enum
 
 
 class Market(str, Enum):
-    """Supported A-share exchanges."""
+    """Supported stock exchanges."""
 
     SH = "SH"  # Shanghai Stock Exchange
     SZ = "SZ"  # Shenzhen Stock Exchange
@@ -24,7 +24,7 @@ _CLEAN_RE = re.compile(r"^(?:(SH|SZ|BJ)[._]?|([012])\.|)?(\d{6})(?:[._]?(SH|SZ|B
 
 @dataclass(frozen=True, slots=True)
 class Symbol:
-    """Normalized A-share stock symbol (`<code>.<MARKET>`, e.g. `600519.SH`)."""
+    """Normalized stock symbol (`<code>.<MARKET>`, e.g. `600519.SH`)."""
 
     code: str
     market: Market
@@ -39,13 +39,13 @@ class Symbol:
 
     @classmethod
     def infer_market(cls, code: str) -> Market:
-        """Infer exchange from 6-digit A-share code."""
+        """Infer exchange from 6-digit stock code."""
         if len(code) != 6 or not code.isdigit():
             raise ValueError(f"Invalid 6-digit stock code: {code!r}")
         for prefixes, market in _EXCHANGE_BY_PREFIX:
             if code.startswith(prefixes):
                 return market
-        raise ValueError(f"Cannot infer A-share market for code: {code!r}")
+        raise ValueError(f"Cannot infer market for code: {code!r}")
 
     @classmethod
     def from_any(cls, raw: str) -> "Symbol":
@@ -53,7 +53,7 @@ class Symbol:
         text = raw.strip()
         match = _CLEAN_RE.match(text)
         if not match:
-            raise ValueError(f"Unrecognized A-share symbol format: {raw!r}")
+            raise ValueError(f"Unrecognized symbol format: {raw!r}")
 
         prefix_mkt, em_mkt, code, suffix_mkt = match.groups()
         if prefix_mkt:

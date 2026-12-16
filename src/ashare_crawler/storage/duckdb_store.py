@@ -9,6 +9,8 @@ import duckdb
 
 from ashare_crawler.models.market import (
     AdjustType,
+    BoardMember,
+    BoardType,
     ConceptBoard,
     HeatRank,
     KlinePeriod,
@@ -95,12 +97,37 @@ class DuckDBStore:
                 CREATE TABLE IF NOT EXISTS concept_boards (
                     board_code VARCHAR PRIMARY KEY,
                     board_name VARCHAR NOT NULL,
+                    board_type VARCHAR NOT NULL DEFAULT 'concept',
                     pct_change DOUBLE,
                     leading_stock VARCHAR,
+                    leading_pct_change DOUBLE,
                     stock_count INTEGER,
+                    up_count INTEGER,
+                    down_count INTEGER,
+                    turnover_rate DOUBLE,
+                    total_mv DOUBLE,
                     source VARCHAR NOT NULL,
                     updated_at TIMESTAMP NOT NULL
                 );
+
+                ALTER TABLE concept_boards ADD COLUMN IF NOT EXISTS board_type VARCHAR DEFAULT 'concept';
+                ALTER TABLE concept_boards ADD COLUMN IF NOT EXISTS leading_pct_change DOUBLE;
+                ALTER TABLE concept_boards ADD COLUMN IF NOT EXISTS up_count INTEGER;
+                ALTER TABLE concept_boards ADD COLUMN IF NOT EXISTS down_count INTEGER;
+                ALTER TABLE concept_boards ADD COLUMN IF NOT EXISTS turnover_rate DOUBLE;
+                ALTER TABLE concept_boards ADD COLUMN IF NOT EXISTS total_mv DOUBLE;
+                UPDATE concept_boards SET board_type = 'concept' WHERE board_type IS NULL;
+
+                CREATE TABLE IF NOT EXISTS board_members (
+                    board_code VARCHAR NOT NULL,
+                    board_type VARCHAR NOT NULL,
+                    symbol VARCHAR NOT NULL,
+                    stock_name VARCHAR NOT NULL,
+                    source VARCHAR NOT NULL,
+                    updated_at TIMESTAMP NOT NULL,
+                    PRIMARY KEY (board_code, symbol)
+                );
+                CREATE INDEX IF NOT EXISTS idx_board_members_symbol ON board_members(symbol);
 
                 CREATE TABLE IF NOT EXISTS heat_ranks (
                     source VARCHAR NOT NULL,
@@ -266,30 +293,116 @@ class DuckDBStore:
             return 0
         now = datetime.now()
         rows = [
-            (b.board_code, b.board_name, b.pct_change, b.leading_stock, b.stock_count, b.source, now)
+            (
+                b.board_code,
+                b.board_name,
+                b.board_type.value,
+                b.pct_change,
+                b.leading_stock,
+                b.leading_pct_change,
+                b.stock_count,
+                b.up_count,
+                b.down_count,
+                b.turnover_rate,
+                b.total_mv,
+                b.source,
+                now,
+            )
             for b in boards
         ]
         with self._lock:
             self._conn.executemany(
                 """
                 INSERT OR REPLACE INTO concept_boards
-                (board_code, board_name, pct_change, leading_stock, stock_count, source, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                (board_code, board_name, board_type, pct_change, leading_stock,
+                 leading_pct_change, stock_count, up_count, down_count,
+                 turnover_rate, total_mv, source, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 rows,
             )
         return len(rows)
 
-    def query_boards(self, limit: int = 100) -> list[dict[str, Any]]:
+    def query_boards(
+        self,
+        board_type: BoardType | None = None,
+        q: str | None = None,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        where: list[str] = ["1=1"]
+        params: list[Any] = []
+        if board_type is not None:
+            where.append("board_type = ?")
+            params.append(board_type.value)
+        if q and q.strip():
+            like = f"%{q.strip()}%"
+            where.append("(board_name ILIKE ? OR board_code ILIKE ?)")
+            params.extend([like, like])
+        params.append(limit)
         with self._lock:
             cur = self._conn.execute(
-                """
-                SELECT board_code, board_name, pct_change, leading_stock, stock_count, source, updated_at
+                f"""
+                SELECT board_code, board_name, board_type, pct_change, leading_stock,
+                       leading_pct_change, stock_count, up_count, down_count,
+                       turnover_rate, total_mv, source, updated_at
                 FROM concept_boards
+                WHERE {' AND '.join(where)}
                 ORDER BY pct_change DESC NULLS LAST
                 LIMIT ?
                 """,
-                [limit],
+                params,
+            )
+            cols = [d[0] for d in cur.description]
+            return [dict(zip(cols, row)) for row in cur.fetchall()]
+
+    def replace_board_members(self, board_code: str, members: list[BoardMember]) -> int:
+        now = datetime.now()
+        rows = [
+            (m.board_code, m.board_type.value, m.symbol, m.stock_name, m.source, now)
+            for m in members
+        ]
+        with self._lock:
+            self._conn.execute("DELETE FROM board_members WHERE board_code = ?", [board_code])
+            if rows:
+                self._conn.executemany(
+                    """
+                    INSERT OR REPLACE INTO board_members
+                    (board_code, board_type, symbol, stock_name, source, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    rows,
+                )
+        return len(rows)
+
+    def query_board_members(self, board_code: str, limit: int = 500) -> list[dict[str, Any]]:
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                SELECT m.board_code, m.board_type, m.symbol, m.stock_name,
+                       r.price, r.pct_change, m.source, m.updated_at
+                FROM board_members m
+                LEFT JOIN realtime_snapshots r ON m.symbol = r.symbol
+                WHERE m.board_code = ?
+                ORDER BY m.symbol
+                LIMIT ?
+                """,
+                [board_code, limit],
+            )
+            cols = [d[0] for d in cur.description]
+            return [dict(zip(cols, row)) for row in cur.fetchall()]
+
+    def query_stock_boards(self, symbol: str) -> list[dict[str, Any]]:
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                SELECT m.board_code, COALESCE(b.board_name, m.board_code) AS board_name,
+                       m.board_type, b.pct_change, b.leading_stock, m.source, m.updated_at
+                FROM board_members m
+                LEFT JOIN concept_boards b ON m.board_code = b.board_code
+                WHERE m.symbol = ?
+                ORDER BY m.board_type, b.pct_change DESC NULLS LAST
+                """,
+                [symbol],
             )
             cols = [d[0] for d in cur.description]
             return [dict(zip(cols, row)) for row in cur.fetchall()]
@@ -421,14 +534,40 @@ class DuckDBStore:
             filter_params.append(end_date)
 
         sql = f"""
-            WITH series AS (
+            WITH ordered AS (
                 SELECT
                     symbol, period, adjust, trade_date,
                     open, high, low, close, volume, amount,
-                    amplitude, pct_change, change_amount, turnover_rate, source
-                    {ma_select}
+                    amplitude, pct_change, change_amount, turnover_rate, source,
+                    LAG(close) OVER (ORDER BY trade_date) AS prev_close
                 FROM read_parquet('{glob_path}')
                 WHERE symbol = ? AND period = ? AND adjust = ?
+            ),
+            series AS (
+                SELECT
+                    symbol, period, adjust, trade_date,
+                    open, high, low, close, volume, amount,
+                    COALESCE(
+                        amplitude,
+                        CASE WHEN prev_close IS NOT NULL AND prev_close > 0
+                             THEN ROUND((high - low) / prev_close * 100.0, 2)
+                        END
+                    ) AS amplitude,
+                    COALESCE(
+                        pct_change,
+                        CASE WHEN prev_close IS NOT NULL AND prev_close > 0
+                             THEN ROUND((close - prev_close) / prev_close * 100.0, 2)
+                        END
+                    ) AS pct_change,
+                    COALESCE(
+                        change_amount,
+                        CASE WHEN prev_close IS NOT NULL
+                             THEN ROUND(close - prev_close, 4)
+                        END
+                    ) AS change_amount,
+                    turnover_rate, source
+                    {ma_select}
+                FROM ordered
             )
             SELECT *
             FROM series
@@ -484,6 +623,13 @@ class DuckDBStore:
             stock_count = self._conn.execute("SELECT COUNT(*) FROM stock_universe").fetchone()[0]
             snap_count = self._conn.execute("SELECT COUNT(*) FROM realtime_snapshots").fetchone()[0]
             board_count = self._conn.execute("SELECT COUNT(*) FROM concept_boards").fetchone()[0]
+            industry_board_count = self._conn.execute(
+                "SELECT COUNT(*) FROM concept_boards WHERE board_type = 'industry'"
+            ).fetchone()[0]
+            concept_board_count = self._conn.execute(
+                "SELECT COUNT(*) FROM concept_boards WHERE board_type = 'concept'"
+            ).fetchone()[0]
+            board_member_count = self._conn.execute("SELECT COUNT(*) FROM board_members").fetchone()[0]
             kline_count = 0
             if self.parquet_store.has_klines():
                 glob_path = self.parquet_store.kline_glob().replace("'", "''")
@@ -495,6 +641,9 @@ class DuckDBStore:
             "kline_bar_count": kline_count,
             "realtime_snapshot_count": snap_count,
             "board_count": board_count,
+            "industry_board_count": industry_board_count,
+            "concept_board_count": concept_board_count,
+            "board_member_count": board_member_count,
             "duckdb_path": str(self.db_path),
             "parquet_dir": str(self.parquet_store.parquet_dir),
         }

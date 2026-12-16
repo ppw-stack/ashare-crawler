@@ -6,7 +6,7 @@ import uuid
 
 from loguru import logger
 
-from ashare_crawler.models.market import AdjustType, KlinePeriod
+from ashare_crawler.models.market import AdjustType, BoardType, KlinePeriod
 from ashare_crawler.models.symbol import Symbol
 from ashare_crawler.providers.router import FailoverRouter
 from ashare_crawler.storage.duckdb_store import DuckDBStore
@@ -14,7 +14,7 @@ from ashare_crawler.storage.parquet_store import ParquetStore
 
 
 class SyncService:
-    """Coordinates incremental and full A-share data synchronization."""
+    """Coordinates incremental and full stock data synchronization."""
 
     def __init__(
         self,
@@ -210,17 +210,29 @@ class SyncService:
             )
             raise
 
-    async def sync_boards_and_heat(self) -> dict[str, object]:
+    async def sync_boards_and_heat(
+        self,
+        board_type: BoardType | None = None,
+        preferred_provider: str | None = None,
+    ) -> dict[str, object]:
         job_id = f"boards-{uuid.uuid4().hex[:8]}"
         self.duckdb_store.create_job(job_id, "boards_heat", 2)
         board_count = 0
+        industry_count = 0
+        concept_count = 0
         heat_count = 0
         msgs: list[str] = []
 
         try:
-            boards = await self.router.execute("boards", lambda p: p.fetch_boards())
+            boards = await self.router.execute(
+                "boards",
+                lambda p: p.fetch_boards(board_type=board_type),
+                preferred_provider=preferred_provider,
+            )
             board_count = self.duckdb_store.upsert_boards(boards)
-            msgs.append(f"boards={board_count}")
+            industry_count = sum(1 for b in boards if b.board_type == BoardType.INDUSTRY)
+            concept_count = sum(1 for b in boards if b.board_type == BoardType.CONCEPT)
+            msgs.append(f"boards={board_count}(ind={industry_count},con={concept_count})")
         except Exception as exc:
             msgs.append(f"boards_err={exc}")
 
@@ -239,4 +251,93 @@ class SyncService:
             message=", ".join(msgs),
             finished=True,
         )
-        return {"job_id": job_id, "boards": board_count, "heat_ranks": heat_count}
+        return {
+            "job_id": job_id,
+            "boards": board_count,
+            "industry_boards": industry_count,
+            "concept_boards": concept_count,
+            "heat_ranks": heat_count,
+        }
+
+    async def sync_board_members(
+        self,
+        board_codes: list[str] | None = None,
+        board_type: BoardType | None = None,
+        preferred_provider: str | None = None,
+    ) -> dict[str, object]:
+        """Sync constituent stocks for specified boards or all boards of a type."""
+        boards = self.duckdb_store.query_boards(board_type=board_type, limit=2000)
+        if not boards:
+            await self.sync_boards_and_heat(board_type=board_type, preferred_provider=preferred_provider)
+            boards = self.duckdb_store.query_boards(board_type=board_type, limit=2000)
+
+        code_to_type = {
+            b["board_code"]: BoardType(b.get("board_type") or "concept")
+            for b in boards
+        }
+        if board_codes:
+            targets = [
+                (code, code_to_type.get(code, board_type or BoardType.CONCEPT))
+                for code in board_codes
+            ]
+        else:
+            # Eastmoney constituent API expects BK* codes
+            targets = [
+                (b["board_code"], BoardType(b.get("board_type") or "concept"))
+                for b in boards
+                if str(b["board_code"]).startswith("BK")
+            ]
+
+        job_id = f"bmem-{uuid.uuid4().hex[:8]}"
+        self.duckdb_store.create_job(job_id, "board_members", len(targets))
+
+        sem = asyncio.Semaphore(self.max_concurrency)
+        completed = 0
+        failed = 0
+        members_written = 0
+        errors: list[str] = []
+
+        async def _sync_one(code: str, btype: BoardType) -> None:
+            nonlocal completed, failed, members_written
+            async with sem:
+                try:
+                    members = await self.router.execute(
+                        "board_members",
+                        lambda p: p.fetch_board_members(code, btype),
+                        preferred_provider=preferred_provider,
+                    )
+                    members_written += self.duckdb_store.replace_board_members(code, members)
+                    completed += 1
+                except Exception as exc:
+                    failed += 1
+                    errors.append(f"{code}: {exc}")
+                    logger.warning(f"Failed board members sync for {code}: {exc}")
+
+                if (completed + failed) % 20 == 0:
+                    self.duckdb_store.update_job(
+                        job_id,
+                        completed_items=completed,
+                        failed_items=failed,
+                        message=f"progress: members={members_written}, ok={completed}, failed={failed}",
+                    )
+
+        await asyncio.gather(*(_sync_one(code, btype) for code, btype in targets))
+        status = "completed" if failed == 0 else ("partial" if completed > 0 else "failed")
+        msg = f"members={members_written}, ok={completed}, failed={failed}"
+        if errors:
+            msg += f" | {'; '.join(errors[:3])}"
+        self.duckdb_store.update_job(
+            job_id,
+            status=status,
+            completed_items=completed,
+            failed_items=failed,
+            message=msg,
+            finished=True,
+        )
+        return {
+            "job_id": job_id,
+            "status": status,
+            "boards_processed": completed,
+            "failed": failed,
+            "members_written": members_written,
+        }
