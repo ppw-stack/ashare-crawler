@@ -155,10 +155,10 @@ class SyncService:
                             max_dt = max(b.trade_date for b in bars)
                             self.duckdb_store.update_checkpoint(sym, period, adj, max_dt)
                     completed += len(successes)
-                except Exception as exc:
+                except (OSError, ValueError, RuntimeError) as exc:
                     failed += len(successes)
                     errors.append(f"batch save failed: {exc}")
-                    logger.warning(f"Failed to persist kline batch: {exc}")
+                    logger.exception(f"Failed to persist kline batch: {exc}")
             else:
                 completed += len(successes)
 
@@ -471,7 +471,11 @@ class SyncService:
         incremental: bool = True,
         preferred_provider: str | None = None,
     ) -> dict[str, Any]:
-        """Sync daily/weekly/monthly K-line bars for industry and concept boards."""
+        """Sync daily/weekly/monthly K-line bars for industry and concept boards.
+
+        Raises:
+            ValueError: If ``board_codes`` contains an invalid board code.
+        """
         target_periods = periods or [KlinePeriod.DAILY]
         end_dt = end_date or date.today()
         default_start = start_date or (end_dt - timedelta(days=365))
