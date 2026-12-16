@@ -15,7 +15,7 @@ from ashare_crawler.models.market import (
     RealtimeQuote,
     StockInfo,
 )
-from ashare_crawler.models.symbol import Symbol
+from ashare_crawler.models.symbol import Symbol, is_board_code, normalize_board_code
 from ashare_crawler.providers.base import (
     BaseProvider,
     ProviderCapabilities,
@@ -65,6 +65,7 @@ class EastmoneyProvider(BaseProvider):
         adj_factor=True,
         boards=True,
         board_members=True,
+        board_kline=True,
         heat_rank=True,
     )
 
@@ -132,18 +133,18 @@ class EastmoneyProvider(BaseProvider):
             raise ProviderError("Eastmoney returned empty stock list")
         return stocks
 
-    async def fetch_kline(
+    async def _fetch_kline_by_secid(
         self,
+        secid: str,
         symbol: str,
         period: KlinePeriod,
         start_date: date,
         end_date: date,
         adjust: AdjustType = AdjustType.QFQ,
     ) -> list[KlineBar]:
-        sym = Symbol.from_any(symbol)
         url = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
         params = {
-            "secid": sym.to_eastmoney(),
+            "secid": secid,
             "ut": "fa5fd1943c7b386f172d6893dbfba10b",
             "fields1": "f1,f2,f3,f4,f5,f6",
             "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61",
@@ -163,7 +164,7 @@ class EastmoneyProvider(BaseProvider):
                 continue
             bars.append(
                 KlineBar(
-                    symbol=sym.standard,
+                    symbol=symbol,
                     period=period,
                     adjust=adjust,
                     trade_date=date.fromisoformat(parts[0]),
@@ -181,6 +182,45 @@ class EastmoneyProvider(BaseProvider):
                 )
             )
         return bars
+
+    async def fetch_kline(
+        self,
+        symbol: str,
+        period: KlinePeriod,
+        start_date: date,
+        end_date: date,
+        adjust: AdjustType = AdjustType.QFQ,
+    ) -> list[KlineBar]:
+        """Fetch K-line bars for a stock symbol or board code."""
+        if is_board_code(symbol):
+            return await self.fetch_board_kline(symbol, period, start_date, end_date)
+        sym = Symbol.from_any(symbol)
+        return await self._fetch_kline_by_secid(
+            secid=sym.to_eastmoney(),
+            symbol=sym.standard,
+            period=period,
+            start_date=start_date,
+            end_date=end_date,
+            adjust=adjust,
+        )
+
+    async def fetch_board_kline(
+        self,
+        board_code: str,
+        period: KlinePeriod,
+        start_date: date,
+        end_date: date,
+    ) -> list[KlineBar]:
+        """Fetch unadjusted K-line bars for an industry or concept board."""
+        code = normalize_board_code(board_code)
+        return await self._fetch_kline_by_secid(
+            secid=f"90.{code}",
+            symbol=code,
+            period=period,
+            start_date=start_date,
+            end_date=end_date,
+            adjust=AdjustType.NONE,
+        )
 
     async def fetch_realtime(self, symbols: list[str]) -> list[RealtimeQuote]:
         if not symbols:

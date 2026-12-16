@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 
 from ashare_crawler.config import Settings, get_settings
 from ashare_crawler.models.market import AdjustType, BoardType, KlinePeriod
-from ashare_crawler.models.symbol import Symbol
+from ashare_crawler.models.symbol import Symbol, is_board_code, normalize_kline_symbol
 from ashare_crawler.providers import (
     BaoStockProvider,
     EastmoneyProvider,
@@ -45,10 +45,10 @@ class AppContainer:
 
 
 class SyncTriggerRequest(BaseModel):
-    action: str = Field(..., pattern="^(stock_list|kline|realtime|boards|board_members)$")
+    action: str = Field(..., pattern="^(stock_list|kline|realtime|boards|board_members|board_kline)$")
     symbols: list[str] = Field(default_factory=lambda: ["600519.SH", "000001.SZ"])
     periods: list[KlinePeriod] = Field(default_factory=lambda: [KlinePeriod.DAILY])
-    adjust: AdjustType = AdjustType.QFQ
+    adjust: AdjustType | None = None
     start_date: date | None = None
     end_date: date | None = None
     incremental: bool = True
@@ -174,7 +174,7 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
 
     @api.get("/api/kline")
     async def get_kline(
-        symbol: str = Query(..., description="Stock symbol, e.g. 600519.SH"),
+        symbol: str = Query(..., description="Stock symbol (600519.SH) or board code (BK0477)"),
         period: KlinePeriod = Query(default=KlinePeriod.DAILY),
         adjust: AdjustType = Query(default=AdjustType.QFQ),
         ma: str = Query(default="5,10,20,60", description="Comma-separated MA periods"),
@@ -183,7 +183,7 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
         limit: int = Query(default=300, ge=1, le=5000),
     ) -> dict[str, Any]:
         try:
-            norm_symbol = Symbol.from_any(symbol).standard
+            norm_symbol = normalize_kline_symbol(symbol)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -192,10 +192,11 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail="Invalid ma parameter") from exc
 
+        eff_adjust = AdjustType.NONE if is_board_code(norm_symbol) else adjust
         bars = _c().duckdb_store.query_klines_with_ma(
             symbol=norm_symbol,
             period=period,
-            adjust=adjust,
+            adjust=eff_adjust,
             start_date=start,
             end_date=end,
             ma_periods=ma_periods,
@@ -204,7 +205,7 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
         return {
             "symbol": norm_symbol,
             "period": period.value,
-            "adjust": adjust.value,
+            "adjust": eff_adjust.value,
             "ma_periods": ma_periods,
             "count": len(bars),
             "items": [b.model_dump(mode="json") for b in bars],
@@ -273,16 +274,27 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
                 target_symbols = req.symbols
                 if not target_symbols or target_symbols == ["ALL"]:
                     target_symbols = [s["symbol"] for s in _c().duckdb_store.query_stocks(limit=10000)]
+                requested_adjusts = [req.adjust] if req.adjust is not None else None
                 if req.reverse_chronological:
                     return await svc.backfill_daily_reverse(
                         symbols=target_symbols,
-                        adjust=req.adjust,
+                        adjusts=requested_adjusts,
                         preferred_provider=req.provider,
                     )
                 return await svc.sync_klines(
                     symbols=target_symbols,
                     periods=req.periods,
-                    adjust=req.adjust,
+                    adjusts=requested_adjusts,
+                    start_date=req.start_date,
+                    end_date=req.end_date,
+                    incremental=req.incremental,
+                    preferred_provider=req.provider,
+                )
+            if req.action == "board_kline":
+                return await svc.sync_board_klines(
+                    board_codes=req.board_codes,
+                    board_type=req.board_type,
+                    periods=req.periods,
                     start_date=req.start_date,
                     end_date=req.end_date,
                     incremental=req.incremental,
