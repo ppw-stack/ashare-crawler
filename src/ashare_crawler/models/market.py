@@ -22,6 +22,13 @@ class AdjustType(StrEnum):
     HFQ = "hfq"  # 后复权
 
 
+ALL_ADJUST_TYPES: tuple[AdjustType, ...] = (
+    AdjustType.QFQ,
+    AdjustType.HFQ,
+    AdjustType.NONE,
+)
+
+
 class StockInfo(BaseModel):
     """Basic security metadata."""
 

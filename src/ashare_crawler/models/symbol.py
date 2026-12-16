@@ -20,6 +20,27 @@ _EXCHANGE_BY_PREFIX = (
 )
 
 _CLEAN_RE = re.compile(r"^(?:(SH|SZ|BJ)[._]?|([012])\.|)?(\d{6})(?:[._]?(SH|SZ|BJ))?$", re.IGNORECASE)
+_BOARD_CODE_RE = re.compile(r"^(?:90\.)?(BK\d{4,})$", re.IGNORECASE)
+
+
+def is_board_code(raw: str) -> bool:
+    """Return True if raw represents an Eastmoney industry/concept board code (e.g. BK0477)."""
+    return bool(_BOARD_CODE_RE.match(raw.strip()))
+
+
+def normalize_board_code(raw: str) -> str:
+    """Normalize board code (`BK0477`, `90.BK0477`, `bk0477`) to canonical `BK0477`."""
+    match = _BOARD_CODE_RE.match(raw.strip())
+    if not match:
+        raise ValueError(f"Unrecognized board code: {raw!r}")
+    return match.group(1).upper()
+
+
+def normalize_kline_symbol(raw: str) -> str:
+    """Normalize either a stock symbol (`600519.SH`) or a board code (`BK0477`)."""
+    if is_board_code(raw):
+        return normalize_board_code(raw)
+    return Symbol.from_any(raw).standard
 
 
 @dataclass(frozen=True, slots=True)

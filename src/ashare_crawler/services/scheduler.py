@@ -4,7 +4,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from loguru import logger
 
-from ashare_crawler.models.market import AdjustType, KlinePeriod
+from ashare_crawler.models.market import KlinePeriod
 from ashare_crawler.services.sync_service import SyncService
 from ashare_crawler.storage.duckdb_store import DuckDBStore
 
@@ -53,13 +53,12 @@ class SyncScheduler:
         stocks = self.duckdb_store.query_stocks(limit=10000)
         symbols = [s["symbol"] for s in stocks]
 
-        # 2. Incremental daily / weekly / monthly K-line sync
+        # 2. Incremental daily / weekly / monthly K-line sync (all 3 adjust types)
         if symbols:
             try:
                 await self.sync_service.sync_klines(
                     symbols=symbols,
                     periods=[KlinePeriod.DAILY, KlinePeriod.WEEKLY, KlinePeriod.MONTHLY],
-                    adjust=AdjustType.QFQ,
                     incremental=True,
                 )
             except Exception as exc:
@@ -71,7 +70,16 @@ class SyncScheduler:
         except Exception as exc:
             logger.warning(f"Post-market boards sync failed: {exc}")
 
-        # 4. Refresh board constituent stock mappings
+        # 4. Incremental industry & concept board K-lines
+        try:
+            await self.sync_service.sync_board_klines(
+                periods=[KlinePeriod.DAILY, KlinePeriod.WEEKLY, KlinePeriod.MONTHLY],
+                incremental=True,
+            )
+        except Exception as exc:
+            logger.warning(f"Post-market board kline incremental sync failed: {exc}")
+
+        # 5. Refresh board constituent stock mappings
         try:
             await self.sync_service.sync_board_members()
         except Exception as exc:

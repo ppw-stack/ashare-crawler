@@ -198,9 +198,11 @@
         <!-- Action Pills -->
         <div>
           <label class="block text-[11px] font-semibold text-on-surface-variant mb-1.5">任务类型</label>
-          <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5 bg-surface-container-low p-1 rounded-lg border border-outline-variant" id="sync-action-group">
+          <div class="grid grid-cols-2 sm:grid-cols-5 gap-1.5 bg-surface-container-low p-1 rounded-lg border border-outline-variant" id="sync-action-group">
             <button type="button" data-action="kline" onclick="selectSyncAction('kline')"
               class="sync-action-btn py-1.5 px-2 rounded-md text-[12px] font-semibold bg-surface-container-lowest text-primary shadow-sm transition-all">K线数据</button>
+            <button type="button" data-action="board_kline" onclick="selectSyncAction('board_kline')"
+              class="sync-action-btn py-1.5 px-2 rounded-md text-[12px] font-medium text-on-surface-variant hover:text-on-surface transition-all">板块K线</button>
             <button type="button" data-action="stock_list" onclick="selectSyncAction('stock_list')"
               class="sync-action-btn py-1.5 px-2 rounded-md text-[12px] font-medium text-on-surface-variant hover:text-on-surface transition-all">股票列表</button>
             <button type="button" data-action="boards" onclick="selectSyncAction('boards')"
@@ -213,7 +215,7 @@
         <!-- Symbols -->
         <div id="field-symbols">
           <div class="flex items-center justify-between mb-1">
-            <label for="sync-symbols" class="text-[11px] font-semibold text-on-surface-variant">标的代码（逗号分隔）</label>
+            <label for="sync-symbols" class="text-[11px] font-semibold text-on-surface-variant">标的代码（支持股票/板块代码，逗号分隔）</label>
             <div class="flex items-center gap-1.5">
               <button type="button" onclick="fillSyncSymbols('600519.SH, 000001.SZ')"
                 class="text-[11px] text-on-surface-variant hover:text-primary px-1.5 py-0.5 rounded bg-surface-container-low border border-outline-variant transition">示例标的</button>
@@ -221,7 +223,7 @@
                 class="text-[11px] text-primary hover:bg-primary-fixed/80 px-1.5 py-0.5 rounded bg-primary-fixed/50 font-medium transition">全部股票 ALL</button>
             </div>
           </div>
-          <input id="sync-symbols" type="text" value="600519.SH, 000001.SZ" placeholder="例如: 600519.SH, 000001.SZ 或 ALL"
+          <input id="sync-symbols" type="text" value="600519.SH, 000001.SZ" placeholder="例如: 600519.SH, 000001.SZ, BK0477 或 ALL"
             class="w-full h-9 px-3 rounded-lg border border-outline-variant bg-surface-container-lowest font-mono text-[13px] text-on-surface focus:outline-none focus:border-primary-container focus:ring-2 focus:ring-primary-container/15" />
         </div>
 
@@ -245,10 +247,10 @@
 
         <!-- K-line Only Options -->
         <div id="field-kline-options" class="space-y-3.5">
-          <!-- Periods & Adjust -->
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label class="block text-[11px] font-semibold text-on-surface-variant mb-1.5">周期多选</label>
+          <!-- Periods & Auto-Adjust Notice -->
+          <div class="space-y-2">
+            <label class="block text-[11px] font-semibold text-on-surface-variant">周期多选</label>
+            <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="flex items-center gap-2">
                 <label class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-outline-variant bg-surface-container-low/40 text-[12px] cursor-pointer hover:bg-surface-container-low">
                   <input type="checkbox" class="sync-period rounded text-primary-container focus:ring-primary-container" value="1d" checked />
@@ -263,17 +265,9 @@
                   <span>月线</span>
                 </label>
               </div>
-            </div>
-            <div>
-              <label class="block text-[11px] font-semibold text-on-surface-variant mb-1.5">复权方式（单次存储1份）</label>
-              <div class="grid grid-cols-3 gap-1 bg-surface-container-low p-0.5 rounded-lg border border-outline-variant">
-                <button type="button" data-adjust="qfq" onclick="selectSyncAdjust('qfq')"
-                  class="sync-adjust-btn py-1.5 rounded text-[11px] font-semibold bg-surface-container-lowest text-primary shadow-sm">前复权</button>
-                <button type="button" data-adjust="hfq" onclick="selectSyncAdjust('hfq')"
-                  class="sync-adjust-btn py-1.5 rounded text-[11px] font-medium text-on-surface-variant hover:text-on-surface">后复权</button>
-                <button type="button" data-adjust="none" onclick="selectSyncAdjust('none')"
-                  class="sync-adjust-btn py-1.5 rounded text-[11px] font-medium text-on-surface-variant hover:text-on-surface">不复权</button>
-              </div>
+              <span id="kline-adjust-hint" class="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-primary-fixed/50 text-primary text-[11px] font-medium">
+                自动同步前复权 / 后复权 / 不复权
+              </span>
             </div>
           </div>
 
@@ -380,26 +374,34 @@
   <!-- ==================== VIEW 2: K线与行情分析 ==================== -->
   <div id="view-kline" class="hidden flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-5 flex flex-col lg:flex-row gap-4">
 
-    <!-- Left Sidebar: 股票池与自选股列表 -->
+    <!-- Left Sidebar: 股票池 / 行业板块 / 概念板块 -->
     <aside class="w-full lg:w-[280px] shrink-0 bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm flex flex-col overflow-hidden lg:self-start lg:sticky lg:top-[72px]">
       <div class="p-3 border-b border-outline-variant space-y-2.5">
         <div class="flex items-center justify-between">
-          <h2 class="text-[14px] font-semibold text-on-surface">股票池与自选股</h2>
+          <h2 class="text-[14px] font-semibold text-on-surface" id="sidebar-title">股票与板块标的</h2>
           <span class="font-mono text-[11px] text-on-surface-variant bg-surface-container-low px-1.5 py-0.5 rounded" id="sidebar-stock-count">-</span>
+        </div>
+        <div class="grid grid-cols-3 gap-1 bg-surface-container-low p-0.5 rounded-lg border border-outline-variant text-[11px]">
+          <button type="button" data-stab="stock" onclick="setSidebarTab('stock')"
+            class="sidebar-tab-btn py-1 rounded font-semibold bg-surface-container-lowest text-primary shadow-sm">个股</button>
+          <button type="button" data-stab="industry" onclick="setSidebarTab('industry')"
+            class="sidebar-tab-btn py-1 rounded font-medium text-on-surface-variant hover:text-on-surface">行业板块</button>
+          <button type="button" data-stab="concept" onclick="setSidebarTab('concept')"
+            class="sidebar-tab-btn py-1 rounded font-medium text-on-surface-variant hover:text-on-surface">概念板块</button>
         </div>
         <div class="relative">
           <span class="material-symbols-outlined text-[16px] text-outline absolute left-2.5 top-1/2 -translate-y-1/2">search</span>
-          <input id="stock-search" type="text" placeholder="搜索代码/简称，回车直达"
+          <input id="stock-search" type="text" placeholder="搜索代码/简称/BK板块，回车直达"
             class="w-full h-8 pl-8 pr-2.5 text-[12px] bg-surface-container-lowest border border-outline-variant rounded-lg text-on-surface placeholder:text-outline focus:outline-none focus:border-primary-container focus:ring-2 focus:ring-primary-container/15" />
         </div>
       </div>
-      <div class="grid grid-cols-12 px-3 py-2 bg-surface-container-low/70 border-b border-outline-variant text-[11px] font-semibold text-on-surface-variant">
+      <div id="sidebar-list-header" class="grid grid-cols-12 px-3 py-2 bg-surface-container-low/70 border-b border-outline-variant text-[11px] font-semibold text-on-surface-variant">
         <div class="col-span-5">名称 / 代码</div>
-        <div class="col-span-4 text-right">最新价</div>
-        <div class="col-span-3 text-right">涨跌幅</div>
+        <div class="col-span-4 text-right" id="sidebar-col2-label">最新价</div>
+        <div class="col-span-3 text-right" id="sidebar-col3-label">涨跌幅</div>
       </div>
-      <div id="stock-list" class="divide-y divide-outline-variant/60 max-h-[260px] lg:max-h-[calc(100vh-230px)] overflow-y-auto">
-        <div class="p-6 text-center text-xs text-on-surface-variant">加载股票列表中...</div>
+      <div id="stock-list" class="divide-y divide-outline-variant/60 max-h-[260px] lg:max-h-[calc(100vh-260px)] overflow-y-auto">
+        <div class="p-6 text-center text-xs text-on-surface-variant">加载列表中...</div>
       </div>
     </aside>
 
@@ -480,12 +482,13 @@
               <button type="button" data-period="1M" onclick="setKlinePeriod('1M')" class="period-tab px-2.5 py-1 rounded text-[12px] font-medium text-on-surface-variant hover:text-on-surface">月线</button>
             </div>
 
-            <!-- Adjust Pills -->
-            <div class="inline-flex items-center bg-surface-container-low p-0.5 rounded-lg border border-outline-variant">
+            <!-- Adjust Pills (hidden for board indices) -->
+            <div id="kline-adjust-group" class="inline-flex items-center bg-surface-container-low p-0.5 rounded-lg border border-outline-variant">
               <button type="button" data-adjust="qfq" onclick="setKlineAdjust('qfq')" class="adjust-pill px-2.5 py-1 rounded text-[12px] font-semibold bg-surface-container-lowest text-primary shadow-sm">前复权 QFQ</button>
               <button type="button" data-adjust="hfq" onclick="setKlineAdjust('hfq')" class="adjust-pill px-2.5 py-1 rounded text-[12px] font-medium text-on-surface-variant hover:text-on-surface">后复权 HFQ</button>
               <button type="button" data-adjust="none" onclick="setKlineAdjust('none')" class="adjust-pill px-2.5 py-1 rounded text-[12px] font-medium text-on-surface-variant hover:text-on-surface">不复权</button>
             </div>
+            <span id="kline-board-badge" class="hidden inline-flex items-center px-2.5 py-1 rounded-lg bg-primary-fixed/50 text-primary text-[11px] font-medium border border-primary/20">板块指数 · 不复权</span>
 
             <!-- MA Toggles -->
             <div class="flex items-center gap-1.5">
@@ -591,6 +594,7 @@
               <input id="board-search" type="text" placeholder="搜板块..." oninput="loadBoards()"
                 class="w-24 sm:w-32 px-2 py-1 text-[11px] bg-surface-container-low border border-outline-variant rounded-md focus:outline-none focus:border-primary" />
               <button type="button" onclick="quickSyncBoards()" class="text-[11px] text-primary hover:underline font-medium">同步板块</button>
+              <button type="button" onclick="quickSyncBoardKlines()" class="text-[11px] text-primary hover:underline font-medium">同步板块K线</button>
               <button type="button" onclick="quickSyncBoardMembers()" class="text-[11px] text-on-surface-variant hover:text-primary font-medium">同步成分股</button>
             </div>
           </div>
@@ -639,6 +643,8 @@
       realtime: '实时',
       adj_factor: '复权',
       boards: '板块',
+      board_members: '成分股',
+      board_kline: '板块K线',
       heat_rank: '热度'
     };
 
@@ -654,7 +660,8 @@
     const state = {
       page: 'scraping',
       syncAction: 'kline',
-      syncAdjust: 'qfq',
+      sidebarTab: 'stock',
+      sidebarBoardsCache: [],
       jobFilter: 'all',
       jobsCache: [],
       realtimeMap: {},
@@ -698,8 +705,12 @@
       if (n >= 1e4) return (n / 1e4).toFixed(1) + '万';
       return n.toFixed(0);
     };
+    const isBoardSymbol = (sym) => /^(?:90\.)?BK\d{4,}$/i.test(String(sym || '').trim());
     const marketName = (sym, market) => {
       const m = (market || (sym.includes('.') ? sym.split('.')[1] : '')).toUpperCase();
+      if (m === 'INDUSTRY') return '行业板块';
+      if (m === 'CONCEPT') return '概念板块';
+      if (isBoardSymbol(sym)) return '板块指数';
       if (m === 'SH') return '上交所';
       if (m === 'SZ') return '深交所';
       if (m === 'BJ') return '北交所';
@@ -901,21 +912,17 @@
           : 'sync-action-btn py-1.5 px-2 rounded-md text-[12px] font-medium text-on-surface-variant hover:text-on-surface transition-all';
       });
       const needsSymbols = action === 'kline';
-      const needsKline = action === 'kline';
-      const needsBoard = action === 'boards' || action === 'board_members';
+      const needsKline = action === 'kline' || action === 'board_kline';
+      const needsBoard = action === 'boards' || action === 'board_members' || action === 'board_kline';
       document.getElementById('field-symbols').classList.toggle('hidden', !needsSymbols);
       document.getElementById('field-kline-options').classList.toggle('hidden', !needsKline);
       document.getElementById('field-board-options').classList.toggle('hidden', !needsBoard);
-    }
-
-    function selectSyncAdjust(adjust) {
-      state.syncAdjust = adjust;
-      document.querySelectorAll('.sync-adjust-btn').forEach(btn => {
-        const active = btn.dataset.adjust === adjust;
-        btn.className = active
-          ? 'sync-adjust-btn py-1.5 rounded text-[11px] font-semibold bg-surface-container-lowest text-primary shadow-sm'
-          : 'sync-adjust-btn py-1.5 rounded text-[11px] font-medium text-on-surface-variant hover:text-on-surface';
-      });
+      const hintEl = document.getElementById('kline-adjust-hint');
+      if (hintEl) {
+        hintEl.textContent = action === 'board_kline'
+          ? '板块指数：拉取行业/概念板块 K 线（不复权）'
+          : '自动同步前复权 / 后复权 / 不复权三种类型';
+      }
     }
 
     function fillSyncSymbols(val) {
@@ -937,7 +944,7 @@
       const reverseChronological = document.getElementById('sync-reverse').checked;
       const background = document.getElementById('sync-background').checked;
 
-      if (state.syncAction === 'kline' && !periods.length) {
+      if ((state.syncAction === 'kline' || state.syncAction === 'board_kline') && !periods.length) {
         showSyncMessage('请至少选择一个 K 线周期（日线 / 周线 / 月线）', 'error');
         return;
       }
@@ -950,7 +957,6 @@
         action: state.syncAction,
         symbols: symbols.length ? symbols : ['600519.SH', '000001.SZ'],
         periods: periods.length ? periods : ['1d'],
-        adjust: state.syncAdjust,
         start_date: startDate,
         end_date: endDate,
         incremental,
@@ -1237,8 +1243,84 @@
 
     async function loadKlineWorkspace() {
       await loadBoards();
-      await loadStockList(document.getElementById('stock-search').value.trim());
+      await loadSidebarItems(document.getElementById('stock-search').value.trim());
       await selectSymbol(state.currentSymbol, state.currentStockMeta);
+    }
+
+    function setSidebarTab(tab) {
+      state.sidebarTab = tab;
+      document.querySelectorAll('.sidebar-tab-btn').forEach(btn => {
+        const active = btn.dataset.stab === tab;
+        btn.className = active
+          ? 'sidebar-tab-btn py-1 rounded font-semibold bg-surface-container-lowest text-primary shadow-sm'
+          : 'sidebar-tab-btn py-1 rounded font-medium text-on-surface-variant hover:text-on-surface';
+      });
+      const col2 = document.getElementById('sidebar-col2-label');
+      const col3 = document.getElementById('sidebar-col3-label');
+      if (tab === 'stock') {
+        if (col2) col2.textContent = '最新价';
+        if (col3) col3.textContent = '涨跌幅';
+      } else {
+        if (col2) col2.textContent = '领涨股';
+        if (col3) col3.textContent = '涨跌幅';
+      }
+      loadSidebarItems(document.getElementById('stock-search').value.trim());
+    }
+
+    async function loadSidebarItems(query = '') {
+      if (state.sidebarTab === 'stock') {
+        await loadStockList(query);
+        return;
+      }
+      try {
+        const params = new URLSearchParams({ board_type: state.sidebarTab, limit: '200' });
+        if (query) params.set('q', query);
+        const res = await fetch(`/api/boards?${params.toString()}`);
+        const data = await res.json();
+        const items = data.boards || [];
+        state.sidebarBoardsCache = items;
+        document.getElementById('sidebar-stock-count').textContent = `${items.length} 个`;
+        renderBoardSidebar(items);
+      } catch (err) {
+        document.getElementById('stock-list').innerHTML = `<div class="p-4 text-center text-xs text-up">加载失败: ${escapeHtml(err.message)}</div>`;
+      }
+    }
+
+    function renderBoardSidebar(items) {
+      const container = document.getElementById('stock-list');
+      if (!items.length) {
+        container.innerHTML = '<div class="p-5 text-center text-xs text-on-surface-variant">暂无板块数据，请先同步行业/概念板块</div>';
+        return;
+      }
+      container.innerHTML = items.map(b => {
+        const active = b.board_code === state.currentSymbol;
+        const pctStr = fmtSignedPct(b.pct_change);
+        const clr = pctColorClass(b.pct_change);
+        const meta = {
+          symbol: b.board_code,
+          name: b.board_name,
+          market: b.board_type === 'industry' ? 'INDUSTRY' : 'CONCEPT',
+          industry: b.board_type === 'industry' ? '行业板块' : '概念板块',
+          isBoard: true,
+          boardType: b.board_type
+        };
+        return `
+          <button type="button" onclick='selectBoard(${escapeHtml(JSON.stringify(b.board_code))}, ${escapeHtml(JSON.stringify(meta))})'
+            class="w-full grid grid-cols-12 items-center px-3 py-2.5 text-left transition-colors border-l-2 ${active ? 'bg-primary-fixed/45 border-primary' : 'hover:bg-surface-container-low/70 border-transparent'}">
+            <div class="col-span-5 min-w-0 pr-1">
+              <div class="text-[13px] ${active ? 'font-semibold' : 'font-medium'} text-on-surface truncate">${escapeHtml(b.board_name)}</div>
+              <div class="font-mono text-[11px] text-on-surface-variant tabular-nums">${escapeHtml(b.board_code)}</div>
+            </div>
+            <div class="col-span-4 text-right text-[11px] text-on-surface-variant truncate pl-1">${escapeHtml(b.leading_stock || '-')}</div>
+            <div class="col-span-3 text-right font-mono text-[11px] tabular-nums font-medium ${clr}">${pctStr}</div>
+          </button>
+        `;
+      }).join('');
+    }
+
+    async function selectBoard(boardCode, meta) {
+      await selectSymbol(boardCode, meta);
+      loadBoardMembers(boardCode, meta?.name || boardCode);
     }
 
     async function loadRealtimeCache() {
@@ -1307,25 +1389,54 @@
         state.currentStockMeta = meta;
       } else {
         const found = state.stocksCache.find(x => x.symbol === symbol) || DEFAULT_STOCKS.find(x => x.symbol === symbol);
-        state.currentStockMeta = found || { symbol, name: symbol, market: '', industry: '' };
+        if (found) {
+          state.currentStockMeta = found;
+        } else {
+          const foundBoard = (tableCache.boards || []).find(b => b.board_code === symbol)
+            || (state.sidebarBoardsCache || []).find(b => b.board_code === symbol);
+          if (foundBoard) {
+            state.currentStockMeta = {
+              symbol: foundBoard.board_code,
+              name: foundBoard.board_name,
+              market: foundBoard.board_type === 'industry' ? 'INDUSTRY' : 'CONCEPT',
+              industry: foundBoard.board_type === 'industry' ? '行业板块' : '概念板块',
+              isBoard: true,
+              boardType: foundBoard.board_type
+            };
+          } else {
+            state.currentStockMeta = { symbol, name: symbol, market: isBoardSymbol(symbol) ? 'BOARD' : '', industry: '' };
+          }
+        }
       }
-      renderStockSidebar(state.stocksCache);
+      if (state.sidebarTab === 'stock') {
+        renderStockSidebar(state.stocksCache);
+      } else {
+        renderBoardSidebar(state.sidebarBoardsCache);
+      }
+      renderBoardsTable();
       await loadKlineAndQuote();
     }
 
     async function loadKlineAndQuote() {
       const sym = state.currentSymbol;
       const period = state.klinePeriod;
-      const adjust = state.klineAdjust;
+      const isBoard = isBoardSymbol(sym);
+      const adjust = isBoard ? 'none' : state.klineAdjust;
+
+      // Toggle adjust pills vs board badge
+      const adjGroup = document.getElementById('kline-adjust-group');
+      const boardBadge = document.getElementById('kline-board-badge');
+      if (adjGroup) adjGroup.classList.toggle('hidden', isBoard);
+      if (boardBadge) boardBadge.classList.toggle('hidden', !isBoard);
 
       // Update basic header immediately
       const meta = state.currentStockMeta || {};
-      const rt = state.realtimeMap[sym];
+      const rt = isBoard ? null : state.realtimeMap[sym];
       document.getElementById('quote-name').textContent = (rt && rt.name) || meta.name || sym;
       document.getElementById('quote-symbol').textContent = sym;
       document.getElementById('quote-market').textContent = marketName(sym, meta.market);
       const indEl = document.getElementById('quote-industry');
-      if (meta.industry) {
+      if (meta.industry && !isBoard) {
         indEl.textContent = meta.industry;
         indEl.classList.remove('hidden');
       } else {
@@ -1353,8 +1464,10 @@
         if (!items.length) {
           updateChartSeries([]);
           showChartEmpty(
-            `暂无 ${sym} 本地 K 线数据`,
-            `周期 ${period} · 复权 ${adjust.toUpperCase()} 尚未入库，点击下方按钮立即抓取。`
+            `暂无 ${meta.name || sym} 本地 K 线数据`,
+            isBoard
+              ? `板块 ${sym} · 周期 ${period} 尚未入库，点击下方按钮立即抓取板块 K 线。`
+              : `周期 ${period} · 复权 ${adjust.toUpperCase()} 尚未入库，点击下方按钮立即抓取（自动同步前/后/不复权）。`
           );
           updateQuoteHeader(rt, null);
           renderKlineTable([]);
@@ -1395,7 +1508,8 @@
       const chgAmt = rt && rt.prev_close != null ? (rt.price - rt.prev_close) : (lastBar ? lastBar.change_amount : null);
       const clr = pctColorClass(pct);
 
-      priceEl.textContent = `¥${fmtNum(price)}`;
+      const isBoard = isBoardSymbol(state.currentSymbol);
+      priceEl.textContent = isBoard ? fmtNum(price) : `¥${fmtNum(price)}`;
       priceEl.className = `font-mono text-[26px] font-semibold tabular-nums ${clr}`;
       chgEl.textContent = `${chgAmt != null ? (chgAmt > 0 ? '+' : '') + fmtNum(chgAmt) + ' ' : ''}(${fmtSignedPct(pct)})`;
       chgEl.className = `font-mono text-[14px] font-medium tabular-nums ${clr}`;
@@ -1586,18 +1700,31 @@
     async function syncCurrentSymbolKline() {
       const btn = document.getElementById('btn-sync-kline');
       btn.disabled = true;
-      showKlineToast(`正在同步 ${state.currentSymbol} (${state.klinePeriod} · ${state.klineAdjust.toUpperCase()}) K 线...`, 'info');
+      const isBoard = isBoardSymbol(state.currentSymbol);
+      showKlineToast(
+        isBoard
+          ? `正在同步板块 ${state.currentSymbol} (${state.klinePeriod}) K 线...`
+          : `正在同步 ${state.currentSymbol} (${state.klinePeriod} · 前/后/不复权) K 线...`,
+        'info'
+      );
       try {
+        const body = isBoard
+          ? {
+              action: 'board_kline',
+              board_codes: [state.currentSymbol],
+              periods: [state.klinePeriod],
+              incremental: true
+            }
+          : {
+              action: 'kline',
+              symbols: [state.currentSymbol],
+              periods: [state.klinePeriod],
+              incremental: true
+            };
         const res = await fetch('/api/sync/trigger', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'kline',
-            symbols: [state.currentSymbol],
-            periods: [state.klinePeriod],
-            adjust: state.klineAdjust,
-            incremental: true
-          })
+          body: JSON.stringify(body)
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
@@ -1637,10 +1764,22 @@
             const upDown = (b.up_count != null || b.down_count != null)
               ? `<span class="text-up">${b.up_count ?? 0}</span>/<span class="text-down">${b.down_count ?? 0}</span>`
               : '-';
+            const activeRow = b.board_code === state.currentSymbol;
+            const meta = {
+              symbol: b.board_code,
+              name: b.board_name,
+              market: isInd ? 'INDUSTRY' : 'CONCEPT',
+              industry: isInd ? '行业板块' : '概念板块',
+              isBoard: true,
+              boardType: b.board_type
+            };
             return `
-            <tr onclick='loadBoardMembers(${JSON.stringify(b.board_code)}, ${JSON.stringify(b.board_name)})'
-              class="hover:bg-surface-container-low/70 cursor-pointer transition-colors">
-              <td class="py-2 px-4 font-medium text-on-surface">${escapeHtml(b.board_name)}</td>
+            <tr onclick='selectBoard(${escapeHtml(JSON.stringify(b.board_code))}, ${escapeHtml(JSON.stringify(meta))})'
+              class="cursor-pointer transition-colors ${activeRow ? 'bg-primary-fixed/40' : 'hover:bg-surface-container-low/70'}">
+              <td class="py-2 px-4 font-medium text-on-surface">
+                <span>${escapeHtml(b.board_name)}</span>
+                <span class="font-mono text-[10px] text-on-surface-variant ml-1.5">${escapeHtml(b.board_code)}</span>
+              </td>
               <td class="py-2 px-2">${badge}</td>
               <td class="py-2 px-3 text-right font-mono font-semibold tabular-nums ${pctColorClass(b.pct_change)}">${fmtSignedPct(b.pct_change)}</td>
               <td class="py-2 px-2 text-right font-mono text-[11px] tabular-nums">${upDown}</td>
@@ -1736,6 +1875,30 @@
       }
     }
 
+    async function quickSyncBoardKlines() {
+      showKlineToast('已在后台启动行业/概念板块 K 线同步任务...', 'info');
+      try {
+        const res = await fetch('/api/sync/trigger', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'board_kline',
+            board_type: currentBoardFilter || null,
+            periods: ['1d', '1w'],
+            incremental: true,
+            background: true
+          })
+        });
+        if (!res.ok) {
+          const d = await res.json().catch(() => ({}));
+          throw new Error(d.detail || `HTTP ${res.status}`);
+        }
+        showKlineToast('板块 K 线后台同步已启动，可在任务日志查看进度', 'success');
+      } catch (err) {
+        showKlineToast(`板块 K 线同步启动失败: ${err.message}`, 'error');
+      }
+    }
+
     async function quickSyncBoardMembers() {
       showKlineToast('已在后台启动板块成分股同步任务...', 'info');
       try {
@@ -1758,12 +1921,33 @@
     let searchTimer = null;
     document.getElementById('stock-search').addEventListener('input', e => {
       clearTimeout(searchTimer);
-      searchTimer = setTimeout(() => loadStockList(e.target.value.trim()), 250);
+      searchTimer = setTimeout(() => loadSidebarItems(e.target.value.trim()), 250);
     });
     document.getElementById('stock-search').addEventListener('keydown', e => {
       if (e.key === 'Enter') {
         const val = e.target.value.trim().toUpperCase();
         if (val) {
+          if (state.sidebarTab !== 'stock') {
+            const bMatch = (state.sidebarBoardsCache || []).find(
+              b => b.board_code.toUpperCase() === val || b.board_name.toUpperCase() === val
+            );
+            if (bMatch) {
+              selectBoard(bMatch.board_code, {
+                symbol: bMatch.board_code,
+                name: bMatch.board_name,
+                market: bMatch.board_type === 'industry' ? 'INDUSTRY' : 'CONCEPT',
+                industry: bMatch.board_type === 'industry' ? '行业板块' : '概念板块',
+                isBoard: true,
+                boardType: bMatch.board_type
+              });
+              return;
+            }
+          }
+          if (isBoardSymbol(val)) {
+            const normBk = val.replace(/^90\./, '');
+            selectBoard(normBk, { symbol: normBk, name: normBk, market: 'BOARD', isBoard: true });
+            return;
+          }
           const match = state.stocksCache.find(s => s.symbol === val || s.code === val || s.name === val);
           if (match) {
             selectSymbol(match.symbol, match);
@@ -1781,7 +1965,6 @@
 
     // Initial load
     selectSyncAction('kline');
-    selectSyncAdjust('qfq');
     loadScrapingWorkspace();
   </script>
 </body>
