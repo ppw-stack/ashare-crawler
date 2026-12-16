@@ -7,6 +7,7 @@ from ashare_crawler.providers.base import (
     ProviderError,
     RateLimitError,
     TokenBucketRateLimiter,
+    UnsupportedProviderError,
 )
 from ashare_crawler.providers.eastmoney import EastmoneyProvider
 from ashare_crawler.providers.router import FailoverRouter
@@ -27,5 +28,6 @@ __all__ = [
     "THSProvider",
     "TencentProvider",
     "TokenBucketRateLimiter",
+    "UnsupportedProviderError",
     "XueqiuProvider",
 ]

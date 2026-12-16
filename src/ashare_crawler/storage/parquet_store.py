@@ -87,23 +87,63 @@ class ParquetStore:
         """Return glob pattern for DuckDB read_parquet with hive partitioning."""
         return str(self.kline_dir / "**" / "*.parquet")
 
+    def _write_partition(self, part_path: Path, rows: list[dict[str, Any]]) -> None:
+        rows.sort(key=lambda r: (str(r["symbol"]), str(r["adjust"]), r["trade_date"]))
+        _fill_derived_bar_fields(rows)
+        table = pa.Table.from_pylist(rows, schema=_KLINE_SCHEMA)
+        _atomic_write_table(table, part_path)
+
+    def _migrate_legacy_partition(self, period_val: str, year: int) -> None:
+        """Split a legacy `(period, year)` partition into per-adjust partitions."""
+        legacy_path = self.kline_dir / f"period={period_val}" / f"year={year}" / "data.parquet"
+        if not legacy_path.exists():
+            return
+        legacy_rows: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for row in pq.read_table(legacy_path).to_pylist():
+            legacy_rows[str(row["adjust"])].append(row)
+
+        for adjust_val, adjust_rows in legacy_rows.items():
+            part_path = (
+                self.kline_dir
+                / f"period={period_val}"
+                / f"year={year}"
+                / f"adjust={adjust_val}"
+                / "data.parquet"
+            )
+            merged: dict[tuple[str, str, str, object], dict[str, Any]] = {}
+            if part_path.exists():
+                for row in pq.read_table(part_path).to_pylist():
+                    key = (row["symbol"], row["period"], row["adjust"], row["trade_date"])
+                    merged[key] = row
+            for row in adjust_rows:
+                key = (row["symbol"], row["period"], row["adjust"], row["trade_date"])
+                merged[key] = row
+            self._write_partition(part_path, list(merged.values()))
+        legacy_path.unlink()
+
     def save_klines(self, bars: list[KlineBar]) -> int:
-        """Upsert K-line bars into `(period, year)` Parquet partitions."""
+        """Upsert K-line bars into `(period, year, adjust)` Parquet partitions."""
         if not bars:
             return 0
 
-        grouped: dict[tuple[str, int], list[KlineBar]] = defaultdict(list)
+        grouped: dict[tuple[str, int, str], list[KlineBar]] = defaultdict(list)
         for bar in bars:
-            grouped[(bar.period.value, bar.trade_date.year)].append(bar)
+            grouped[(bar.period.value, bar.trade_date.year, bar.adjust.value)].append(bar)
+
+        for period_val, year in {(period_val, year) for period_val, year, _ in grouped}:
+            self._migrate_legacy_partition(period_val, year)
 
         written = 0
-        for (period_val, year), group in grouped.items():
-            # Omit partition columns from file body? Keep full columns in file for direct inspection;
-            # DuckDB hive_partitioning reads path keys or columns cleanly.
-            # Note: avoid duplicate column name conflict with hive_partitioning by excluding partition keys
-            # OR not using hive_partitioning if columns are inside. Keeping columns inside & reading
-            # without hive_partitioning=true is simpler and avoids schema/partition collisions.
-            part_path = self.kline_dir / f"period={period_val}" / f"year={year}" / "data.parquet"
+        for (period_val, year, adjust_val), group in grouped.items():
+            # Keep full columns in file body for direct inspection; querying via glob without
+            # hive_partitioning avoids partition-column schema conflicts.
+            part_path = (
+                self.kline_dir
+                / f"period={period_val}"
+                / f"year={year}"
+                / f"adjust={adjust_val}"
+                / "data.parquet"
+            )
 
             merged: dict[tuple[str, str, str, object], dict[str, Any]] = {}
             if part_path.exists():
@@ -133,13 +173,7 @@ class ParquetStore:
                 }
                 written += 1
 
-            rows = sorted(
-                merged.values(),
-                key=lambda r: (str(r["symbol"]), str(r["adjust"]), r["trade_date"]),
-            )
-            _fill_derived_bar_fields(rows)
-            table = pa.Table.from_pylist(rows, schema=_KLINE_SCHEMA)
-            _atomic_write_table(table, part_path)
+            self._write_partition(part_path, list(merged.values()))
 
         return written
 

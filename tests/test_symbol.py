@@ -1,6 +1,12 @@
 import pytest
 
-from ashare_crawler.models.symbol import Market, Symbol
+from ashare_crawler.models.symbol import (
+    Market,
+    Symbol,
+    is_board_code,
+    normalize_board_code,
+    normalize_kline_symbol,
+)
 
 
 def test_symbol_parsing_and_formatting():
@@ -22,6 +28,15 @@ def test_symbol_parsing_and_formatting():
     s4 = Symbol.from_any("830799")
     assert s4.standard == "830799.BJ"
     assert s4.to_eastmoney() == "0.830799"
+
+
+def test_board_code_helpers():
+    assert is_board_code("BK0477")
+    assert is_board_code("90.bk0800")
+    assert not is_board_code("600519.SH")
+    assert normalize_board_code("90.bk0477") == "BK0477"
+    assert normalize_kline_symbol("bk0800") == "BK0800"
+    assert normalize_kline_symbol("600519") == "600519.SH"
 
 
 def test_invalid_symbol_raises():

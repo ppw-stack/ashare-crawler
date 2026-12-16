@@ -7,8 +7,19 @@ from typing import Any
 
 from loguru import logger
 
-from ashare_crawler.models.market import AdjustType, BoardType, KlinePeriod
-from ashare_crawler.models.symbol import Symbol
+from ashare_crawler.models.market import (
+    ALL_ADJUST_TYPES,
+    AdjustType,
+    BoardType,
+    KlineBar,
+    KlinePeriod,
+)
+from ashare_crawler.models.symbol import (
+    Symbol,
+    is_board_code,
+    normalize_board_code,
+    normalize_kline_symbol,
+)
 from ashare_crawler.providers.router import FailoverRouter
 from ashare_crawler.storage.duckdb_store import DuckDBStore
 from ashare_crawler.storage.parquet_store import ParquetStore
@@ -61,20 +72,25 @@ class SyncService:
         self,
         symbols: list[str],
         periods: list[KlinePeriod] | None = None,
-        adjust: AdjustType = AdjustType.QFQ,
+        adjusts: list[AdjustType] | None = None,
         start_date: date | None = None,
         end_date: date | None = None,
         incremental: bool = True,
         preferred_provider: str | None = None,
     ) -> dict[str, Any]:
         target_periods = periods or [KlinePeriod.DAILY]
-        normalized_symbols = [Symbol.from_any(s).standard for s in symbols]
+        target_adjusts = list(adjusts) if adjusts else list(ALL_ADJUST_TYPES)
+        normalized_symbols = [normalize_kline_symbol(s) for s in symbols]
         end_dt = end_date or date.today()
         default_start = start_date or (end_dt - timedelta(days=365))
 
-        tasks_spec: list[tuple[str, KlinePeriod]] = [
-            (sym, period) for sym in normalized_symbols for period in target_periods
-        ]
+        tasks_spec: list[tuple[str, KlinePeriod, AdjustType]] = []
+        for sym in normalized_symbols:
+            sym_adjusts = [AdjustType.NONE] if is_board_code(sym) else target_adjusts
+            for period in target_periods:
+                for adj in sym_adjusts:
+                    tasks_spec.append((sym, period, adj))
+
         job_id = f"kline-{uuid.uuid4().hex[:8]}"
         self.duckdb_store.create_job(job_id, "kline", len(tasks_spec))
 
@@ -84,42 +100,75 @@ class SyncService:
         bars_written = 0
         errors: list[str] = []
 
-        async def _sync_one(sym: str, period: KlinePeriod) -> None:
-            nonlocal completed, failed, bars_written
+        async def _fetch_one(
+            sym: str, period: KlinePeriod, adj: AdjustType
+        ) -> tuple[str, KlinePeriod, AdjustType, list[KlineBar], str | None]:
             async with sem:
                 eff_start = default_start
                 if incremental and start_date is None:
-                    ckpt = self.duckdb_store.get_checkpoint(sym, period, adjust)
+                    ckpt = self.duckdb_store.get_checkpoint(sym, period, adj)
                     if ckpt is not None:
                         # Re-fetch a small overlap window to capture late adjustments/current week/month
                         overlap_days = 7 if period == KlinePeriod.DAILY else 35
                         eff_start = max(default_start, ckpt - timedelta(days=overlap_days))
 
                 try:
-                    bars = await self.router.execute(
-                        "kline",
-                        lambda p: p.fetch_kline(sym, period, eff_start, end_dt, adjust),
-                        preferred_provider=preferred_provider,
-                    )
-                    if bars:
-                        bars_written += self.parquet_store.save_klines(bars)
-                        max_dt = max(b.trade_date for b in bars)
-                        self.duckdb_store.update_checkpoint(sym, period, adjust, max_dt)
-                    completed += 1
+                    if is_board_code(sym):
+                        bars = await self.router.execute(
+                            "board_kline",
+                            lambda p: p.fetch_board_kline(sym, period, eff_start, end_dt),
+                            preferred_provider=preferred_provider,
+                        )
+                    else:
+                        bars = await self.router.execute(
+                            "kline",
+                            lambda p: p.fetch_kline(sym, period, eff_start, end_dt, adj),
+                            preferred_provider=preferred_provider,
+                        )
+                    return sym, period, adj, bars, None
                 except Exception as exc:
+                    logger.warning(f"Failed kline sync for {sym} {period.value} {adj.value}: {exc}")
+                    return sym, period, adj, [], str(exc)
+
+        # Fetch in bounded waves and persist each partition once per wave to avoid repeated rewrites.
+        batch_size = 100
+        for start in range(0, len(tasks_spec), batch_size):
+            batch = tasks_spec[start : start + batch_size]
+            outcomes = await asyncio.gather(
+                *(_fetch_one(sym, period, adj) for sym, period, adj in batch)
+            )
+            successes: list[tuple[str, KlinePeriod, AdjustType, list[KlineBar]]] = []
+            batch_bars: list[KlineBar] = []
+            for sym, period, adj, bars, err in outcomes:
+                if err is not None:
                     failed += 1
-                    errors.append(f"{sym}({period.value}): {exc}")
-                    logger.warning(f"Failed kline sync for {sym} {period.value}: {exc}")
+                    errors.append(f"{sym}({period.value}/{adj.value}): {err}")
+                    continue
+                successes.append((sym, period, adj, bars))
+                batch_bars.extend(bars)
 
-                if (completed + failed) % 50 == 0:
-                    self.duckdb_store.update_job(
-                        job_id,
-                        completed_items=completed,
-                        failed_items=failed,
-                        message=f"progress: bars={bars_written}, ok={completed}, failed={failed}",
-                    )
+            if batch_bars:
+                try:
+                    bars_written += self.parquet_store.save_klines(batch_bars)
+                    for sym, period, adj, bars in successes:
+                        if bars:
+                            max_dt = max(b.trade_date for b in bars)
+                            self.duckdb_store.update_checkpoint(sym, period, adj, max_dt)
+                    completed += len(successes)
+                except (OSError, ValueError, RuntimeError) as exc:
+                    failed += len(successes)
+                    errors.append(f"batch save failed: {exc}")
+                    logger.exception(f"Failed to persist kline batch: {exc}")
+            else:
+                completed += len(successes)
 
-        await asyncio.gather(*(_sync_one(sym, period) for sym, period in tasks_spec))
+            self.duckdb_store.update_job(
+                job_id,
+                completed_items=completed,
+                failed_items=failed,
+                message=f"progress: bars={bars_written}, ok={completed}, failed={failed}",
+            )
+
         self.duckdb_store.refresh_views()
 
         status = "completed" if failed == 0 else ("partial" if completed > 0 else "failed")
@@ -145,7 +194,7 @@ class SyncService:
     async def backfill_daily_reverse(
         self,
         symbols: list[str],
-        adjust: AdjustType = AdjustType.QFQ,
+        adjusts: list[AdjustType] | None = None,
         start_year: int = 1990,
         preferred_provider: str | None = None,
     ) -> dict[str, object]:
@@ -167,7 +216,7 @@ class SyncService:
             res = await self.sync_klines(
                 symbols=symbols,
                 periods=[KlinePeriod.DAILY],
-                adjust=adjust,
+                adjusts=adjusts,
                 start_date=win_start,
                 end_date=win_end,
                 incremental=False,
@@ -239,6 +288,34 @@ class SyncService:
 
         try:
             ranks = await self.router.execute("heat_rank", lambda p: p.fetch_heat_rank(30))
+            if ranks:
+                missing_syms = [r.symbol for r in ranks if not r.name or r.pct_change is None]
+                if missing_syms:
+                    name_map: dict[str, str] = {}
+                    pct_map: dict[str, float | None] = {}
+                    try:
+                        for row in self.duckdb_store.query_stocks(limit=10000):
+                            if row.get("name"):
+                                name_map[row["symbol"]] = str(row["name"])
+                    except Exception:
+                        pass
+                    try:
+                        quotes = await self.router.execute(
+                            "realtime",
+                            lambda p: p.fetch_realtime(missing_syms),
+                        )
+                        for q in quotes:
+                            if q.name:
+                                name_map[q.symbol] = q.name
+                            if q.pct_change is not None:
+                                pct_map[q.symbol] = q.pct_change
+                    except Exception as enrich_exc:
+                        logger.debug(f"Skip heat_rank realtime enrichment: {enrich_exc}")
+                    for r in ranks:
+                        if not r.name and r.symbol in name_map:
+                            r.name = name_map[r.symbol]
+                        if r.pct_change is None and r.symbol in pct_map:
+                            r.pct_change = pct_map[r.symbol]
             heat_count = self.duckdb_store.replace_heat_ranks(ranks)
             msgs.append(f"heat={heat_count}")
         except Exception as exc:
@@ -282,15 +359,50 @@ class SyncService:
                 for code in board_codes
             ]
         else:
-            # Eastmoney constituent API expects BK* codes
-            targets = [
+            bk_targets = [
                 (b["board_code"], BoardType(b.get("board_type") or "concept"))
                 for b in boards
                 if str(b["board_code"]).startswith("BK")
             ]
+            sina_targets = [
+                (b["board_code"], BoardType(b.get("board_type") or "concept"))
+                for b in boards
+                if str(b["board_code"]).startswith("sina_")
+            ]
+            if preferred_provider == "eastmoney":
+                targets = bk_targets
+            elif preferred_provider == "sina":
+                targets = sina_targets
+            else:
+                em_health = self.router.health.get("eastmoney")
+                if bk_targets and (em_health is None or not em_health.is_open):
+                    targets = bk_targets
+                elif sina_targets:
+                    targets = sina_targets
+                else:
+                    targets = bk_targets
 
         job_id = f"bmem-{uuid.uuid4().hex[:8]}"
         self.duckdb_store.create_job(job_id, "board_members", len(targets))
+
+        if not targets:
+            msg = "No supported boards (BK* or sina_*) found for member sync"
+            self.duckdb_store.update_job(
+                job_id,
+                status="failed",
+                completed_items=0,
+                failed_items=0,
+                message=msg,
+                finished=True,
+            )
+            return {
+                "job_id": job_id,
+                "status": "failed",
+                "boards_processed": 0,
+                "failed": 0,
+                "members_written": 0,
+                "message": msg,
+            }
 
         sem = asyncio.Semaphore(self.max_concurrency)
         completed = 0
@@ -301,11 +413,17 @@ class SyncService:
         async def _sync_one(code: str, btype: BoardType) -> None:
             nonlocal completed, failed, members_written
             async with sem:
+                eff_provider = preferred_provider
+                if eff_provider is None:
+                    if code.startswith("BK"):
+                        eff_provider = "eastmoney"
+                    elif code.startswith("sina_"):
+                        eff_provider = "sina"
                 try:
                     members = await self.router.execute(
                         "board_members",
                         lambda p: p.fetch_board_members(code, btype),
-                        preferred_provider=preferred_provider,
+                        preferred_provider=eff_provider,
                     )
                     members_written += self.duckdb_store.replace_board_members(code, members)
                     completed += 1
@@ -341,4 +459,110 @@ class SyncService:
             "boards_processed": completed,
             "failed": failed,
             "members_written": members_written,
+        }
+
+    async def sync_board_klines(
+        self,
+        board_codes: list[str] | None = None,
+        board_type: BoardType | None = None,
+        periods: list[KlinePeriod] | None = None,
+        start_date: date | None = None,
+        end_date: date | None = None,
+        incremental: bool = True,
+        preferred_provider: str | None = None,
+    ) -> dict[str, Any]:
+        """Sync daily/weekly/monthly K-line bars for industry and concept boards.
+
+        Raises:
+            ValueError: If ``board_codes`` contains an invalid board code.
+        """
+        target_periods = periods or [KlinePeriod.DAILY]
+        end_dt = end_date or date.today()
+        default_start = start_date or (end_dt - timedelta(days=365))
+
+        if board_codes:
+            targets = []
+            for c in board_codes:
+                if not is_board_code(c):
+                    raise ValueError(f"Invalid board code: {c}")
+                targets.append(normalize_board_code(c))
+        else:
+            boards = self.duckdb_store.query_boards(board_type=board_type, limit=2000)
+            if not boards:
+                await self.sync_boards_and_heat(board_type=board_type, preferred_provider=preferred_provider)
+                boards = self.duckdb_store.query_boards(board_type=board_type, limit=2000)
+            targets = [
+                normalize_board_code(str(b["board_code"]))
+                for b in boards
+                if is_board_code(str(b["board_code"]))
+            ]
+
+        tasks_spec: list[tuple[str, KlinePeriod]] = [
+            (code, period) for code in targets for period in target_periods
+        ]
+        job_id = f"bkline-{uuid.uuid4().hex[:8]}"
+        self.duckdb_store.create_job(job_id, "board_kline", len(tasks_spec))
+
+        sem = asyncio.Semaphore(self.max_concurrency)
+        completed = 0
+        failed = 0
+        bars_written = 0
+        errors: list[str] = []
+
+        async def _sync_one(code: str, period: KlinePeriod) -> None:
+            nonlocal completed, failed, bars_written
+            async with sem:
+                eff_start = default_start
+                if incremental and start_date is None:
+                    ckpt = self.duckdb_store.get_checkpoint(code, period, AdjustType.NONE)
+                    if ckpt is not None:
+                        overlap_days = 7 if period == KlinePeriod.DAILY else 35
+                        eff_start = max(default_start, ckpt - timedelta(days=overlap_days))
+
+                try:
+                    bars = await self.router.execute(
+                        "board_kline",
+                        lambda p: p.fetch_board_kline(code, period, eff_start, end_dt),
+                        preferred_provider=preferred_provider,
+                    )
+                    if bars:
+                        bars_written += self.parquet_store.save_klines(bars)
+                        max_dt = max(b.trade_date for b in bars)
+                        self.duckdb_store.update_checkpoint(code, period, AdjustType.NONE, max_dt)
+                    completed += 1
+                except Exception as exc:
+                    failed += 1
+                    errors.append(f"{code}({period.value}): {exc}")
+                    logger.warning(f"Failed board kline sync for {code} {period.value}: {exc}")
+
+                if (completed + failed) % 30 == 0:
+                    self.duckdb_store.update_job(
+                        job_id,
+                        completed_items=completed,
+                        failed_items=failed,
+                        message=f"progress: bars={bars_written}, ok={completed}, failed={failed}",
+                    )
+
+        await asyncio.gather(*(_sync_one(code, period) for code, period in tasks_spec))
+        self.duckdb_store.refresh_views()
+
+        status = "completed" if failed == 0 else ("partial" if completed > 0 else "failed")
+        msg = f"bars={bars_written}, ok={completed}, failed={failed}"
+        if errors:
+            msg += f" | {'; '.join(errors[:3])}"
+        self.duckdb_store.update_job(
+            job_id,
+            status=status,
+            completed_items=completed,
+            failed_items=failed,
+            message=msg,
+            finished=True,
+        )
+        return {
+            "job_id": job_id,
+            "status": status,
+            "boards_processed": len(targets),
+            "bars_written": bars_written,
+            "completed": completed,
+            "failed": failed,
         }
