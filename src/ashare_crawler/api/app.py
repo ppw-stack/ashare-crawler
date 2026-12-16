@@ -123,7 +123,7 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
             container.duckdb_store.close()
 
     api = FastAPI(
-        title="A股多平台数据爬取与管理平台",
+        title="股票多平台数据爬取与管理平台",
         version="0.1.0",
         lifespan=lifespan,
     )

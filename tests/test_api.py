@@ -62,6 +62,6 @@ def test_api_endpoints_and_kline_ma(tmp_path):
 
         r_home = client.get("/")
         assert r_home.status_code == 200
-        assert "A股多平台数据爬取与管理平台" in r_home.text
+        assert "股票多平台数据爬取与管理平台" in r_home.text
 
     container.duckdb_store.close()
