@@ -20,6 +20,7 @@ from ashare_crawler.models.symbol import (
     normalize_board_code,
     normalize_kline_symbol,
 )
+from ashare_crawler.providers.base import BaseProvider
 from ashare_crawler.providers.router import FailoverRouter
 from ashare_crawler.storage.duckdb_store import DuckDBStore
 from ashare_crawler.storage.parquet_store import ParquetStore
@@ -209,6 +210,12 @@ class SyncService:
                     )
 
             async def _worker() -> None:
+                async def _fetch_board_kline(provider: BaseProvider) -> list[KlineBar]:
+                    return await provider.fetch_board_kline(sym, period, eff_start, end_dt)
+
+                async def _fetch_kline(provider: BaseProvider) -> list[KlineBar]:
+                    return await provider.fetch_kline(sym, period, eff_start, end_dt, adj)
+
                 while True:
                     try:
                         sym, period, adj, eff_start = work_queue.get_nowait()
@@ -219,17 +226,13 @@ class SyncService:
                         if is_board_code(sym):
                             bars = await self.router.execute(
                                 "board_kline",
-                                lambda p, s=sym, pr=period, st=eff_start: p.fetch_board_kline(
-                                    s, pr, st, end_dt
-                                ),
+                                _fetch_board_kline,
                                 preferred_provider=preferred_provider,
                             )
                         else:
                             bars = await self.router.execute(
                                 "kline",
-                                lambda p, s=sym, pr=period, st=eff_start, a=adj: p.fetch_kline(
-                                    s, pr, st, end_dt, a
-                                ),
+                                _fetch_kline,
                                 preferred_provider=preferred_provider,
                                 load_balance=(preferred_provider is None),
                             )
