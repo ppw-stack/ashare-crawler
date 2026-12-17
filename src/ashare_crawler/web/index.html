@@ -4,12 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Fluke · 股票多平台数据爬取与管理平台</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet" />
-  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
-  <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
+  <link href="/static/fonts.css" rel="stylesheet" />
+  <link href="/static/material-symbols.css" rel="stylesheet" />
+  <script src="/static/tailwindcss.js"></script>
+  <script src="/static/lightweight-charts.standalone.production.js"></script>
   <script>
     tailwind.config = {
       theme: {
@@ -1103,7 +1101,7 @@
       if (tvChart) return;
       const container = document.getElementById('tv-chart-container');
       if (typeof LightweightCharts === 'undefined') {
-        showChartEmpty('TradingView Lightweight Charts 加载失败', '请检查网络连接，无法加载 unpkg.com 上的图表库。');
+        showChartEmpty('TradingView Lightweight Charts 加载失败', '请检查静态资源 /static/lightweight-charts.standalone.production.js 是否可访问。');
         return;
       }
 
@@ -1370,9 +1368,11 @@
       container.innerHTML = headerHint + items.map(s => {
         const rt = state.realtimeMap[s.symbol];
         const active = s.symbol === state.currentSymbol;
-        const priceStr = rt ? fmtNum(rt.price) : '--';
-        const pctStr = rt ? fmtSignedPct(rt.pct_change) : '--';
-        const clr = rt ? pctColorClass(rt.pct_change) : 'text-on-surface-variant';
+        const latestPrice = rt && rt.price != null ? rt.price : (s.latest_close != null ? s.latest_close : null);
+        const latestPct = rt && rt.pct_change != null ? rt.pct_change : (s.latest_pct_change != null ? s.latest_pct_change : null);
+        const priceStr = latestPrice != null ? fmtNum(latestPrice) : '--';
+        const pctStr = latestPct != null ? fmtSignedPct(latestPct) : '--';
+        const clr = latestPct != null ? pctColorClass(latestPct) : 'text-on-surface-variant';
         return `
           <button type="button" onclick='selectSymbol(${JSON.stringify(s.symbol)}, ${JSON.stringify(s)})'
             class="w-full grid grid-cols-12 items-center px-3 py-2.5 text-left transition-colors border-l-2 ${active ? 'bg-primary-fixed/45 border-primary' : 'hover:bg-surface-container-low/70 border-transparent'}">
@@ -1523,7 +1523,7 @@
       document.getElementById('quote-low').textContent = fmtNum(src.low);
       document.getElementById('quote-prev').textContent = fmtNum(prev);
       document.getElementById('quote-volume').textContent = fmtVolume(src.volume);
-      document.getElementById('quote-amount').textContent = fmtAmount(src.amount);
+      document.getElementById('quote-amount').textContent = (src.amount != null && Number(src.amount) > 0) ? fmtAmount(src.amount) : '-';
       const srcName = PROVIDER_LABELS[src.source] || src.source || '-';
       const ts = rt && rt.quote_time ? String(rt.quote_time).replace('T', ' ').slice(5, 16) : (lastBar ? lastBar.trade_date : '');
       document.getElementById('quote-source').textContent = `${srcName}${ts ? ' · ' + ts : ''}`;
@@ -1767,7 +1767,7 @@
               : '<span class="px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 text-[10px] font-medium">概念</span>';
             const upDown = (b.up_count != null || b.down_count != null)
               ? `<span class="text-up">${b.up_count ?? 0}</span>/<span class="text-down">${b.down_count ?? 0}</span>`
-              : '-';
+              : (b.stock_count != null ? `<span class="text-on-surface-variant">${b.stock_count}家</span>` : '-');
             const activeRow = b.board_code === state.currentSymbol;
             const meta = {
               symbol: b.board_code,
