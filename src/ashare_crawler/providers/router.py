@@ -116,7 +116,20 @@ class FailoverRouter:
         preferred_provider: str | None = None,
         load_balance: bool = False,
     ) -> T:
-        """Execute an operation against the first healthy provider that succeeds."""
+        """Execute an operation against the first healthy provider that succeeds.
+
+        Args:
+            capability: Capability name used to look up provider priorities.
+            fn: Coroutine function called with the selected provider.
+            preferred_provider: Provider to try first; overrides priority order.
+            load_balance: When True and no ``preferred_provider`` is given, rotate
+                healthy providers in ``load_balance_pools[capability]`` round-robin;
+                cooling-down providers are only tried after all healthy ones fail.
+
+        Raises:
+            ProviderError: If no provider supports the capability, or every
+                candidate fails.
+        """
         order = list(self.priorities.get(capability, []))
         if preferred_provider and preferred_provider in self.providers:
             order = [preferred_provider] + [n for n in order if n != preferred_provider]

@@ -20,7 +20,7 @@ from ashare_crawler.models.symbol import (
     normalize_board_code,
     normalize_kline_symbol,
 )
-from ashare_crawler.providers.base import BaseProvider
+from ashare_crawler.providers.base import BaseProvider, ProviderError
 from ashare_crawler.providers.router import FailoverRouter
 from ashare_crawler.storage.duckdb_store import DuckDBStore
 from ashare_crawler.storage.parquet_store import ParquetStore
@@ -237,7 +237,7 @@ class SyncService:
                                 load_balance=(preferred_provider is None),
                             )
                         outcome: Outcome = (sym, period, adj, bars, None)
-                    except Exception as exc:
+                    except ProviderError as exc:
                         logger.warning(
                             f"Failed kline sync for {sym} {period.value} {adj.value}: {exc}"
                         )
@@ -247,20 +247,57 @@ class SyncService:
                     if len(buffer) >= flush_size:
                         to_flush = list(buffer)
                         buffer.clear()
-                        await flush_queue.put(to_flush)
+                        await _put(to_flush)
 
             worker_count = min(self.max_concurrency, len(pending_tasks))
             flusher_task = asyncio.create_task(_flusher())
+
+            async def _put(item: list[Outcome] | None) -> None:
+                put_task = asyncio.create_task(flush_queue.put(item))
+                try:
+                    done, _ = await asyncio.wait(
+                        {put_task, flusher_task},
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if flusher_task in done:
+                        put_task.cancel()
+                        await asyncio.gather(put_task, return_exceptions=True)
+                        await flusher_task
+                        raise RuntimeError("flusher stopped unexpectedly")
+                    await put_task
+                finally:
+                    if not put_task.done():
+                        put_task.cancel()
+                        await asyncio.gather(put_task, return_exceptions=True)
+
             workers = [asyncio.create_task(_worker()) for _ in range(worker_count)]
             try:
-                await asyncio.gather(*workers)
+                remaining: set[asyncio.Task[None]] = {flusher_task, *workers}
+                while remaining:
+                    done, remaining = await asyncio.wait(
+                        remaining, return_when=asyncio.FIRST_COMPLETED
+                    )
+                    for task in done:
+                        if task.cancelled():
+                            raise asyncio.CancelledError
+                        exc = task.exception()
+                        if exc is not None:
+                            raise exc
+                        if task is flusher_task:
+                            raise RuntimeError("flusher stopped unexpectedly")
+                    if all(worker.done() for worker in workers):
+                        break
                 if buffer:
                     to_flush = list(buffer)
                     buffer.clear()
-                    await flush_queue.put(to_flush)
-            finally:
-                await flush_queue.put(None)
+                    await _put(to_flush)
+                await _put(None)
                 await flusher_task
+            finally:
+                for task in (flusher_task, *workers):
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(flusher_task, *workers, return_exceptions=True)
 
         if bars_written > 0:
             await asyncio.to_thread(self.duckdb_store.refresh_views)

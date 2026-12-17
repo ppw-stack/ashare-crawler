@@ -1,3 +1,4 @@
+import asyncio
 from datetime import UTC, date, datetime
 
 import httpx
@@ -173,5 +174,41 @@ async def test_sync_klines_pipeline_skips_up_to_date_and_respects_default_adjust
         # Only 000001.SZ (qfq) should have been fetched over the network
         assert provider.calls == [("000001.SZ", KlinePeriod.DAILY, AdjustType.QFQ)]
         assert db_store.get_checkpoint("000001.SZ", KlinePeriod.DAILY, AdjustType.QFQ) == target_end
+    finally:
+        db_store.close()
+
+
+@pytest.mark.asyncio
+async def test_sync_klines_propagates_flusher_error_without_hanging(tmp_path, monkeypatch):
+    pq_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "ashare.duckdb", pq_store)
+
+    def failing_update_job(*args, **kwargs):
+        raise RuntimeError("update_job failed")
+
+    try:
+        monkeypatch.setattr(db_store, "update_job", failing_update_job)
+        async with httpx.AsyncClient() as client:
+            provider = _CountingKlineProvider(client=client)
+            router = FailoverRouter(providers={"tencent": provider})
+            service = SyncService(
+                router=router,
+                parquet_store=pq_store,
+                duckdb_store=db_store,
+                max_concurrency=4,
+                default_adjusts=[AdjustType.QFQ],
+            )
+            symbols = [f"{600000 + i:06d}.SH" for i in range(400)]
+
+            with pytest.raises(RuntimeError, match="update_job failed"):
+                await asyncio.wait_for(
+                    service.sync_klines(
+                        symbols=symbols,
+                        periods=[KlinePeriod.DAILY],
+                        end_date=date(2026, 12, 17),
+                        incremental=False,
+                    ),
+                    timeout=5.0,
+                )
     finally:
         db_store.close()

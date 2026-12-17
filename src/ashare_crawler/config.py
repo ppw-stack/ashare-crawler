@@ -48,8 +48,11 @@ class Settings(BaseSettings):
                 continue
             try:
                 adj = AdjustType(token)
-            except ValueError:
-                continue
+            except ValueError as exc:
+                allowed = ", ".join(a.value for a in ALL_ADJUST_TYPES)
+                raise ValueError(
+                    f"invalid adjust type in default_adjusts: {token!r}; expected one of: {allowed}"
+                ) from exc
             if adj not in result:
                 result.append(adj)
         return result or list(ALL_ADJUST_TYPES)
