@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 
 import pytest
@@ -471,5 +472,70 @@ def test_upsert_stocks_preserves_existing_fields_when_missing(tmp_path):
             ["600519.SH"],
         ).fetchone()
         assert row == ("酒饮料", date(2001, 8, 28), "exchange")
+    finally:
+        db_store.close()
+
+
+def test_duckdb_concurrent_queries_and_transactions_are_serialized(tmp_path):
+    pq_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "ashare.duckdb", pq_store)
+    stocks = [
+        StockInfo(
+            symbol=f"{600000 + i:06d}.SH",
+            code=f"{600000 + i:06d}",
+            name=f"并发股{i}",
+            market="SH",
+            source="eastmoney",
+        )
+        for i in range(10)
+    ]
+    bar = KlineBar(
+        symbol="600000.SH",
+        period=KlinePeriod.DAILY,
+        adjust=AdjustType.QFQ,
+        trade_date=date(2026, 12, 17),
+        open=10.0,
+        high=10.5,
+        low=9.8,
+        close=10.2,
+        pct_change=2.0,
+        source="eastmoney",
+    )
+    db_store.upsert_stocks(stocks)
+
+    errors: list[Exception] = []
+
+    def writer() -> None:
+        try:
+            for _ in range(10):
+                with db_store.transaction():
+                    db_store.upsert_stock_latest_klines([bar])
+                    db_store.update_checkpoint(
+                        "600000.SH", KlinePeriod.DAILY, AdjustType.QFQ, bar.trade_date
+                    )
+        except Exception as exc:
+            errors.append(exc)
+
+    def reader() -> None:
+        try:
+            for _ in range(10):
+                rows = db_store.query_stocks(limit=50, include_latest=False)
+                assert len(rows) == len(stocks)
+                assert db_store.count_stocks() == len(stocks)
+        except Exception as exc:
+            errors.append(exc)
+
+    try:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            futures = [pool.submit(writer) for _ in range(4)]
+            futures += [pool.submit(reader) for _ in range(4)]
+            for future in futures:
+                future.result()
+        assert errors == []
+        assert (
+            db_store.get_checkpoint("600000.SH", KlinePeriod.DAILY, AdjustType.QFQ)
+            == bar.trade_date
+        )
+        assert db_store._conn.execute("SELECT COUNT(*) FROM stock_latest_kline").fetchone() == (1,)
     finally:
         db_store.close()

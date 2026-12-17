@@ -249,6 +249,68 @@ if (testCase === 'sidebar_fallback') {
     console.error(err);
     process.exit(1);
   });
+} else if (testCase === 'sidebar_failure') {
+  sandbox.URLSearchParams = URLSearchParams;
+  const stock = { symbol: '600000.SH', name: '浦发银行', latest_close: 9.1, latest_pct_change: 0.5 };
+  const board = { board_code: 'BK0100', board_name: '白酒', board_type: 'industry', pct_change: 2.5, leading_stock: '贵州茅台' };
+  let shouldFail = false;
+  sandbox.fetch = async (url) => {
+    if (shouldFail) throw new Error('network down');
+    const u = new URL('http://localhost' + url);
+    if (u.pathname === '/api/stocks') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ items: [stock], count: 1, total: 1, offset: 0, limit: 200, has_more: false })
+      };
+    }
+    if (u.pathname === '/api/boards') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ boards: [board], count: 1, total: 1, offset: 0, limit: 200, has_more: false })
+      };
+    }
+    throw new Error('unexpected url: ' + url);
+  };
+
+  (async () => {
+    await vm.runInContext(`
+      (async () => {
+        state.sidebarTab = 'stock';
+        await loadSidebarItems('');
+      })()
+    `, ctx);
+    shouldFail = true;
+    await vm.runInContext(`loadSidebarItems('')`, ctx);
+    const stockFailure = {
+      countText: getEl('sidebar-stock-count').textContent,
+      loaded: vm.runInContext('state.stocksCache.length', ctx),
+      footer: getEl('sidebar-list-footer').innerHTML,
+      html: getEl('stock-list').innerHTML,
+    };
+
+    shouldFail = false;
+    await vm.runInContext(`
+      (async () => {
+        state.sidebarTab = 'industry';
+        await loadSidebarItems('');
+      })()
+    `, ctx);
+    shouldFail = true;
+    await vm.runInContext(`loadSidebarItems('')`, ctx);
+    const boardFailure = {
+      countText: getEl('sidebar-stock-count').textContent,
+      loaded: vm.runInContext('state.sidebarBoardsCache.length', ctx),
+      footer: getEl('sidebar-list-footer').innerHTML,
+      html: getEl('stock-list').innerHTML,
+    };
+
+    console.log(JSON.stringify({ stockFailure, boardFailure }));
+  })().catch(err => {
+    console.error(err);
+    process.exit(1);
+  });
 } else {
   throw new Error('Unknown testCase: ' + testCase);
 }
@@ -377,3 +439,13 @@ def test_sidebar_loads_complete_stocks_industry_and_concept_lists():
     assert all_con["loaded"] == 3
     assert "已展示全部 3 个" in all_con["footer"]
     assert "BK0202" in all_con["html"]
+
+
+def test_sidebar_non_append_failure_clears_stale_cache_and_totals():
+    out = _run_ui_case("sidebar_failure")
+    for key in ("stockFailure", "boardFailure"):
+        result = out[key]
+        assert result["loaded"] == 0
+        assert result["countText"] == "-"
+        assert "加载失败: network down" in result["html"]
+        assert result["footer"] == ""

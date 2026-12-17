@@ -899,7 +899,8 @@ class DuckDBStore:
         return results
 
     def _scalar_int(self, sql: str) -> int:
-        row = self._conn.execute(sql).fetchone()
+        with self._lock:
+            row = self._conn.execute(sql).fetchone()
         return int(row[0]) if row is not None else 0
 
     def get_storage_stats(self) -> dict[str, Any]:
