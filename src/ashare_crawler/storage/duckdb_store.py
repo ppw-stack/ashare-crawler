@@ -188,9 +188,18 @@ class DuckDBStore:
         with self._lock:
             self._conn.executemany(
                 """
-                INSERT OR REPLACE INTO stock_universe
+                INSERT INTO stock_universe
                 (symbol, code, name, market, industry, list_date, status, source, updated_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (symbol) DO UPDATE SET
+                    code = excluded.code,
+                    name = excluded.name,
+                    market = excluded.market,
+                    industry = COALESCE(excluded.industry, stock_universe.industry),
+                    list_date = COALESCE(excluded.list_date, stock_universe.list_date),
+                    status = excluded.status,
+                    source = excluded.source,
+                    updated_at = excluded.updated_at
                 """,
                 rows,
             )

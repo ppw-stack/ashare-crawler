@@ -53,6 +53,7 @@ class SyncService:
                 "stock_list",
                 lambda p: p.fetch_stock_list(),
                 preferred_provider=preferred_provider,
+                load_balance=(preferred_provider is None),
             )
             count = self.duckdb_store.upsert_stocks(stocks)
             self.duckdb_store.update_job(
@@ -230,6 +231,7 @@ class SyncService:
                                 "board_kline",
                                 _fetch_board_kline,
                                 preferred_provider=preferred_provider,
+                                load_balance=(preferred_provider is None),
                             )
                         else:
                             bars = await self.router.execute(
@@ -374,6 +376,7 @@ class SyncService:
                 "realtime",
                 lambda p: p.fetch_realtime(normalized),
                 preferred_provider=preferred_provider,
+                load_balance=(preferred_provider is None),
             )
             count = self.duckdb_store.upsert_realtime_quotes(quotes)
             self.duckdb_store.update_job(
@@ -412,6 +415,7 @@ class SyncService:
                 "boards",
                 lambda p: p.fetch_boards(board_type=board_type),
                 preferred_provider=preferred_provider,
+                load_balance=(preferred_provider is None),
             )
             board_count = self.duckdb_store.upsert_boards(boards)
             industry_count = sum(1 for b in boards if b.board_type == BoardType.INDUSTRY)
@@ -421,7 +425,12 @@ class SyncService:
             msgs.append(f"boards_err={exc}")
 
         try:
-            ranks = await self.router.execute("heat_rank", lambda p: p.fetch_heat_rank(30))
+            ranks = await self.router.execute(
+                "heat_rank",
+                lambda p: p.fetch_heat_rank(30),
+                preferred_provider=preferred_provider,
+                load_balance=(preferred_provider is None),
+            )
             if ranks:
                 missing_syms = [r.symbol for r in ranks if not r.name or r.pct_change is None]
                 if missing_syms:
@@ -441,6 +450,8 @@ class SyncService:
                         quotes = await self.router.execute(
                             "realtime",
                             lambda p: p.fetch_realtime(missing_syms),
+                            preferred_provider=preferred_provider,
+                            load_balance=(preferred_provider is None),
                         )
                         for q in quotes:
                             if q.name:
@@ -562,6 +573,7 @@ class SyncService:
                         "board_members",
                         lambda p: p.fetch_board_members(code, btype),
                         preferred_provider=eff_provider,
+                        load_balance=(eff_provider is None),
                     )
                     members_written += self.duckdb_store.replace_board_members(code, members)
                     completed += 1
@@ -662,6 +674,7 @@ class SyncService:
                         "board_kline",
                         lambda p: p.fetch_board_kline(code, period, eff_start, end_dt),
                         preferred_provider=preferred_provider,
+                        load_balance=(preferred_provider is None),
                     )
                     if bars:
                         bars_written += self.parquet_store.save_klines(bars)

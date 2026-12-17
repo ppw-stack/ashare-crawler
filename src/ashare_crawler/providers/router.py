@@ -16,6 +16,16 @@ from ashare_crawler.providers.base import (
 
 T = TypeVar("T")
 
+# Providers kept out of default round-robin pools (still available as priority fallbacks):
+# - baostock kline calls are serialized by a process-global lock
+# - exchange realtime fetches one symbol per HTTP request (no batching)
+# - ths boards use a board_code namespace not consumed by member/kline sync
+_LOAD_BALANCE_EXCLUSIONS: dict[str, frozenset[str]] = {
+    "kline": frozenset({"baostock"}),
+    "realtime": frozenset({"exchange"}),
+    "boards": frozenset({"ths"}),
+}
+
 
 @dataclass
 class ProviderHealth:
@@ -65,7 +75,8 @@ class FailoverRouter:
     }
 
     LOAD_BALANCE_POOLS: dict[str, list[str]] = {
-        "kline": ["tencent", "sina", "eastmoney"],
+        cap: [p for p in providers if p not in _LOAD_BALANCE_EXCLUSIONS.get(cap, frozenset())]
+        for cap, providers in DEFAULT_PRIORITIES.items()
     }
 
     def __init__(
@@ -76,6 +87,7 @@ class FailoverRouter:
         cooldown_seconds: float = 60.0,
         max_cooldown_seconds: float = 600.0,
         load_balance_pools: dict[str, list[str]] | None = None,
+        load_balance_enabled: bool = True,
     ) -> None:
         self.providers = providers
         self.priorities = priorities or dict(self.DEFAULT_PRIORITIES)
@@ -85,6 +97,7 @@ class FailoverRouter:
         self.load_balance_pools = (
             load_balance_pools if load_balance_pools is not None else dict(self.LOAD_BALANCE_POOLS)
         )
+        self.load_balance_enabled = load_balance_enabled
         self._rr_cursors: dict[str, int] = {}
         self.health: dict[str, ProviderHealth] = {
             name: ProviderHealth(name=name) for name in providers
@@ -122,9 +135,10 @@ class FailoverRouter:
             capability: Capability name used to look up provider priorities.
             fn: Coroutine function called with the selected provider.
             preferred_provider: Provider to try first; overrides priority order.
-            load_balance: When True and no ``preferred_provider`` is given, rotate
-                healthy providers in ``load_balance_pools[capability]`` round-robin;
-                cooling-down providers are only tried after all healthy ones fail.
+            load_balance: When True (and load balancing is enabled) and no
+                ``preferred_provider`` is given, rotate healthy providers in
+                ``load_balance_pools[capability]`` round-robin; cooling-down
+                providers are only tried after all healthy ones fail.
 
         Returns:
             The value returned by ``fn`` for the first provider that succeeds.
@@ -148,7 +162,7 @@ class FailoverRouter:
 
         # Prefer healthy providers first; fall back to cooling-down ones if all healthy fail
         healthy = [name for name in candidates if not self.health[name].is_open]
-        if load_balance and not preferred_provider:
+        if load_balance and self.load_balance_enabled and not preferred_provider:
             pool = set(self.load_balance_pools.get(capability, ()))
             lb_healthy = [name for name in healthy if name in pool]
             if len(lb_healthy) > 1:

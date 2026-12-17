@@ -99,7 +99,10 @@ def build_container(settings: Settings) -> AppContainer:
             rate_per_sec=settings.default_rate_limit,
         ),
     }
-    router = FailoverRouter(providers=providers)
+    router = FailoverRouter(
+        providers=providers,
+        load_balance_enabled=settings.load_balance_enabled,
+    )
     parquet_store = ParquetStore(settings.parquet_dir)
     duckdb_store = DuckDBStore(settings.duckdb_path, parquet_store)
     sync_service = SyncService(
