@@ -228,6 +228,7 @@ def test_sync_kline_all_three_adjusts_and_board_kline(tmp_path):
 
 
 def test_static_assets_are_served_locally(tmp_path):
+    """验证首页引用的本地 /static 静态资源（含 CSS 内嵌套 url）均返回 200 且非空。"""
     settings = Settings(
         data_dir=tmp_path / "data",
         duckdb_path=tmp_path / "data" / "ashare.duckdb",
