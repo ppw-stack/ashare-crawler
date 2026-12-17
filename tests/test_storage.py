@@ -1,5 +1,7 @@
 from datetime import date, timedelta
 
+import pytest
+
 from ashare_crawler.models.market import (
     AdjustType,
     BoardMember,
@@ -165,6 +167,47 @@ def test_duckdb_bulk_checkpoints(tmp_path):
             [("600519.SH", KlinePeriod.DAILY, AdjustType.QFQ, date(2026, 12, 17))]
         )
         assert db_store.get_checkpoint("600519.SH", KlinePeriod.DAILY, AdjustType.QFQ) == date(2026, 12, 17)
+    finally:
+        db_store.close()
+
+
+def test_duckdb_transaction_commits_and_rolls_back(tmp_path):
+    pq_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "ashare.duckdb", pq_store)
+    bar = KlineBar(
+        symbol="600519.SH",
+        period=KlinePeriod.DAILY,
+        adjust=AdjustType.QFQ,
+        trade_date=date(2026, 12, 17),
+        open=100.0,
+        high=105.0,
+        low=99.0,
+        close=104.0,
+        pct_change=4.0,
+        source="eastmoney",
+    )
+
+    try:
+        with pytest.raises(RuntimeError, match="boom"):
+            with db_store.transaction():
+                db_store.upsert_stock_latest_klines([bar])
+                db_store.update_checkpoint(
+                    "600519.SH", KlinePeriod.DAILY, AdjustType.QFQ, bar.trade_date
+                )
+                raise RuntimeError("boom")
+
+        assert db_store.get_checkpoint("600519.SH", KlinePeriod.DAILY, AdjustType.QFQ) is None
+        assert db_store._conn.execute("SELECT COUNT(*) FROM stock_latest_kline").fetchone() == (0,)
+
+        with db_store.transaction():
+            db_store.upsert_stock_latest_klines([bar])
+            db_store.update_checkpoint("600519.SH", KlinePeriod.DAILY, AdjustType.QFQ, bar.trade_date)
+
+        assert (
+            db_store.get_checkpoint("600519.SH", KlinePeriod.DAILY, AdjustType.QFQ)
+            == bar.trade_date
+        )
+        assert db_store._conn.execute("SELECT COUNT(*) FROM stock_latest_kline").fetchone() == (1,)
     finally:
         db_store.close()
 

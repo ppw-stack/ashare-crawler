@@ -1,6 +1,7 @@
 """Orchestrates multi-platform fetching, checkpoints, and DuckDB/Parquet persistence."""
 
 import asyncio
+import inspect
 import uuid
 from datetime import date, timedelta
 from typing import Any
@@ -149,14 +150,22 @@ class SyncService:
             checkpoint_updates: list[tuple[str, KlinePeriod, AdjustType, date]],
         ) -> int:
             written = self.parquet_store.save_klines(batch_bars)
-            if hasattr(self.duckdb_store, "upsert_stock_latest_klines"):
-                self.duckdb_store.upsert_stock_latest_klines(batch_bars)
-            if checkpoint_updates:
-                if hasattr(self.duckdb_store, "update_checkpoints_bulk"):
-                    self.duckdb_store.update_checkpoints_bulk(checkpoint_updates)
-                else:
-                    for sym, period, adj, max_dt in checkpoint_updates:
-                        self.duckdb_store.update_checkpoint(sym, period, adj, max_dt)
+
+            def _persist_duckdb() -> None:
+                if hasattr(self.duckdb_store, "upsert_stock_latest_klines"):
+                    self.duckdb_store.upsert_stock_latest_klines(batch_bars)
+                if checkpoint_updates:
+                    if hasattr(self.duckdb_store, "update_checkpoints_bulk"):
+                        self.duckdb_store.update_checkpoints_bulk(checkpoint_updates)
+                    else:
+                        for sym, period, adj, max_dt in checkpoint_updates:
+                            self.duckdb_store.update_checkpoint(sym, period, adj, max_dt)
+
+            if hasattr(self.duckdb_store, "transaction"):
+                with self.duckdb_store.transaction():
+                    _persist_duckdb()
+            else:
+                _persist_duckdb()
             return written
 
         if pending_tasks:
@@ -437,10 +446,22 @@ class SyncService:
                     name_map: dict[str, str] = {}
                     pct_map: dict[str, float | None] = {}
                     try:
+                        query_stocks = self.duckdb_store.query_stocks
                         try:
-                            stock_rows = self.duckdb_store.query_stocks(limit=10000, include_latest=False)
-                        except TypeError:
-                            stock_rows = self.duckdb_store.query_stocks(limit=10000)
+                            parameters = inspect.signature(query_stocks).parameters.values()
+                            supports_include_latest = any(
+                                p.name == "include_latest" or p.kind is inspect.Parameter.VAR_KEYWORD
+                                for p in parameters
+                            )
+                        except (TypeError, ValueError):
+                            supports_include_latest = False
+                        if supports_include_latest:
+                            stock_rows = query_stocks(limit=10000, include_latest=False)
+                        else:
+                            logger.debug(
+                                "query_stocks_include_latest_unsupported: falling back to legacy query_stocks"
+                            )
+                            stock_rows = query_stocks(limit=10000)
                         for row in stock_rows:
                             if row.get("name"):
                                 name_map[row["symbol"]] = str(row["name"])

@@ -1991,7 +1991,7 @@
 
     async function loadBoards() {
       try {
-        const params = new URLSearchParams({ limit: '100', include_heat: 'false' });
+        const params = new URLSearchParams({ limit: '100' });
         if (currentBoardFilter) params.set('board_type', currentBoardFilter);
         const q = (document.getElementById('board-search')?.value || '').trim();
         if (q) params.set('q', q);
