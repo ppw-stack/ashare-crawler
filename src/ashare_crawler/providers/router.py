@@ -65,7 +65,7 @@ class FailoverRouter:
     }
 
     LOAD_BALANCE_POOLS: dict[str, list[str]] = {
-        "kline": ["tencent", "sina", "eastmoney"],
+        cap: list(providers) for cap, providers in DEFAULT_PRIORITIES.items()
     }
 
     def __init__(

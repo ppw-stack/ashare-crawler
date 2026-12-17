@@ -233,3 +233,31 @@ async def test_router_load_balance_round_robin_and_skips_cooling():
             )
             sources_after.append(bars[0].source)
         assert sources_after == ["tencent", "tencent", "tencent"]
+
+
+@pytest.mark.asyncio
+async def test_router_default_load_balance_pool_includes_all_kline_providers():
+    assert FailoverRouter.LOAD_BALANCE_POOLS["kline"] == FailoverRouter.DEFAULT_PRIORITIES["kline"]
+
+    async with httpx.AsyncClient() as client:
+        names = ["tencent", "sina", "eastmoney", "baostock", "exchange"]
+        providers: dict[str, BaseProvider] = {}
+        for name in names:
+            p = _HealthyFallbackProvider(client=client)
+            p.name = name
+            providers[name] = p
+
+        router = FailoverRouter(providers=providers)
+
+        sources = []
+        for _ in range(len(names)):
+            bars = await router.execute(
+                "kline",
+                lambda p: p.fetch_kline("000001.SZ", KlinePeriod.DAILY, date(2026, 12, 1), date(2026, 12, 15)),
+                load_balance=True,
+            )
+            sources.append(bars[0].source)
+
+        assert sources == names
+        for name in names:
+            assert router.health[name].total_requests == 1
