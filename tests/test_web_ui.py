@@ -442,6 +442,7 @@ def test_sidebar_loads_complete_stocks_industry_and_concept_lists():
 
 
 def test_sidebar_non_append_failure_clears_stale_cache_and_totals():
+    """验证非分页追加场景下加载失败会清空旧缓存并重置总数显示。"""
     out = _run_ui_case("sidebar_failure")
     for key in ("stockFailure", "boardFailure"):
         result = out[key]
