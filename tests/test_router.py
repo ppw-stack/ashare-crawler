@@ -236,8 +236,13 @@ async def test_router_load_balance_round_robin_and_skips_cooling():
 
 
 @pytest.mark.asyncio
-async def test_router_default_load_balance_pool_includes_all_kline_providers():
-    assert FailoverRouter.LOAD_BALANCE_POOLS["kline"] == FailoverRouter.DEFAULT_PRIORITIES["kline"]
+async def test_router_default_load_balance_pool_skips_unsafe_providers():
+    assert FailoverRouter.LOAD_BALANCE_POOLS["kline"] == ["tencent", "sina", "eastmoney", "exchange"]
+    assert FailoverRouter.LOAD_BALANCE_POOLS["realtime"] == ["sina", "tencent", "eastmoney", "xueqiu"]
+    assert FailoverRouter.LOAD_BALANCE_POOLS["boards"] == ["eastmoney", "sina"]
+    assert "baostock" in FailoverRouter.DEFAULT_PRIORITIES["kline"]
+    assert "exchange" in FailoverRouter.DEFAULT_PRIORITIES["realtime"]
+    assert "ths" in FailoverRouter.DEFAULT_PRIORITIES["boards"]
 
     async with httpx.AsyncClient() as client:
         names = ["tencent", "sina", "eastmoney", "baostock", "exchange"]
@@ -249,8 +254,9 @@ async def test_router_default_load_balance_pool_includes_all_kline_providers():
 
         router = FailoverRouter(providers=providers)
 
+        expected = ["tencent", "sina", "eastmoney", "exchange"]
         sources = []
-        for _ in range(len(names)):
+        for _ in range(len(expected)):
             bars = await router.execute(
                 "kline",
                 lambda p: p.fetch_kline("000001.SZ", KlinePeriod.DAILY, date(2026, 12, 1), date(2026, 12, 15)),
@@ -258,6 +264,33 @@ async def test_router_default_load_balance_pool_includes_all_kline_providers():
             )
             sources.append(bars[0].source)
 
-        assert sources == names
-        for name in names:
+        assert sources == expected
+        for name in expected:
             assert router.health[name].total_requests == 1
+        assert router.health["baostock"].total_requests == 0
+
+
+@pytest.mark.asyncio
+async def test_router_load_balance_disabled_uses_priority_order():
+    async with httpx.AsyncClient() as client:
+        p_tx = _HealthyFallbackProvider(client=client)
+        p_tx.name = "tencent"
+        p_sina = _HealthyFallbackProvider(client=client)
+        p_sina.name = "sina"
+        router = FailoverRouter(
+            providers={"tencent": p_tx, "sina": p_sina},
+            priorities={"kline": ["tencent", "sina"]},
+            load_balance_enabled=False,
+        )
+
+        sources = []
+        for _ in range(3):
+            bars = await router.execute(
+                "kline",
+                lambda p: p.fetch_kline("000001.SZ", KlinePeriod.DAILY, date(2026, 12, 1), date(2026, 12, 15)),
+                load_balance=True,
+            )
+            sources.append(bars[0].source)
+
+        assert sources == ["tencent", "tencent", "tencent"]
+        assert router.health["sina"].total_requests == 0

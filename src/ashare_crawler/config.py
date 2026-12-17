@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     request_timeout: float = 15.0
     default_rate_limit: float = 4.0
     max_concurrency: int = 4
+    load_balance_enabled: bool = True
     default_adjusts: str = "none,qfq,hfq"
     proxy_url: str | None = None
 

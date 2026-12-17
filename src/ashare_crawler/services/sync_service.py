@@ -426,7 +426,8 @@ class SyncService:
             ranks = await self.router.execute(
                 "heat_rank",
                 lambda p: p.fetch_heat_rank(30),
-                load_balance=True,
+                preferred_provider=preferred_provider,
+                load_balance=(preferred_provider is None),
             )
             if ranks:
                 missing_syms = [r.symbol for r in ranks if not r.name or r.pct_change is None]
@@ -443,7 +444,8 @@ class SyncService:
                         quotes = await self.router.execute(
                             "realtime",
                             lambda p: p.fetch_realtime(missing_syms),
-                            load_balance=True,
+                            preferred_provider=preferred_provider,
+                            load_balance=(preferred_provider is None),
                         )
                         for q in quotes:
                             if q.name:

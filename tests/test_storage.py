@@ -7,6 +7,7 @@ from ashare_crawler.models.market import (
     ConceptBoard,
     KlineBar,
     KlinePeriod,
+    StockInfo,
 )
 from ashare_crawler.storage.duckdb_store import DuckDBStore
 from ashare_crawler.storage.parquet_store import ParquetStore
@@ -164,5 +165,66 @@ def test_duckdb_bulk_checkpoints(tmp_path):
             [("600519.SH", KlinePeriod.DAILY, AdjustType.QFQ, date(2026, 12, 17))]
         )
         assert db_store.get_checkpoint("600519.SH", KlinePeriod.DAILY, AdjustType.QFQ) == date(2026, 12, 17)
+    finally:
+        db_store.close()
+
+
+def test_upsert_stocks_preserves_existing_fields_when_missing(tmp_path):
+    pq_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "ashare.duckdb", pq_store)
+
+    try:
+        db_store.upsert_stocks(
+            [
+                StockInfo(
+                    symbol="600519.SH",
+                    code="600519",
+                    name="贵州茅台",
+                    market="SH",
+                    industry="制造业",
+                    list_date=date(2001, 8, 27),
+                    status="listed",
+                    source="eastmoney",
+                )
+            ]
+        )
+        db_store.upsert_stocks(
+            [
+                StockInfo(
+                    symbol="600519.SH",
+                    code="600519",
+                    name="贵州茅台",
+                    market="SH",
+                    status="listed",
+                    source="sina",
+                )
+            ]
+        )
+
+        row = db_store._conn.execute(
+            "SELECT industry, list_date, source FROM stock_universe WHERE symbol = ?",
+            ["600519.SH"],
+        ).fetchone()
+        assert row == ("制造业", date(2001, 8, 27), "sina")
+
+        db_store.upsert_stocks(
+            [
+                StockInfo(
+                    symbol="600519.SH",
+                    code="600519",
+                    name="贵州茅台",
+                    market="SH",
+                    industry="酒饮料",
+                    list_date=date(2001, 8, 28),
+                    status="listed",
+                    source="exchange",
+                )
+            ]
+        )
+        row = db_store._conn.execute(
+            "SELECT industry, list_date, source FROM stock_universe WHERE symbol = ?",
+            ["600519.SH"],
+        ).fetchone()
+        assert row == ("酒饮料", date(2001, 8, 28), "exchange")
     finally:
         db_store.close()

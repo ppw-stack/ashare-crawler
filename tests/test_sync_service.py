@@ -120,6 +120,43 @@ async def test_sync_heat_rank_keeps_original_when_enrichment_fails():
     assert store.heat_ranks[0].pct_change is None
 
 
+@pytest.mark.asyncio
+async def test_sync_heat_rank_respects_preferred_provider():
+    rank = HeatRank(
+        rank=1,
+        symbol="000158.SZ",
+        name="",
+        score=2.0,
+        pct_change=None,
+        source="eastmoney",
+    )
+    quote = RealtimeQuote(
+        symbol="000158.SZ",
+        name="实时名称",
+        price=10.0,
+        pct_change=3.5,
+        quote_time=datetime.now(UTC),
+        source="eastmoney",
+    )
+    store = _FakeStore()
+    router = _FakeRouter(
+        {
+            "boards": [],
+            "heat_rank": [rank],
+            "realtime": [quote],
+        }
+    )
+    service = SyncService(router=router, parquet_store=None, duckdb_store=store)
+
+    await service.sync_boards_and_heat(preferred_provider="eastmoney")
+
+    assert router.calls == [
+        ("boards", "eastmoney", False),
+        ("heat_rank", "eastmoney", False),
+        ("realtime", "eastmoney", False),
+    ]
+
+
 class _CountingKlineProvider(BaseProvider):
     name = "tencent"
     capabilities = ProviderCapabilities(kline=True)
