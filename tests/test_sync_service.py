@@ -21,8 +21,10 @@ from ashare_crawler.storage.parquet_store import ParquetStore
 class _FakeRouter:
     def __init__(self, results):
         self.results = results
+        self.calls: list[tuple[str, str | None, bool]] = []
 
-    async def execute(self, capability, fn, preferred_provider=None):
+    async def execute(self, capability, fn, preferred_provider=None, load_balance=False):
+        self.calls.append((capability, preferred_provider, load_balance))
         result = self.results[capability]
         if isinstance(result, Exception):
             raise result
@@ -84,6 +86,11 @@ async def test_sync_heat_rank_enriches_missing_name_and_pct_change():
     assert result["heat_ranks"] == 1
     assert store.heat_ranks[0].name == "实时名称"
     assert store.heat_ranks[0].pct_change == 3.5
+    assert router.calls == [
+        ("boards", None, True),
+        ("heat_rank", None, True),
+        ("realtime", None, True),
+    ]
 
 
 @pytest.mark.asyncio
@@ -111,6 +118,43 @@ async def test_sync_heat_rank_keeps_original_when_enrichment_fails():
     assert result["heat_ranks"] == 1
     assert store.heat_ranks[0].name == "本地名称"
     assert store.heat_ranks[0].pct_change is None
+
+
+@pytest.mark.asyncio
+async def test_sync_heat_rank_respects_preferred_provider():
+    rank = HeatRank(
+        rank=1,
+        symbol="000158.SZ",
+        name="",
+        score=2.0,
+        pct_change=None,
+        source="eastmoney",
+    )
+    quote = RealtimeQuote(
+        symbol="000158.SZ",
+        name="实时名称",
+        price=10.0,
+        pct_change=3.5,
+        quote_time=datetime.now(UTC),
+        source="eastmoney",
+    )
+    store = _FakeStore()
+    router = _FakeRouter(
+        {
+            "boards": [],
+            "heat_rank": [rank],
+            "realtime": [quote],
+        }
+    )
+    service = SyncService(router=router, parquet_store=None, duckdb_store=store)
+
+    await service.sync_boards_and_heat(preferred_provider="eastmoney")
+
+    assert router.calls == [
+        ("boards", "eastmoney", False),
+        ("heat_rank", "eastmoney", False),
+        ("realtime", "eastmoney", False),
+    ]
 
 
 class _CountingKlineProvider(BaseProvider):

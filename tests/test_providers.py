@@ -801,6 +801,8 @@ async def test_exchange_provider_realtime_and_unadjusted_kline():
                 await ex.fetch_kline("830799.BJ", KlinePeriod.DAILY, date(2026, 12, 1), date(2026, 12, 16), AdjustType.NONE)
             with pytest.raises(UnsupportedProviderError):
                 await ex.fetch_realtime(["830799.BJ"])
+            with pytest.raises(UnsupportedProviderError, match="830799.BJ"):
+                await ex.fetch_realtime(["600519.SH", "830799.BJ"])
 
 
 def test_exchange_xlsx_parse_errors_and_size_limit():

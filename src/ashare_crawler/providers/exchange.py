@@ -398,19 +398,21 @@ class ExchangeProvider(BaseProvider):
     async def fetch_realtime(self, symbols: list[str]) -> list[RealtimeQuote]:
         """Fetch realtime snapshots for SH/SZ symbols, preserving input order.
 
-        Unsupported BJ symbols are ignored when other supported symbols are present.
-
         Raises:
-            UnsupportedProviderError: If no SH/SZ symbols are supplied.
+            UnsupportedProviderError: If any BJ symbol is supplied.
             ProviderError: If an exchange request fails or returns invalid data.
             RateLimitError: If an exchange responds with HTTP 429.
         """
         if not symbols:
             return []
         parsed = [Symbol.from_any(s) for s in symbols]
-        supported = [s for s in parsed if s.market in (Market.SH, Market.SZ)]
-        if not supported:
-            raise UnsupportedProviderError("Exchange provider only supports SH and SZ symbols")
+        unsupported = [s for s in parsed if s.market not in (Market.SH, Market.SZ)]
+        if unsupported:
+            codes = ", ".join(s.standard for s in unsupported)
+            raise UnsupportedProviderError(
+                f"Exchange provider only supports SH and SZ symbols: {codes}"
+            )
+        supported = parsed
 
         quotes = await asyncio.gather(
             *(
