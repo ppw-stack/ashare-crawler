@@ -64,10 +64,15 @@ class SyncTriggerRequest(BaseModel):
 
 def build_container(settings: Settings) -> AppContainer:
     settings.ensure_dirs()
+    limits = httpx.Limits(
+        max_connections=max(64, settings.max_concurrency * 4),
+        max_keepalive_connections=max(32, settings.max_concurrency * 2),
+    )
     client = httpx.AsyncClient(
         timeout=settings.request_timeout,
         proxy=settings.proxy_url or None,
         follow_redirects=True,
+        limits=limits,
     )
     providers = {
         "eastmoney": EastmoneyProvider(client=client, rate_per_sec=settings.default_rate_limit),
@@ -101,6 +106,7 @@ def build_container(settings: Settings) -> AppContainer:
         parquet_store=parquet_store,
         duckdb_store=duckdb_store,
         max_concurrency=settings.max_concurrency,
+        default_adjusts=settings.parsed_default_adjusts(),
     )
     scheduler = SyncScheduler(
         sync_service=sync_service,

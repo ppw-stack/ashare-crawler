@@ -1,5 +1,6 @@
 """Partitioned Parquet storage with idempotent upsert/deduplication."""
 
+import threading
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -76,6 +77,7 @@ class ParquetStore:
         self.parquet_dir = parquet_dir
         self.kline_dir = parquet_dir / "kline"
         self.adj_dir = parquet_dir / "adj_factor"
+        self._lock = threading.RLock()
         self.kline_dir.mkdir(parents=True, exist_ok=True)
         self.adj_dir.mkdir(parents=True, exist_ok=True)
 
@@ -130,52 +132,53 @@ class ParquetStore:
         for bar in bars:
             grouped[(bar.period.value, bar.trade_date.year, bar.adjust.value)].append(bar)
 
-        for period_val, year in {(period_val, year) for period_val, year, _ in grouped}:
-            self._migrate_legacy_partition(period_val, year)
+        with self._lock:
+            for period_val, year in {(period_val, year) for period_val, year, _ in grouped}:
+                self._migrate_legacy_partition(period_val, year)
 
-        written = 0
-        for (period_val, year, adjust_val), group in grouped.items():
-            # Keep full columns in file body for direct inspection; querying via glob without
-            # hive_partitioning avoids partition-column schema conflicts.
-            part_path = (
-                self.kline_dir
-                / f"period={period_val}"
-                / f"year={year}"
-                / f"adjust={adjust_val}"
-                / "data.parquet"
-            )
+            written = 0
+            for (period_val, year, adjust_val), group in grouped.items():
+                # Keep full columns in file body for direct inspection; querying via glob without
+                # hive_partitioning avoids partition-column schema conflicts.
+                part_path = (
+                    self.kline_dir
+                    / f"period={period_val}"
+                    / f"year={year}"
+                    / f"adjust={adjust_val}"
+                    / "data.parquet"
+                )
 
-            merged: dict[tuple[str, str, str, object], dict[str, Any]] = {}
-            if part_path.exists():
-                existing_tbl = pq.read_table(part_path)
-                for row in existing_tbl.to_pylist():
-                    key = (row["symbol"], row["period"], row["adjust"], row["trade_date"])
-                    merged[key] = row
+                merged: dict[tuple[str, str, str, object], dict[str, Any]] = {}
+                if part_path.exists():
+                    existing_tbl = pq.read_table(part_path)
+                    for row in existing_tbl.to_pylist():
+                        key = (row["symbol"], row["period"], row["adjust"], row["trade_date"])
+                        merged[key] = row
 
-            for bar in group:
-                key = (bar.symbol, bar.period.value, bar.adjust.value, bar.trade_date)
-                merged[key] = {
-                    "symbol": bar.symbol,
-                    "period": bar.period.value,
-                    "adjust": bar.adjust.value,
-                    "trade_date": bar.trade_date,
-                    "open": bar.open,
-                    "high": bar.high,
-                    "low": bar.low,
-                    "close": bar.close,
-                    "volume": bar.volume,
-                    "amount": bar.amount,
-                    "amplitude": bar.amplitude,
-                    "pct_change": bar.pct_change,
-                    "change_amount": bar.change_amount,
-                    "turnover_rate": bar.turnover_rate,
-                    "source": bar.source,
-                }
-                written += 1
+                for bar in group:
+                    key = (bar.symbol, bar.period.value, bar.adjust.value, bar.trade_date)
+                    merged[key] = {
+                        "symbol": bar.symbol,
+                        "period": bar.period.value,
+                        "adjust": bar.adjust.value,
+                        "trade_date": bar.trade_date,
+                        "open": bar.open,
+                        "high": bar.high,
+                        "low": bar.low,
+                        "close": bar.close,
+                        "volume": bar.volume,
+                        "amount": bar.amount,
+                        "amplitude": bar.amplitude,
+                        "pct_change": bar.pct_change,
+                        "change_amount": bar.change_amount,
+                        "turnover_rate": bar.turnover_rate,
+                        "source": bar.source,
+                    }
+                    written += 1
 
-            self._write_partition(part_path, list(merged.values()))
+                self._write_partition(part_path, list(merged.values()))
 
-        return written
+            return written
 
     def save_adj_factors(self, factors: list[AdjFactor]) -> int:
         """Upsert adjustment factors into Parquet."""
@@ -183,22 +186,23 @@ class ParquetStore:
             return 0
 
         part_path = self.adj_dir / "adj_factor.parquet"
-        merged: dict[tuple[str, object], dict[str, object]] = {}
-        if part_path.exists():
-            existing_tbl = pq.read_table(part_path)
-            for row in existing_tbl.to_pylist():
-                merged[(row["symbol"], row["ex_date"])] = row
+        with self._lock:
+            merged: dict[tuple[str, object], dict[str, object]] = {}
+            if part_path.exists():
+                existing_tbl = pq.read_table(part_path)
+                for row in existing_tbl.to_pylist():
+                    merged[(row["symbol"], row["ex_date"])] = row
 
-        for f in factors:
-            merged[(f.symbol, f.ex_date)] = {
-                "symbol": f.symbol,
-                "ex_date": f.ex_date,
-                "qfq_factor": f.qfq_factor,
-                "hfq_factor": f.hfq_factor,
-                "source": f.source,
-            }
+            for f in factors:
+                merged[(f.symbol, f.ex_date)] = {
+                    "symbol": f.symbol,
+                    "ex_date": f.ex_date,
+                    "qfq_factor": f.qfq_factor,
+                    "hfq_factor": f.hfq_factor,
+                    "source": f.source,
+                }
 
-        rows = sorted(merged.values(), key=lambda r: (str(r["symbol"]), r["ex_date"]))
-        table = pa.Table.from_pylist(rows, schema=_ADJ_SCHEMA)
-        _atomic_write_table(table, part_path)
-        return len(factors)
+            rows = sorted(merged.values(), key=lambda r: (str(r["symbol"]), r["ex_date"]))
+            table = pa.Table.from_pylist(rows, schema=_ADJ_SCHEMA)
+            _atomic_write_table(table, part_path)
+            return len(factors)

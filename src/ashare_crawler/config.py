@@ -5,6 +5,8 @@ from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from ashare_crawler.models.market import ALL_ADJUST_TYPES, AdjustType
+
 
 class Settings(BaseSettings):
     """Runtime settings loaded from environment or .env file."""
@@ -23,6 +25,7 @@ class Settings(BaseSettings):
     request_timeout: float = 15.0
     default_rate_limit: float = 4.0
     max_concurrency: int = 4
+    default_adjusts: str = "none,qfq,hfq"
     proxy_url: str | None = None
 
     xueqiu_cookie: str | None = None
@@ -35,6 +38,24 @@ class Settings(BaseSettings):
 
     api_host: str = "127.0.0.1"
     api_port: int = 8000
+
+    def parsed_default_adjusts(self) -> list[AdjustType]:
+        """Parse comma-separated default adjust types, falling back to all types."""
+        result: list[AdjustType] = []
+        for raw in self.default_adjusts.split(","):
+            token = raw.strip().lower()
+            if not token:
+                continue
+            try:
+                adj = AdjustType(token)
+            except ValueError as exc:
+                allowed = ", ".join(a.value for a in ALL_ADJUST_TYPES)
+                raise ValueError(
+                    f"invalid adjust type in default_adjusts: {token!r}; expected one of: {allowed}"
+                ) from exc
+            if adj not in result:
+                result.append(adj)
+        return result or list(ALL_ADJUST_TYPES)
 
     def ensure_dirs(self) -> None:
         """Create required data and parquet directories."""

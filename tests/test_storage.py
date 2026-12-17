@@ -133,3 +133,36 @@ def test_parquet_upsert_and_duckdb_ma_calculation(tmp_path):
         assert stock_boards[0]["board_name"] == "酿酒行业"
     finally:
         db_store.close()
+
+
+def test_duckdb_bulk_checkpoints(tmp_path):
+    pq_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "ashare.duckdb", pq_store)
+
+    try:
+        db_store.update_checkpoints_bulk(
+            [
+                ("600519.SH", KlinePeriod.DAILY, AdjustType.QFQ, date(2026, 12, 16)),
+                ("600519.SH", KlinePeriod.DAILY, AdjustType.HFQ, date(2026, 12, 15)),
+                ("000001.SZ", KlinePeriod.DAILY, AdjustType.QFQ, date(2026, 12, 17)),
+            ]
+        )
+
+        loaded = db_store.get_checkpoints_bulk(
+            symbols=["600519.SH", "000001.SZ", "300750.SZ"],
+            periods=[KlinePeriod.DAILY],
+            adjusts=[AdjustType.QFQ, AdjustType.HFQ],
+        )
+        assert loaded == {
+            ("600519.SH", "1d", "qfq"): date(2026, 12, 16),
+            ("600519.SH", "1d", "hfq"): date(2026, 12, 15),
+            ("000001.SZ", "1d", "qfq"): date(2026, 12, 17),
+        }
+
+        # Upsert updates existing checkpoint in bulk
+        db_store.update_checkpoints_bulk(
+            [("600519.SH", KlinePeriod.DAILY, AdjustType.QFQ, date(2026, 12, 17))]
+        )
+        assert db_store.get_checkpoint("600519.SH", KlinePeriod.DAILY, AdjustType.QFQ) == date(2026, 12, 17)
+    finally:
+        db_store.close()
