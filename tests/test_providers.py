@@ -1030,6 +1030,17 @@ def test_baostock_safe_socket_patch_handles_eof_and_timeout(monkeypatch):
     resp = fake_socketutil.send_msg("ping")
     assert resp == "00\x0101\x010000hello<![CDATA[]]>\n"
     assert ok_sock.closed is False
+    assert ok_sock.timeouts == [5.0, 5.0, 5.0]
+
+    class _BuggySocket(_EofSocket):
+        def recv(self, n: int) -> bytes:
+            raise RuntimeError("unexpected bug")
+
+    buggy_sock = _BuggySocket()
+    fake_context.default_socket = buggy_sock
+    with pytest.raises(RuntimeError, match="unexpected bug"):
+        fake_socketutil.send_msg("ping")
+    assert fake_context.default_socket is buggy_sock
 
 
 @pytest.mark.asyncio
@@ -1087,3 +1098,33 @@ async def test_baostock_retries_once_on_pagination_exception():
         assert bars[0].close == 10.5
         assert fake_bs.logins == 2
         assert fake_bs.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_baostock_does_not_retry_unexpected_query_errors():
+    class _BrokenBS:
+        def __init__(self) -> None:
+            self.logins = 0
+            self.calls = 0
+
+        def login(self):
+            self.logins += 1
+            return type("R", (), {"error_code": "0", "error_msg": "success"})()
+
+        def query_history_k_data_plus(self, **kwargs):
+            self.calls += 1
+            raise RuntimeError("unexpected bug")
+
+    fake_bs = _BrokenBS()
+    async with httpx.AsyncClient() as client:
+        provider = BaoStockProvider(client=client, rate_per_sec=100.0, bs_module=fake_bs)
+        with pytest.raises(RuntimeError, match="unexpected bug"):
+            await provider.fetch_kline(
+                "600519.SH",
+                KlinePeriod.DAILY,
+                date(2026, 12, 1),
+                date(2026, 12, 16),
+                AdjustType.QFQ,
+            )
+        assert fake_bs.logins == 1
+        assert fake_bs.calls == 1

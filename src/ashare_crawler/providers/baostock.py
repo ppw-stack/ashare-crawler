@@ -3,7 +3,6 @@
 import asyncio
 import socket
 import threading
-import time
 import zlib
 from datetime import date
 from typing import Any
@@ -85,7 +84,7 @@ def _install_safe_socket_patch(timeout: float) -> None:
         try:
             host = cons.BAOSTOCK_VIP_SERVER_IP if api_key.startswith("bs-") else cons.BAOSTOCK_SERVER_IP
             sock.connect((host, cons.BAOSTOCK_SERVER_PORT))
-        except Exception as exc:
+        except OSError as exc:
             try:
                 sock.close()
             except OSError:
@@ -100,17 +99,14 @@ def _install_safe_socket_patch(timeout: float) -> None:
         if default_socket is None:
             return None
         try:
-            deadline = time.monotonic() + _SOCKET_TIMEOUT_SEC
             default_socket.settimeout(_SOCKET_TIMEOUT_SEC)
             default_socket.sendall((msg + "\n").encode("utf-8"))
 
             chunks: list[bytes] = []
             tail = b""
             while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError("BaoStock recv deadline exceeded")
-                default_socket.settimeout(remaining)
+                # Reset the timeout per recv so slow but progressing responses can finish.
+                default_socket.settimeout(_SOCKET_TIMEOUT_SEC)
                 recv = default_socket.recv(8192)
                 if not recv:
                     raise ConnectionError("BaoStock server closed connection (EOF)")
@@ -130,7 +126,7 @@ def _install_safe_socket_patch(timeout: float) -> None:
                 ).decode("utf-8")
                 return head_str + body_str
             return receive.decode("utf-8")
-        except Exception as exc:
+        except (OSError, ValueError, IndexError, zlib.error) as exc:
             logger.warning(f"BaoStock socket send/recv failed, resetting connection: {exc}")
             _close_baostock_socket()
             return None
@@ -236,7 +232,7 @@ class BaoStockProvider(BaseProvider):
             self._ensure_login_sync(bs)
             try:
                 return self._run_query_once_sync(bs, query_fn)
-            except Exception:
+            except (ProviderError, OSError, ValueError, IndexError, zlib.error):
                 # Session/socket may have dropped on the remote server; reset and retry once.
                 self._ensure_login_sync(bs, force=True)
                 try:
@@ -244,7 +240,7 @@ class BaoStockProvider(BaseProvider):
                 except ProviderError:
                     self._reset_session_sync()
                     raise
-                except Exception as exc:
+                except (OSError, ValueError, IndexError, zlib.error) as exc:
                     self._reset_session_sync()
                     raise ProviderError(f"BaoStock query failed after reconnect: {exc}") from exc
 
