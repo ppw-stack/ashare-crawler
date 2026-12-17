@@ -77,7 +77,14 @@ def _install_safe_socket_patch(timeout: float) -> None:
     import baostock.common.context as bs_context
     import baostock.util.socketutil as socketutil
 
-    def _safe_connect(self: Any, api_key: str) -> None:
+    def _safe_connect(self: Any = None, api_key: str | None = None) -> None:
+        # Upstream baostock 0.9.4 calls SocketUtil().connect(api_key) on an
+        # instance; also accept a class-level SocketUtil.connect(api_key) call
+        # where the API key arrives as the first positional argument.
+        if api_key is None and isinstance(self, str):
+            api_key = self
+        if not isinstance(api_key, str):
+            raise TypeError("BaoStock SocketUtil.connect() requires an api_key string")
         _close_baostock_socket()
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock.settimeout(_SOCKET_TIMEOUT_SEC)
@@ -91,7 +98,7 @@ def _install_safe_socket_patch(timeout: float) -> None:
                 pass
             bs_context.default_socket = None
             logger.warning(f"BaoStock socket connect failed: {exc}")
-            return
+            raise ProviderError(f"BaoStock socket connect failed: {exc}") from exc
         bs_context.default_socket = sock
 
     def _safe_send_msg(msg: str) -> str | None:
@@ -229,13 +236,13 @@ class BaoStockProvider(BaseProvider):
         """Execute a synchronous BaoStock query under the global lock with auto-relogin."""
         bs = self._get_bs()
         with _BS_LOCK:
-            self._ensure_login_sync(bs)
             try:
+                self._ensure_login_sync(bs)
                 return self._run_query_once_sync(bs, query_fn)
             except (ProviderError, OSError, ValueError, IndexError, zlib.error):
-                # Session/socket may have dropped on the remote server; reset and retry once.
-                self._ensure_login_sync(bs, force=True)
+                # Session/socket may have dropped or connect may have failed; reset and retry once.
                 try:
+                    self._ensure_login_sync(bs, force=True)
                     return self._run_query_once_sync(bs, query_fn)
                 except ProviderError:
                     self._reset_session_sync()

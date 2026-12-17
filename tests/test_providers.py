@@ -952,6 +952,7 @@ async def test_eastmoney_board_kline():
 
 
 def test_baostock_safe_socket_patch_handles_eof_and_timeout(monkeypatch):
+    import socket as socket_mod
     import sys
     import types
 
@@ -959,7 +960,7 @@ def test_baostock_safe_socket_patch_handles_eof_and_timeout(monkeypatch):
 
     fake_cons = types.SimpleNamespace(
         BAOSTOCK_SERVER_IP="127.0.0.1",
-        BAOSTOCK_VIP_SERVER_IP="127.0.0.1",
+        BAOSTOCK_VIP_SERVER_IP="127.0.0.2",
         BAOSTOCK_SERVER_PORT=10030,
         MESSAGE_HEADER_LENGTH=10,
         MESSAGE_SPLIT="\x01",
@@ -982,6 +983,65 @@ def test_baostock_safe_socket_patch_handles_eof_and_timeout(monkeypatch):
     monkeypatch.setattr(bs_mod, "_SOCKET_PATCH_INSTALLED", False)
 
     bs_mod._install_safe_socket_patch(timeout=5.0)
+
+    class _ConnectSocket:
+        def __init__(self, fail: bool = False) -> None:
+            self.fail = fail
+            self.timeouts: list[float] = []
+            self.connected: list[tuple[str, int]] = []
+            self.closed = False
+
+        def settimeout(self, t: float) -> None:
+            self.timeouts.append(t)
+
+        def connect(self, addr: tuple[str, int]) -> None:
+            if self.fail:
+                raise OSError("timed out")
+            self.connected.append(addr)
+
+        def close(self) -> None:
+            self.closed = True
+
+    created: list[_ConnectSocket] = []
+
+    def _fake_socket(family: int, sock_type: int) -> _ConnectSocket:
+        assert (family, sock_type) == (socket_mod.AF_INET, socket_mod.SOCK_STREAM)
+        sock = _ConnectSocket()
+        created.append(sock)
+        return sock
+
+    monkeypatch.setattr(bs_mod.socket, "socket", _fake_socket)
+
+    # Upstream calls SocketUtil().connect(api_key) on an instance.
+    fake_socketutil.SocketUtil().connect("anonymous")
+    assert len(created) == 1
+    conn_sock = created[0]
+    assert conn_sock.timeouts == [5.0]
+    assert conn_sock.connected == [("127.0.0.1", 10030)]
+    assert fake_context.default_socket is conn_sock
+
+    # Also accept a class-level SocketUtil.connect(api_key) call.
+    fake_socketutil.SocketUtil.connect("bs-vip-key")
+    assert len(created) == 2
+    vip_sock = created[1]
+    assert conn_sock.closed is True
+    assert vip_sock.timeouts == [5.0]
+    assert vip_sock.connected == [("127.0.0.2", 10030)]
+    assert fake_context.default_socket is vip_sock
+
+    # Connect failures must surface instead of leaving default_socket as None.
+    def _failing_socket(family: int, sock_type: int) -> _ConnectSocket:
+        sock = _ConnectSocket(fail=True)
+        created.append(sock)
+        return sock
+
+    monkeypatch.setattr(bs_mod.socket, "socket", _failing_socket)
+    with pytest.raises(ProviderError, match="socket connect failed: timed out"):
+        fake_socketutil.SocketUtil().connect("anonymous")
+    failed_sock = created[-1]
+    assert failed_sock.closed is True
+    assert failed_sock.timeouts == [5.0]
+    assert fake_context.default_socket is None
 
     class _EofSocket:
         def __init__(self) -> None:
@@ -1098,6 +1158,42 @@ async def test_baostock_retries_once_on_pagination_exception():
         assert bars[0].close == 10.5
         assert fake_bs.logins == 2
         assert fake_bs.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_baostock_retries_once_on_connect_failure():
+    class _FlakyConnectBS:
+        def __init__(self) -> None:
+            self.logins = 0
+            self.calls = 0
+
+        def login(self):
+            self.logins += 1
+            if self.logins == 1:
+                raise ProviderError("BaoStock socket connect failed: timed out")
+            return type("R", (), {"error_code": "0", "error_msg": "success"})()
+
+        def query_history_k_data_plus(self, **kwargs):
+            self.calls += 1
+            return _FakeBSResult(
+                ["date", "open", "high", "low", "close", "volume", "amount", "turn", "pctChg"],
+                [["2026-12-16", "10.0", "11.0", "9.5", "10.5", "10000", "105000", "1.2", "2.0"]],
+            )
+
+    fake_bs = _FlakyConnectBS()
+    async with httpx.AsyncClient() as client:
+        provider = BaoStockProvider(client=client, rate_per_sec=100.0, bs_module=fake_bs)
+        bars = await provider.fetch_kline(
+            "600519.SH",
+            KlinePeriod.DAILY,
+            date(2026, 12, 1),
+            date(2026, 12, 16),
+            AdjustType.QFQ,
+        )
+        assert len(bars) == 1
+        assert bars[0].close == 10.5
+        assert fake_bs.logins == 2
+        assert fake_bs.calls == 1
 
 
 @pytest.mark.asyncio
