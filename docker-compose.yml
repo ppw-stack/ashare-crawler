@@ -16,7 +16,9 @@ services:
       ASHARE_DUCKDB_PATH: /app/data/ashare.duckdb
       ASHARE_PARQUET_DIR: /app/data/parquet
       ASHARE_SCHEDULER_ENABLED: "true"
-      ASHARE_DAILY_SYNC_CRON: "30 15 * * 1-5"
+      ASHARE_DAILY_SYNC_CRON: "30 15 * * mon-fri"
+      ASHARE_WEEKLY_SYNC_CRON: "0 2 * * sat"
+      ASHARE_MONTHLY_SYNC_CRON: "0 4 1 * *"
       ASHARE_DEFAULT_RATE_LIMIT: "4.0"
       ASHARE_MAX_CONCURRENCY: "4"
       ASHARE_XUEQIU_COOKIE: ${ASHARE_XUEQIU_COOKIE:-}
