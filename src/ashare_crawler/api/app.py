@@ -11,13 +11,16 @@ import uvicorn
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
+from loguru import logger
 from pydantic import BaseModel, Field
 
 from ashare_crawler.config import Settings, get_settings
 from ashare_crawler.models.market import AdjustType, BoardType, KlinePeriod
 from ashare_crawler.models.symbol import Symbol, is_board_code, normalize_kline_symbol
 from ashare_crawler.providers import (
+    BaoStockProvider,
     EastmoneyProvider,
+    ExchangeProvider,
     FailoverRouter,
     SinaProvider,
     TencentProvider,
@@ -80,6 +83,14 @@ def build_container(settings: Settings) -> AppContainer:
             cookie=settings.ths_cookie,
             rate_per_sec=min(settings.default_rate_limit, 2.0),
         ),
+        "baostock": BaoStockProvider(
+            client=client,
+            rate_per_sec=settings.default_rate_limit,
+        ),
+        "exchange": ExchangeProvider(
+            client=client,
+            rate_per_sec=settings.default_rate_limit,
+        ),
     }
     router = FailoverRouter(providers=providers)
     parquet_store = ParquetStore(settings.parquet_dir)
@@ -123,6 +134,12 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
             yield
         finally:
             container.scheduler.shutdown()
+            baostock_provider = container.router.providers.get("baostock")
+            if isinstance(baostock_provider, BaoStockProvider):
+                try:
+                    baostock_provider.close()
+                except Exception as exc:
+                    logger.warning(f"BaoStock logout failed during shutdown: {exc}")
             await container.client.aclose()
             container.duckdb_store.close()
 

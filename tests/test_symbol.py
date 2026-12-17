@@ -17,10 +17,13 @@ def test_symbol_parsing_and_formatting():
     assert s1.to_sina() == "sh600519"
     assert s1.to_tencent() == "sh600519"
     assert s1.to_xueqiu() == "SH600519"
+    assert s1.to_baostock() == "sh.600519"
 
     s2 = Symbol.from_any("sz000001")
     assert s2.standard == "000001.SZ"
     assert s2.to_eastmoney() == "0.000001"
+    assert s2.to_baostock() == "sz.000001"
+    assert Symbol.from_any("sh.600519").standard == "600519.SH"
 
     s3 = Symbol.from_any("0.300750")
     assert s3.standard == "300750.SZ"

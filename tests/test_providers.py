@@ -1,3 +1,5 @@
+import io
+import zipfile
 from datetime import date, timedelta
 
 import httpx
@@ -7,13 +9,17 @@ import respx
 from ashare_crawler.models.market import AdjustType, BoardType, KlinePeriod
 from ashare_crawler.providers import (
     AuthRequiredError,
+    BaoStockProvider,
     EastmoneyProvider,
+    ExchangeProvider,
     ProviderError,
     RateLimitError,
     SinaProvider,
     TencentProvider,
+    UnsupportedProviderError,
     XueqiuProvider,
 )
+from ashare_crawler.providers.exchange import _parse_xlsx_rows
 
 
 @pytest.mark.asyncio
@@ -459,6 +465,455 @@ async def test_eastmoney_heat_rank_hisrc():
             assert len(ranks) == 1
             assert ranks[0].symbol == "000158.SZ"
             assert ranks[0].score == 2.0
+
+
+class _FakeBSResult:
+    def __init__(self, fields, rows, error_code="0", error_msg="success"):
+        self.fields = fields
+        self._rows = rows
+        self._idx = -1
+        self.error_code = error_code
+        self.error_msg = error_msg
+
+    def next(self):
+        self._idx += 1
+        return self._idx < len(self._rows)
+
+    def get_row_data(self):
+        return self._rows[self._idx]
+
+
+class _FakeBaoStock:
+    def __init__(self):
+        self.login_calls = 0
+        self.logout_calls = 0
+        self.last_kline_kwargs = None
+        self.fail_once = False
+
+    def login(self):
+        self.login_calls += 1
+        return _FakeBSResult([], [])
+
+    def logout(self):
+        self.logout_calls += 1
+        return _FakeBSResult([], [])
+
+    def query_stock_basic(self):
+        return _FakeBSResult(
+            ["code", "code_name", "ipoDate", "outDate", "type", "status"],
+            [
+                ["sh.600519", "贵州茅台", "2001-08-27", "", "1", "1"],
+                ["sz.000001", "平安银行", "1991-04-03", "", "1", "1"],
+                ["sh.000001", "上证综指", "1991-07-15", "", "2", "1"],  # index -> filtered out
+                ["sh.600001", "已退市", "1999-01-01", "2020-01-01", "1", "0"],  # delisted -> filtered out
+            ],
+        )
+
+    def query_history_k_data_plus(self, **kwargs):
+        self.last_kline_kwargs = kwargs
+        if self.fail_once:
+            self.fail_once = False
+            return _FakeBSResult([], [], error_code="10001001", error_msg="session expired")
+        if kwargs["frequency"] == "d":
+            return _FakeBSResult(
+                ["date", "open", "high", "low", "close", "volume", "amount", "turn", "pctChg"],
+                [
+                    ["2026-12-15", "1500.0", "1530.0", "1495.0", "1525.0", "1200000", "1800000000.0", "0.6", "1.25"],
+                    ["2026-12-16", "", "", "", "", "", "", "", ""],  # suspended row -> skipped
+                ],
+            )
+        return _FakeBSResult(
+            ["date", "open", "high", "low", "close", "volume", "amount", "turn"],
+            [
+                ["2026-12-11", "1480.0", "1520.0", "1470.0", "1510.0", "5000000", "7500000000.0", "2.1"],
+            ],
+        )
+
+    def query_adjust_factor(self, **kwargs):
+        return _FakeBSResult(
+            ["code", "dividOperateDate", "foreAdjustFactor", "backAdjustFactor", "adjustFactor"],
+            [
+                ["sh.600519", "2025-06-20", "0.985432", "12.345678", "1.014783"],
+            ],
+        )
+
+
+@pytest.mark.asyncio
+async def test_baostock_stock_list_kline_and_adj_factor():
+    fake_bs = _FakeBaoStock()
+    async with httpx.AsyncClient() as client:
+        bs_provider = BaoStockProvider(client=client, rate_per_sec=100.0, bs_module=fake_bs)
+
+        stocks = await bs_provider.fetch_stock_list()
+        assert len(stocks) == 2
+        assert stocks[0].symbol == "600519.SH"
+        assert stocks[0].list_date == date(2001, 8, 27)
+        assert stocks[1].symbol == "000001.SZ"
+
+        # Daily QFQ with auto-relogin recovery
+        fake_bs.fail_once = True
+        bars = await bs_provider.fetch_kline(
+            "600519.SH",
+            KlinePeriod.DAILY,
+            date(2026, 12, 1),
+            date(2026, 12, 16),
+            AdjustType.QFQ,
+        )
+        assert fake_bs.login_calls == 2
+        assert fake_bs.last_kline_kwargs["code"] == "sh.600519"
+        assert fake_bs.last_kline_kwargs["adjustflag"] == "2"
+        assert len(bars) == 1
+        assert bars[0].close == 1525.0
+        assert bars[0].volume == 12000.0  # shares -> lots
+        assert bars[0].pct_change == 1.25
+        assert bars[0].source == "baostock"
+
+        # Weekly HFQ
+        weekly = await bs_provider.fetch_kline(
+            "600519.SH",
+            KlinePeriod.WEEKLY,
+            date(2026, 12, 1),
+            date(2026, 12, 16),
+            AdjustType.HFQ,
+        )
+        assert fake_bs.last_kline_kwargs["frequency"] == "w"
+        assert fake_bs.last_kline_kwargs["adjustflag"] == "1"
+        assert len(weekly) == 1
+        assert weekly[0].close == 1510.0
+
+        # Adjustment factors
+        factors = await bs_provider.fetch_adj_factor("600519.SH")
+        assert len(factors) == 1
+        assert factors[0].ex_date == date(2025, 6, 20)
+        assert factors[0].qfq_factor == 0.985432
+        assert factors[0].hfq_factor == 12.345678
+
+        # BJ symbols are unsupported (should not penalize circuit breaker)
+        with pytest.raises(UnsupportedProviderError):
+            await bs_provider.fetch_kline("830799.BJ", KlinePeriod.DAILY, date(2026, 12, 1), date(2026, 12, 16))
+        with pytest.raises(UnsupportedProviderError):
+            await bs_provider.fetch_adj_factor("830799.BJ")
+
+        bs_provider.close()
+        assert fake_bs.logout_calls == 1
+
+        # A failed logout must not leave the provider marked as logged in.
+        fake_bs.logout = lambda: (_ for _ in ()).throw(OSError("socket closed"))
+        bs_provider._logged_in = True
+        with pytest.raises(OSError, match="socket closed"):
+            bs_provider.close()
+        assert bs_provider._logged_in is False
+
+
+def _build_minimal_xlsx(rows: list[list[str]]) -> bytes:
+    """Create a minimal valid .xlsx binary in memory for SZSE tests."""
+    buf = io.BytesIO()
+    shared_strings: list[str] = []
+    ss_index: dict[str, int] = {}
+
+    def _ss_id(val: str) -> int:
+        if val not in ss_index:
+            ss_index[val] = len(shared_strings)
+            shared_strings.append(val)
+        return ss_index[val]
+
+    sheet_rows_xml: list[str] = []
+    for r_idx, row in enumerate(rows, start=1):
+        cells_xml: list[str] = []
+        for c_idx, val in enumerate(row):
+            col_letter = chr(ord("A") + c_idx)
+            sid = _ss_id(val)
+            cells_xml.append(f'<c r="{col_letter}{r_idx}" t="s"><v>{sid}</v></c>')
+        sheet_rows_xml.append(f'<row r="{r_idx}">{"".join(cells_xml)}</row>')
+
+    ss_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        + "".join(f"<si><t>{s}</t></si>" for s in shared_strings)
+        + "</sst>"
+    )
+    sheet_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        f'<sheetData>{"".join(sheet_rows_xml)}</sheetData>'
+        "</worksheet>"
+    )
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("xl/sharedStrings.xml", ss_xml)
+        zf.writestr("xl/worksheets/sheet1.xml", sheet_xml)
+    return buf.getvalue()
+
+
+@pytest.mark.asyncio
+async def test_exchange_provider_sse_and_szse_stock_list():
+    szse_xlsx = _build_minimal_xlsx(
+        [
+            ["板块", "A股代码", "A股简称", "A股上市日期", "所属行业"],
+            ["主板", "000001", "平安银行", "1991-04-03", "J 金融业"],
+            ["创业板", "300750", "宁德时代", "2018-06-11", "C 制造业"],
+        ]
+    )
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get("https://query.sse.com.cn/sseQuery/commonQuery.do").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "pageHelp": {
+                        "total": 2,
+                        "data": [
+                            {
+                                "A_STOCK_CODE": "600519",
+                                "SEC_NAME_CN": "贵州茅台",
+                                "LIST_DATE": "20010827",
+                                "CSRC_CODE_DESC": "制造业",
+                            },
+                            {
+                                "A_STOCK_CODE": "688981",
+                                "SEC_NAME_CN": "中芯国际",
+                                "LIST_DATE": "20200716",
+                                "CSRC_CODE_DESC": "制造业",
+                            },
+                        ],
+                    }
+                },
+            )
+        )
+        mock.get("https://www.szse.cn/api/report/ShowReport").mock(
+            return_value=httpx.Response(200, content=szse_xlsx)
+        )
+
+        async with httpx.AsyncClient() as client:
+            ex = ExchangeProvider(client=client, rate_per_sec=100.0)
+            stocks = await ex.fetch_stock_list()
+            assert len(stocks) == 4
+            by_sym = {s.symbol: s for s in stocks}
+            assert by_sym["600519.SH"].name == "贵州茅台"
+            assert by_sym["600519.SH"].list_date == date(2001, 8, 27)
+            assert by_sym["600519.SH"].industry == "制造业"
+            assert by_sym["688981.SH"].market == "SH"
+            assert by_sym["000001.SZ"].name == "平安银行"
+            assert by_sym["000001.SZ"].list_date == date(1991, 4, 3)
+            assert by_sym["300750.SZ"].industry == "C 制造业"
+            assert all(s.source == "exchange" for s in stocks)
+
+
+@pytest.mark.asyncio
+async def test_exchange_provider_realtime_and_unadjusted_kline():
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get(
+            "https://yunhq.sse.com.cn:32042/v1/sh1/snap/600519",
+            params={"select": "name,prev_close,open,high,low,last,change,chg_rate,volume,amount"},
+        ).mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "code": "600519",
+                    "date": 20261216,
+                    "time": 150000,
+                    "snap": ["贵州茅台", 1525.0, 1521.11, 1528.85, 1503.88, 1514.02, -10.98, -0.72, 2820869, 4272482854],
+                },
+            )
+        )
+        mock.get("https://www.szse.cn/api/market/ssjjhq/getTimeData").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "code": "000001",
+                        "name": "平安银行",
+                        "open": "11.88",
+                        "close": "11.91",
+                        "now": "11.85",
+                        "high": "11.95",
+                        "low": "11.85",
+                        "deltaPercent": "-0.50",
+                        "volume": 1143263,
+                        "amount": 1359371443.71,
+                        "marketTime": "2026-12-16 15:30:00",
+                    }
+                },
+            )
+        )
+        mock.get("https://yunhq.sse.com.cn:32042/v1/sh1/dayk/600519").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "code": "600519",
+                    "kline": [
+                        [20261215, 1520.0, 1530.0, 1510.0, 1525.0, 2000000, 3050000000.0],
+                        [20261216, 1521.11, 1528.85, 1503.88, 1514.02, 2820869, 4272482854.0],
+                    ],
+                },
+            )
+        )
+        mock.get("https://www.szse.cn/api/market/ssjjhq/getHistoryData").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "code": "0",
+                    "data": {
+                        "picupdata": [
+                            ["2026-12-16", "11.88", "11.85", "11.85", "11.95", "-0.06", "-0.50", 1143263, 1359371444.0],
+                        ]
+                    },
+                },
+            )
+        )
+
+        async with httpx.AsyncClient() as client:
+            ex = ExchangeProvider(client=client, rate_per_sec=100.0)
+
+            quotes = await ex.fetch_realtime(["600519.SH", "000001.SZ"])
+            assert len(quotes) == 2
+            assert quotes[0].symbol == "600519.SH"
+            assert quotes[0].price == 1514.02
+            assert quotes[0].prev_close == 1525.0
+            assert quotes[0].open == 1521.11
+            assert quotes[0].high == 1528.85
+            assert quotes[0].low == 1503.88
+            assert quotes[0].pct_change == -0.72
+            assert quotes[0].volume == 28208.69  # shares -> lots
+            assert quotes[1].symbol == "000001.SZ"
+            assert quotes[1].price == 11.85
+            assert quotes[1].prev_close == 11.91
+            assert quotes[1].volume == 1143263.0
+
+            sh_bars = await ex.fetch_kline(
+                "600519.SH", KlinePeriod.DAILY, date(2026, 12, 1), date(2026, 12, 16), AdjustType.NONE
+            )
+            assert len(sh_bars) == 2
+            assert sh_bars[1].close == 1514.02
+            assert sh_bars[1].volume == 28208.69
+
+            sz_bars = await ex.fetch_kline(
+                "000001.SZ", KlinePeriod.DAILY, date(2026, 12, 16), date(2026, 12, 16), AdjustType.NONE
+            )
+            assert len(sz_bars) == 1
+            assert sz_bars[0].open == 11.88
+            assert sz_bars[0].high == 11.95
+            assert sz_bars[0].low == 11.85
+            assert sz_bars[0].close == 11.85
+
+            # Adjusted K-line and BJ symbols raise UnsupportedProviderError
+            with pytest.raises(UnsupportedProviderError):
+                await ex.fetch_kline("600519.SH", KlinePeriod.DAILY, date(2026, 12, 1), date(2026, 12, 16), AdjustType.QFQ)
+            with pytest.raises(UnsupportedProviderError):
+                await ex.fetch_kline("830799.BJ", KlinePeriod.DAILY, date(2026, 12, 1), date(2026, 12, 16), AdjustType.NONE)
+            with pytest.raises(UnsupportedProviderError):
+                await ex.fetch_realtime(["830799.BJ"])
+
+
+def test_exchange_xlsx_parse_errors_and_size_limit():
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("xl/sharedStrings.xml", "<sst>")
+        zf.writestr("xl/worksheets/sheet1.xml", "<worksheet />")
+    with pytest.raises(ProviderError, match="XML parse failed"):
+        _parse_xlsx_rows(buf.getvalue())
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("xl/sharedStrings.xml", "<sst />")
+        zf.writestr("xl/worksheets/sheet1.xml", "<worksheet />")
+    raw = bytearray(buf.getvalue())
+    entry_name = b"xl/sharedStrings.xml"
+    central_header = raw.find(b"PK\x01\x02")
+    assert central_header >= 0
+    assert raw[central_header + 46 : central_header + 46 + len(entry_name)] == entry_name
+    raw[central_header + 24 : central_header + 28] = (21 * 1024 * 1024).to_bytes(4, "little")
+    with pytest.raises(ProviderError, match="exceeds size limit"):
+        _parse_xlsx_rows(bytes(raw))
+
+
+@pytest.mark.asyncio
+async def test_exchange_transport_errors_and_truncated_szse_history():
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get("https://query.sse.com.cn/sseQuery/commonQuery.do").mock(
+            side_effect=httpx.ConnectError("connection failed")
+        )
+        async with httpx.AsyncClient() as client:
+            ex = ExchangeProvider(client=client, rate_per_sec=100.0)
+            with pytest.raises(ProviderError, match="SSE stock list request failed"):
+                await ex.fetch_stock_list()
+
+    with respx.mock(assert_all_called=True) as mock:
+        truncated_rows = [
+            [
+                (date(2026, 12, 16) - timedelta(days=offset)).isoformat(),
+                "11",
+                "11",
+                "10",
+                "12",
+                "0",
+                "0",
+                "1",
+                "1",
+            ]
+            for offset in range(201)
+        ]
+        mock.get("https://www.szse.cn/api/market/ssjjhq/getHistoryData").mock(
+            return_value=httpx.Response(200, json={"data": {"picupdata": truncated_rows}})
+        )
+        async with httpx.AsyncClient() as client:
+            ex = ExchangeProvider(client=client, rate_per_sec=100.0)
+            with pytest.raises(ProviderError, match="later than requested start date"):
+                await ex.fetch_kline(
+                    "000001.SZ",
+                    KlinePeriod.DAILY,
+                    date(2026, 1, 1),
+                    date(2026, 12, 16),
+                    AdjustType.NONE,
+                )
+
+
+@pytest.mark.asyncio
+async def test_exchange_szse_short_history_and_period_boundary_are_preserved():
+    short_rows = [["2026-12-01", "11", "11", "10", "12", "0", "0", "1", "1"]]
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get("https://www.szse.cn/api/market/ssjjhq/getHistoryData").mock(
+            return_value=httpx.Response(200, json={"data": {"picupdata": short_rows}})
+        )
+        async with httpx.AsyncClient() as client:
+            ex = ExchangeProvider(client=client, rate_per_sec=100.0)
+            bars = await ex.fetch_kline(
+                "000001.SZ",
+                KlinePeriod.DAILY,
+                date(2026, 11, 1),
+                date(2026, 12, 16),
+                AdjustType.NONE,
+            )
+            assert [b.trade_date for b in bars] == [date(2026, 12, 1)]
+
+    earliest = date(2026, 12, 16) - timedelta(weeks=200)
+    weekly_rows = [
+        [
+            (earliest + timedelta(weeks=offset)).isoformat(),
+            "11",
+            "11",
+            "10",
+            "12",
+            "0",
+            "0",
+            "1",
+            "1",
+        ]
+        for offset in range(201)
+    ]
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get("https://www.szse.cn/api/market/ssjjhq/getHistoryData").mock(
+            return_value=httpx.Response(200, json={"data": {"picupdata": weekly_rows}})
+        )
+        async with httpx.AsyncClient() as client:
+            ex = ExchangeProvider(client=client, rate_per_sec=100.0)
+            bars = await ex.fetch_kline(
+                "000001.SZ",
+                KlinePeriod.WEEKLY,
+                earliest - timedelta(days=3),
+                date(2026, 12, 16),
+                AdjustType.NONE,
+            )
+            assert len(bars) == 201
+            assert bars[0].trade_date == earliest
 
 
 @pytest.mark.asyncio
