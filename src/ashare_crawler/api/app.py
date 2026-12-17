@@ -86,6 +86,7 @@ def build_container(settings: Settings) -> AppContainer:
         "baostock": BaoStockProvider(
             client=client,
             rate_per_sec=settings.default_rate_limit,
+            timeout=settings.request_timeout,
         ),
         "exchange": ExchangeProvider(
             client=client,
