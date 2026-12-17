@@ -5,7 +5,7 @@ import io
 import re
 import xml.etree.ElementTree as ET
 import zipfile
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -43,6 +43,13 @@ _SZSE_CYCLE_MAP = {
     KlinePeriod.DAILY: "32",
     KlinePeriod.WEEKLY: "33",
     KlinePeriod.MONTHLY: "34",
+}
+# SZSE getHistoryData always returns the latest 201 bars, ignoring date params.
+_SZSE_HISTORY_ROW_CAP = 201
+_SZSE_PERIOD_TOLERANCE_DAYS = {
+    KlinePeriod.DAILY: 14,  # covers consecutive exchange holidays
+    KlinePeriod.WEEKLY: 7,
+    KlinePeriod.MONTHLY: 31,
 }
 _SSE_SNAP_SELECT = "name,prev_close,open,high,low,last,change,chg_rate,volume,amount"
 _HTTP_TIMEOUT = 10.0
@@ -495,11 +502,14 @@ class ExchangeProvider(BaseProvider):
             for row in rows
             if isinstance(row, list) and row and (dt := _parse_date(row[0])) is not None
         ]
-        if available_dates and min(available_dates) > start_date:
-            raise ProviderError(
-                f"SZSE history for {sym.standard} starts at {min(available_dates)}, "
-                f"later than requested start date {start_date}"
-            )
+        if available_dates:
+            earliest = min(available_dates)
+            tolerance = timedelta(days=_SZSE_PERIOD_TOLERANCE_DAYS[period])
+            if len(available_dates) >= _SZSE_HISTORY_ROW_CAP and earliest > start_date + tolerance:
+                raise ProviderError(
+                    f"SZSE history for {sym.standard} starts at {earliest}, "
+                    f"later than requested start date {start_date}"
+                )
 
         bars: list[KlineBar] = []
         for row in rows:
@@ -543,11 +553,12 @@ class ExchangeProvider(BaseProvider):
     ) -> list[KlineBar]:
         """Fetch unadjusted K-line bars for a SH/SZ symbol.
 
-        SZSE responses are rejected when their history starts after ``start_date``.
+        SZSE responses are rejected only when the API's fixed row cap truncates
+        history before ``start_date``; shorter histories are returned as-is.
 
         Raises:
             UnsupportedProviderError: If ``adjust`` is not NONE or the symbol is a BJ symbol.
-            ProviderError: If an exchange request fails or cannot cover the requested history.
+            ProviderError: If an exchange request fails or SZSE history is truncated before the request.
             RateLimitError: If an exchange responds with HTTP 429.
         """
         if adjust != AdjustType.NONE:

@@ -837,11 +837,22 @@ async def test_exchange_transport_errors_and_truncated_szse_history():
                 await ex.fetch_stock_list()
 
     with respx.mock(assert_all_called=True) as mock:
+        truncated_rows = [
+            [
+                (date(2026, 12, 16) - timedelta(days=offset)).isoformat(),
+                "11",
+                "11",
+                "10",
+                "12",
+                "0",
+                "0",
+                "1",
+                "1",
+            ]
+            for offset in range(201)
+        ]
         mock.get("https://www.szse.cn/api/market/ssjjhq/getHistoryData").mock(
-            return_value=httpx.Response(
-                200,
-                json={"data": {"picupdata": [["2026-12-01", "11", "11", "10", "12", "0", "0", "1", "1"]]}},
-            )
+            return_value=httpx.Response(200, json={"data": {"picupdata": truncated_rows}})
         )
         async with httpx.AsyncClient() as client:
             ex = ExchangeProvider(client=client, rate_per_sec=100.0)
@@ -849,10 +860,60 @@ async def test_exchange_transport_errors_and_truncated_szse_history():
                 await ex.fetch_kline(
                     "000001.SZ",
                     KlinePeriod.DAILY,
-                    date(2026, 11, 1),
+                    date(2026, 1, 1),
                     date(2026, 12, 16),
                     AdjustType.NONE,
                 )
+
+
+@pytest.mark.asyncio
+async def test_exchange_szse_short_history_and_period_boundary_are_preserved():
+    short_rows = [["2026-12-01", "11", "11", "10", "12", "0", "0", "1", "1"]]
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get("https://www.szse.cn/api/market/ssjjhq/getHistoryData").mock(
+            return_value=httpx.Response(200, json={"data": {"picupdata": short_rows}})
+        )
+        async with httpx.AsyncClient() as client:
+            ex = ExchangeProvider(client=client, rate_per_sec=100.0)
+            bars = await ex.fetch_kline(
+                "000001.SZ",
+                KlinePeriod.DAILY,
+                date(2026, 11, 1),
+                date(2026, 12, 16),
+                AdjustType.NONE,
+            )
+            assert [b.trade_date for b in bars] == [date(2026, 12, 1)]
+
+    earliest = date(2026, 12, 16) - timedelta(weeks=200)
+    weekly_rows = [
+        [
+            (earliest + timedelta(weeks=offset)).isoformat(),
+            "11",
+            "11",
+            "10",
+            "12",
+            "0",
+            "0",
+            "1",
+            "1",
+        ]
+        for offset in range(201)
+    ]
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get("https://www.szse.cn/api/market/ssjjhq/getHistoryData").mock(
+            return_value=httpx.Response(200, json={"data": {"picupdata": weekly_rows}})
+        )
+        async with httpx.AsyncClient() as client:
+            ex = ExchangeProvider(client=client, rate_per_sec=100.0)
+            bars = await ex.fetch_kline(
+                "000001.SZ",
+                KlinePeriod.WEEKLY,
+                earliest - timedelta(days=3),
+                date(2026, 12, 16),
+                AdjustType.NONE,
+            )
+            assert len(bars) == 201
+            assert bars[0].trade_date == earliest
 
 
 @pytest.mark.asyncio
