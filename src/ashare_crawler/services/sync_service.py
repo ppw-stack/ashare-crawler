@@ -34,11 +34,15 @@ class SyncService:
         parquet_store: ParquetStore,
         duckdb_store: DuckDBStore,
         max_concurrency: int = 4,
+        default_adjusts: list[AdjustType] | None = None,
     ) -> None:
         self.router = router
         self.parquet_store = parquet_store
         self.duckdb_store = duckdb_store
         self.max_concurrency = max(1, max_concurrency)
+        self.default_adjusts = (
+            list(default_adjusts) if default_adjusts else list(ALL_ADJUST_TYPES)
+        )
 
     async def sync_stock_list(self, preferred_provider: str | None = None) -> dict[str, object]:
         job_id = f"stocks-{uuid.uuid4().hex[:8]}"
@@ -79,7 +83,7 @@ class SyncService:
         preferred_provider: str | None = None,
     ) -> dict[str, Any]:
         target_periods = periods or [KlinePeriod.DAILY]
-        target_adjusts = list(adjusts) if adjusts else list(ALL_ADJUST_TYPES)
+        target_adjusts = list(adjusts) if adjusts else list(self.default_adjusts)
         normalized_symbols = [normalize_kline_symbol(s) for s in symbols]
         end_dt = end_date or date.today()
         default_start = start_date or (end_dt - timedelta(days=365))
@@ -94,85 +98,172 @@ class SyncService:
         job_id = f"kline-{uuid.uuid4().hex[:8]}"
         self.duckdb_store.create_job(job_id, "kline", len(tasks_spec))
 
-        sem = asyncio.Semaphore(self.max_concurrency)
+        checkpoints: dict[tuple[str, str, str], date] = {}
+        if incremental and start_date is None and tasks_spec:
+            query_adjusts = list(dict.fromkeys([*target_adjusts, AdjustType.NONE]))
+            if hasattr(self.duckdb_store, "get_checkpoints_bulk"):
+                checkpoints = await asyncio.to_thread(
+                    self.duckdb_store.get_checkpoints_bulk,
+                    normalized_symbols,
+                    target_periods,
+                    query_adjusts,
+                )
+            else:
+                for sym, period, adj in tasks_spec:
+                    ckpt = self.duckdb_store.get_checkpoint(sym, period, adj)
+                    if ckpt is not None:
+                        checkpoints[(sym, period.value, adj.value)] = ckpt
+
         completed = 0
+        skipped = 0
         failed = 0
         bars_written = 0
         errors: list[str] = []
 
-        async def _fetch_one(
-            sym: str, period: KlinePeriod, adj: AdjustType
-        ) -> tuple[str, KlinePeriod, AdjustType, list[KlineBar], str | None]:
-            async with sem:
-                eff_start = default_start
-                if incremental and start_date is None:
-                    ckpt = self.duckdb_store.get_checkpoint(sym, period, adj)
-                    if ckpt is not None:
-                        # Re-fetch a small overlap window to capture late adjustments/current week/month
-                        overlap_days = 7 if period == KlinePeriod.DAILY else 35
-                        eff_start = max(default_start, ckpt - timedelta(days=overlap_days))
+        pending_tasks: list[tuple[str, KlinePeriod, AdjustType, date]] = []
+        for sym, period, adj in tasks_spec:
+            eff_start = default_start
+            if incremental and start_date is None:
+                ckpt = checkpoints.get((sym, period.value, adj.value))
+                if ckpt is not None:
+                    if ckpt >= end_dt:
+                        skipped += 1
+                        completed += 1
+                        continue
+                    # Re-fetch a small overlap window to capture late adjustments/current week/month
+                    overlap_days = 7 if period == KlinePeriod.DAILY else 35
+                    eff_start = max(default_start, ckpt - timedelta(days=overlap_days))
+            pending_tasks.append((sym, period, adj, eff_start))
 
-                try:
-                    if is_board_code(sym):
-                        bars = await self.router.execute(
-                            "board_kline",
-                            lambda p: p.fetch_board_kline(sym, period, eff_start, end_dt),
-                            preferred_provider=preferred_provider,
-                        )
+        def _format_summary(prefix: str = "") -> str:
+            parts = [f"bars={bars_written}", f"ok={completed}", f"failed={failed}"]
+            if skipped > 0:
+                parts.append(f"skipped={skipped}")
+            body = ", ".join(parts)
+            return f"{prefix}{body}" if prefix else body
+
+        def _persist_batch(
+            batch_bars: list[KlineBar],
+            checkpoint_updates: list[tuple[str, KlinePeriod, AdjustType, date]],
+        ) -> int:
+            written = self.parquet_store.save_klines(batch_bars)
+            if checkpoint_updates:
+                if hasattr(self.duckdb_store, "update_checkpoints_bulk"):
+                    self.duckdb_store.update_checkpoints_bulk(checkpoint_updates)
+                else:
+                    for sym, period, adj, max_dt in checkpoint_updates:
+                        self.duckdb_store.update_checkpoint(sym, period, adj, max_dt)
+            return written
+
+        if pending_tasks:
+            work_queue: asyncio.Queue[tuple[str, KlinePeriod, AdjustType, date]] = asyncio.Queue()
+            for item in pending_tasks:
+                work_queue.put_nowait(item)
+
+            Outcome = tuple[str, KlinePeriod, AdjustType, list[KlineBar], str | None]
+            flush_size = 100
+            flush_queue: asyncio.Queue[list[Outcome] | None] = asyncio.Queue(maxsize=2)
+            buffer: list[Outcome] = []
+
+            async def _flusher() -> None:
+                nonlocal completed, failed, bars_written
+                while True:
+                    batch = await flush_queue.get()
+                    if batch is None:
+                        return
+                    successes: list[tuple[str, KlinePeriod, AdjustType, list[KlineBar]]] = []
+                    batch_bars: list[KlineBar] = []
+                    for sym, period, adj, bars, err in batch:
+                        if err is not None:
+                            failed += 1
+                            errors.append(f"{sym}({period.value}/{adj.value}): {err}")
+                            continue
+                        successes.append((sym, period, adj, bars))
+                        batch_bars.extend(bars)
+
+                    if batch_bars:
+                        checkpoint_updates = [
+                            (sym, period, adj, max(b.trade_date for b in bars))
+                            for sym, period, adj, bars in successes
+                            if bars
+                        ]
+                        try:
+                            written = await asyncio.to_thread(
+                                _persist_batch, batch_bars, checkpoint_updates
+                            )
+                            bars_written += written
+                            completed += len(successes)
+                        except (OSError, ValueError, RuntimeError) as exc:
+                            failed += len(successes)
+                            errors.append(f"batch save failed: {exc}")
+                            logger.exception(f"Failed to persist kline batch: {exc}")
                     else:
-                        bars = await self.router.execute(
-                            "kline",
-                            lambda p: p.fetch_kline(sym, period, eff_start, end_dt, adj),
-                            preferred_provider=preferred_provider,
+                        completed += len(successes)
+
+                    await asyncio.to_thread(
+                        self.duckdb_store.update_job,
+                        job_id,
+                        completed_items=completed,
+                        failed_items=failed,
+                        message=_format_summary("progress: "),
+                    )
+
+            async def _worker() -> None:
+                while True:
+                    try:
+                        sym, period, adj, eff_start = work_queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        return
+
+                    try:
+                        if is_board_code(sym):
+                            bars = await self.router.execute(
+                                "board_kline",
+                                lambda p, s=sym, pr=period, st=eff_start: p.fetch_board_kline(
+                                    s, pr, st, end_dt
+                                ),
+                                preferred_provider=preferred_provider,
+                            )
+                        else:
+                            bars = await self.router.execute(
+                                "kline",
+                                lambda p, s=sym, pr=period, st=eff_start, a=adj: p.fetch_kline(
+                                    s, pr, st, end_dt, a
+                                ),
+                                preferred_provider=preferred_provider,
+                                load_balance=(preferred_provider is None),
+                            )
+                        outcome: Outcome = (sym, period, adj, bars, None)
+                    except Exception as exc:
+                        logger.warning(
+                            f"Failed kline sync for {sym} {period.value} {adj.value}: {exc}"
                         )
-                    return sym, period, adj, bars, None
-                except Exception as exc:
-                    logger.warning(f"Failed kline sync for {sym} {period.value} {adj.value}: {exc}")
-                    return sym, period, adj, [], str(exc)
+                        outcome = (sym, period, adj, [], str(exc))
 
-        # Fetch in bounded waves and persist each partition once per wave to avoid repeated rewrites.
-        batch_size = 100
-        for start in range(0, len(tasks_spec), batch_size):
-            batch = tasks_spec[start : start + batch_size]
-            outcomes = await asyncio.gather(
-                *(_fetch_one(sym, period, adj) for sym, period, adj in batch)
-            )
-            successes: list[tuple[str, KlinePeriod, AdjustType, list[KlineBar]]] = []
-            batch_bars: list[KlineBar] = []
-            for sym, period, adj, bars, err in outcomes:
-                if err is not None:
-                    failed += 1
-                    errors.append(f"{sym}({period.value}/{adj.value}): {err}")
-                    continue
-                successes.append((sym, period, adj, bars))
-                batch_bars.extend(bars)
+                    buffer.append(outcome)
+                    if len(buffer) >= flush_size:
+                        to_flush = list(buffer)
+                        buffer.clear()
+                        await flush_queue.put(to_flush)
 
-            if batch_bars:
-                try:
-                    bars_written += self.parquet_store.save_klines(batch_bars)
-                    for sym, period, adj, bars in successes:
-                        if bars:
-                            max_dt = max(b.trade_date for b in bars)
-                            self.duckdb_store.update_checkpoint(sym, period, adj, max_dt)
-                    completed += len(successes)
-                except (OSError, ValueError, RuntimeError) as exc:
-                    failed += len(successes)
-                    errors.append(f"batch save failed: {exc}")
-                    logger.exception(f"Failed to persist kline batch: {exc}")
-            else:
-                completed += len(successes)
+            worker_count = min(self.max_concurrency, len(pending_tasks))
+            flusher_task = asyncio.create_task(_flusher())
+            workers = [asyncio.create_task(_worker()) for _ in range(worker_count)]
+            try:
+                await asyncio.gather(*workers)
+                if buffer:
+                    to_flush = list(buffer)
+                    buffer.clear()
+                    await flush_queue.put(to_flush)
+            finally:
+                await flush_queue.put(None)
+                await flusher_task
 
-            self.duckdb_store.update_job(
-                job_id,
-                completed_items=completed,
-                failed_items=failed,
-                message=f"progress: bars={bars_written}, ok={completed}, failed={failed}",
-            )
-
-        self.duckdb_store.refresh_views()
+        if bars_written > 0:
+            await asyncio.to_thread(self.duckdb_store.refresh_views)
 
         status = "completed" if failed == 0 else ("partial" if completed > 0 else "failed")
-        msg = f"bars={bars_written}, ok={completed}, failed={failed}"
+        msg = _format_summary()
         if errors:
             msg += f" | {'; '.join(errors[:3])}"
         self.duckdb_store.update_job(
@@ -188,6 +279,7 @@ class SyncService:
             "status": status,
             "bars_written": bars_written,
             "completed": completed,
+            "skipped": skipped,
             "failed": failed,
         }
 

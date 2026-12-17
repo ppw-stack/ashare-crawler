@@ -278,6 +278,56 @@ class DuckDBStore:
                 [symbol, period.value, adjust.value, last_date, datetime.now()],
             )
 
+    def get_checkpoints_bulk(
+        self,
+        symbols: list[str],
+        periods: list[KlinePeriod],
+        adjusts: list[AdjustType],
+    ) -> dict[tuple[str, str, str], date]:
+        """Load checkpoints for the given symbols, periods, and adjusts in a single query."""
+        if not symbols or not periods or not adjusts:
+            return {}
+        symbol_set = set(symbols)
+        period_vals = [p.value for p in periods]
+        adjust_vals = [a.value for a in adjusts]
+        p_ph = ",".join("?" for _ in period_vals)
+        a_ph = ",".join("?" for _ in adjust_vals)
+        with self._lock:
+            rows = self._conn.execute(
+                f"""
+                SELECT symbol, period, adjust, last_trade_date
+                FROM sync_checkpoints
+                WHERE period IN ({p_ph}) AND adjust IN ({a_ph})
+                """,
+                [*period_vals, *adjust_vals],
+            ).fetchall()
+        return {
+            (str(r[0]), str(r[1]), str(r[2])): r[3]
+            for r in rows
+            if str(r[0]) in symbol_set and r[3] is not None
+        }
+
+    def update_checkpoints_bulk(
+        self,
+        items: list[tuple[str, KlinePeriod, AdjustType, date]],
+    ) -> None:
+        """Batch-upsert checkpoints inside a single DuckDB lock acquisition."""
+        if not items:
+            return
+        now = datetime.now()
+        rows = [
+            (sym, period.value, adjust.value, last_date, now)
+            for sym, period, adjust, last_date in items
+        ]
+        with self._lock:
+            self._conn.executemany(
+                """
+                INSERT OR REPLACE INTO sync_checkpoints (symbol, period, adjust, last_trade_date, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                rows,
+            )
+
     def upsert_realtime_quotes(self, quotes: list[RealtimeQuote]) -> int:
         if not quotes:
             return 0

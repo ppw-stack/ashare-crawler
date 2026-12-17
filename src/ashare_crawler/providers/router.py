@@ -26,6 +26,7 @@ class ProviderHealth:
     success_count: int = 0
     failure_count: int = 0
     consecutive_failures: int = 0
+    breaker_trips: int = 0
     cooldown_until: float = 0.0
     last_error: str | None = None
     last_success_at: float | None = None
@@ -54,7 +55,7 @@ class FailoverRouter:
 
     DEFAULT_PRIORITIES: dict[str, list[str]] = {
         "stock_list": ["eastmoney", "sina", "exchange", "baostock"],
-        "kline": ["eastmoney", "tencent", "sina", "baostock", "exchange"],
+        "kline": ["tencent", "sina", "eastmoney", "baostock", "exchange"],
         "realtime": ["sina", "tencent", "eastmoney", "xueqiu", "exchange"],
         "adj_factor": ["eastmoney", "baostock"],
         "boards": ["eastmoney", "sina", "ths"],
@@ -63,17 +64,28 @@ class FailoverRouter:
         "heat_rank": ["xueqiu", "eastmoney"],
     }
 
+    LOAD_BALANCE_POOLS: dict[str, list[str]] = {
+        "kline": ["tencent", "sina", "eastmoney"],
+    }
+
     def __init__(
         self,
         providers: dict[str, BaseProvider],
         priorities: dict[str, list[str]] | None = None,
         failure_threshold: int = 3,
         cooldown_seconds: float = 60.0,
+        max_cooldown_seconds: float = 600.0,
+        load_balance_pools: dict[str, list[str]] | None = None,
     ) -> None:
         self.providers = providers
         self.priorities = priorities or dict(self.DEFAULT_PRIORITIES)
         self.failure_threshold = failure_threshold
         self.cooldown_seconds = cooldown_seconds
+        self.max_cooldown_seconds = max(cooldown_seconds, max_cooldown_seconds)
+        self.load_balance_pools = (
+            load_balance_pools if load_balance_pools is not None else dict(self.LOAD_BALANCE_POOLS)
+        )
+        self._rr_cursors: dict[str, int] = {}
         self.health: dict[str, ProviderHealth] = {
             name: ProviderHealth(name=name) for name in providers
         }
@@ -102,6 +114,7 @@ class FailoverRouter:
         capability: str,
         fn: Callable[[BaseProvider], Awaitable[T]],
         preferred_provider: str | None = None,
+        load_balance: bool = False,
     ) -> T:
         """Execute an operation against the first healthy provider that succeeds."""
         order = list(self.priorities.get(capability, []))
@@ -119,6 +132,15 @@ class FailoverRouter:
 
         # Prefer healthy providers first; fall back to cooling-down ones if all healthy fail
         healthy = [name for name in candidates if not self.health[name].is_open]
+        if load_balance and not preferred_provider:
+            pool = set(self.load_balance_pools.get(capability, ()))
+            lb_healthy = [name for name in healthy if name in pool]
+            if len(lb_healthy) > 1:
+                cursor = self._rr_cursors.get(capability, 0) % len(lb_healthy)
+                self._rr_cursors[capability] = (cursor + 1) % len(lb_healthy)
+                rotated = lb_healthy[cursor:] + lb_healthy[:cursor]
+                other_healthy = [name for name in healthy if name not in pool]
+                healthy = rotated + other_healthy
         cooling = [name for name in candidates if self.health[name].is_open]
         ordered_candidates = healthy + cooling
 
@@ -131,6 +153,7 @@ class FailoverRouter:
                 result = await fn(provider)
                 stat.success_count += 1
                 stat.consecutive_failures = 0
+                stat.breaker_trips = 0
                 stat.cooldown_until = 0.0
                 stat.last_error = None
                 stat.last_success_at = time.monotonic()
@@ -152,9 +175,15 @@ class FailoverRouter:
                 stat.consecutive_failures += 1
                 stat.last_error = str(exc)
                 if stat.consecutive_failures >= self.failure_threshold:
-                    stat.cooldown_until = time.monotonic() + self.cooldown_seconds
+                    stat.breaker_trips += 1
+                    backoff = min(
+                        self.max_cooldown_seconds,
+                        self.cooldown_seconds * (2 ** (stat.breaker_trips - 1)),
+                    )
+                    stat.cooldown_until = time.monotonic() + backoff
                     logger.warning(
-                        f"Provider {name} tripped circuit breaker for {self.cooldown_seconds}s: {exc}"
+                        f"Provider {name} tripped circuit breaker for {backoff:.1f}s "
+                        f"(trip #{stat.breaker_trips}): {exc}"
                     )
                 else:
                     logger.debug(f"Provider {name} failed ({capability}): {exc}")

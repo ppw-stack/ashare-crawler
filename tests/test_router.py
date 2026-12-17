@@ -137,3 +137,99 @@ async def test_router_ignores_unsupported_errors_for_health():
         assert router.health["sina"].failure_count == 0
         assert router.health["sina"].total_requests == 0
         assert router.health["sina"].is_open is False
+
+
+def test_router_default_kline_priority_starts_with_tencent():
+    assert FailoverRouter.DEFAULT_PRIORITIES["kline"][0] == "tencent"
+
+
+@pytest.mark.asyncio
+async def test_router_exponential_backoff_and_reset():
+    async with httpx.AsyncClient() as client:
+        p1 = _BrokenProvider(client=client)
+        p2 = _HealthyFallbackProvider(client=client)
+        router = FailoverRouter(
+            providers={"eastmoney": p1, "tencent": p2},
+            priorities={"kline": ["eastmoney", "tencent"]},
+            failure_threshold=2,
+            cooldown_seconds=10.0,
+            max_cooldown_seconds=35.0,
+        )
+
+        # Trip #1: 2 consecutive failures -> ~10s cooldown
+        for _ in range(2):
+            await router.execute(
+                "kline",
+                lambda p: p.fetch_kline("000001.SZ", KlinePeriod.DAILY, date(2026, 12, 1), date(2026, 12, 15)),
+            )
+        assert router.health["eastmoney"].breaker_trips == 1
+        assert 5.0 <= router.health["eastmoney"].to_dict()["cooldown_remaining_sec"] <= 10.5
+
+        # Expire cooldown and fail again -> Trip #2: ~20s cooldown
+        router.health["eastmoney"].cooldown_until = 0.0
+        await router.execute(
+            "kline",
+            lambda p: p.fetch_kline("000001.SZ", KlinePeriod.DAILY, date(2026, 12, 1), date(2026, 12, 15)),
+        )
+        assert router.health["eastmoney"].breaker_trips == 2
+        assert 15.0 <= router.health["eastmoney"].to_dict()["cooldown_remaining_sec"] <= 20.5
+
+        # Expire cooldown and fail again -> Trip #3: capped at max_cooldown_seconds=35s
+        router.health["eastmoney"].cooldown_until = 0.0
+        await router.execute(
+            "kline",
+            lambda p: p.fetch_kline("000001.SZ", KlinePeriod.DAILY, date(2026, 12, 1), date(2026, 12, 15)),
+        )
+        assert router.health["eastmoney"].breaker_trips == 3
+        assert 30.0 <= router.health["eastmoney"].to_dict()["cooldown_remaining_sec"] <= 35.5
+
+        # Once eastmoney succeeds, breaker_trips resets to 0
+        router.health["eastmoney"].cooldown_until = 0.0
+        p1.fetch_kline = p2.fetch_kline  # type: ignore[method-assign]
+        await router.execute(
+            "kline",
+            lambda p: p.fetch_kline("000001.SZ", KlinePeriod.DAILY, date(2026, 12, 1), date(2026, 12, 15)),
+        )
+        assert router.health["eastmoney"].breaker_trips == 0
+        assert router.health["eastmoney"].consecutive_failures == 0
+
+
+@pytest.mark.asyncio
+async def test_router_load_balance_round_robin_and_skips_cooling():
+    async with httpx.AsyncClient() as client:
+        p_tx = _HealthyFallbackProvider(client=client)
+        p_tx.name = "tencent"
+        p_sina = _HealthyFallbackProvider(client=client)
+        p_sina.name = "sina"
+        p_bs = _HealthyFallbackProvider(client=client)
+        p_bs.name = "baostock"
+
+        router = FailoverRouter(
+            providers={"tencent": p_tx, "sina": p_sina, "baostock": p_bs},
+            priorities={"kline": ["tencent", "sina", "baostock"]},
+            load_balance_pools={"kline": ["tencent", "sina"]},
+        )
+
+        sources = []
+        for _ in range(4):
+            bars = await router.execute(
+                "kline",
+                lambda p: p.fetch_kline("000001.SZ", KlinePeriod.DAILY, date(2026, 12, 1), date(2026, 12, 15)),
+                load_balance=True,
+            )
+            sources.append(bars[0].source)
+
+        assert sources == ["tencent", "sina", "tencent", "sina"]
+        assert router.health["baostock"].total_requests == 0
+
+        # When sina is cooling down, all load-balanced calls go to tencent
+        router.health["sina"].cooldown_until = 1e18
+        sources_after = []
+        for _ in range(3):
+            bars = await router.execute(
+                "kline",
+                lambda p: p.fetch_kline("000001.SZ", KlinePeriod.DAILY, date(2026, 12, 1), date(2026, 12, 15)),
+                load_balance=True,
+            )
+            sources_after.append(bars[0].source)
+        assert sources_after == ["tencent", "tencent", "tencent"]

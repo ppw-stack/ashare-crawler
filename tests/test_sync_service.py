@@ -1,9 +1,20 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
+import httpx
 import pytest
 
-from ashare_crawler.models.market import HeatRank, RealtimeQuote
+from ashare_crawler.models.market import (
+    AdjustType,
+    HeatRank,
+    KlineBar,
+    KlinePeriod,
+    RealtimeQuote,
+)
+from ashare_crawler.providers.base import BaseProvider, ProviderCapabilities
+from ashare_crawler.providers.router import FailoverRouter
 from ashare_crawler.services.sync_service import SyncService
+from ashare_crawler.storage.duckdb_store import DuckDBStore
+from ashare_crawler.storage.parquet_store import ParquetStore
 
 
 class _FakeRouter:
@@ -99,3 +110,68 @@ async def test_sync_heat_rank_keeps_original_when_enrichment_fails():
     assert result["heat_ranks"] == 1
     assert store.heat_ranks[0].name == "本地名称"
     assert store.heat_ranks[0].pct_change is None
+
+
+class _CountingKlineProvider(BaseProvider):
+    name = "tencent"
+    capabilities = ProviderCapabilities(kline=True)
+
+    def __init__(self, client: httpx.AsyncClient) -> None:
+        super().__init__(client=client, rate_per_sec=100.0)
+        self.calls: list[tuple[str, KlinePeriod, AdjustType]] = []
+
+    async def fetch_kline(self, symbol, period, start_date, end_date, adjust=AdjustType.QFQ):
+        self.calls.append((symbol, period, adjust))
+        return [
+            KlineBar(
+                symbol=symbol,
+                period=period,
+                adjust=adjust,
+                trade_date=end_date,
+                open=10.0,
+                high=11.0,
+                low=9.5,
+                close=10.5,
+                source=self.name,
+            )
+        ]
+
+
+@pytest.mark.asyncio
+async def test_sync_klines_pipeline_skips_up_to_date_and_respects_default_adjusts(tmp_path):
+    pq_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "ashare.duckdb", pq_store)
+    target_end = date(2026, 12, 17)
+
+    try:
+        # Pre-seed 600519.SH qfq checkpoint as already up-to-date
+        db_store.update_checkpoint("600519.SH", KlinePeriod.DAILY, AdjustType.QFQ, target_end)
+
+        async with httpx.AsyncClient() as client:
+            provider = _CountingKlineProvider(client=client)
+            router = FailoverRouter(providers={"tencent": provider})
+            service = SyncService(
+                router=router,
+                parquet_store=pq_store,
+                duckdb_store=db_store,
+                max_concurrency=4,
+                default_adjusts=[AdjustType.QFQ],
+            )
+
+            res = await service.sync_klines(
+                symbols=["600519.SH", "000001.SZ"],
+                periods=[KlinePeriod.DAILY],
+                end_date=target_end,
+                incremental=True,
+            )
+
+        assert res["status"] == "completed"
+        assert res["completed"] == 2
+        assert res["skipped"] == 1
+        assert res["failed"] == 0
+        assert res["bars_written"] == 1
+        # Only 000001.SZ (qfq) should have been fetched over the network
+        assert provider.calls == [("000001.SZ", KlinePeriod.DAILY, AdjustType.QFQ)]
+        assert db_store.get_checkpoint("000001.SZ", KlinePeriod.DAILY, AdjustType.QFQ) == target_end
+    finally:
+        db_store.close()
