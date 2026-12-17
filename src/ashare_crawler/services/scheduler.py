@@ -1,5 +1,6 @@
 """APScheduler wrapper for daily, weekly, and monthly incremental stock synchronization."""
 
+import httpx
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from loguru import logger
@@ -114,7 +115,7 @@ class SyncScheduler:
                     periods=[period],
                     incremental=True,
                 )
-            except Exception as exc:
+            except (httpx.HTTPError, TimeoutError, OSError, ValueError) as exc:
                 logger.warning(f"Scheduled {label} kline incremental sync failed: {exc}")
 
         try:
@@ -122,7 +123,7 @@ class SyncScheduler:
                 periods=[period],
                 incremental=True,
             )
-        except Exception as exc:
+        except (httpx.HTTPError, TimeoutError, OSError, ValueError) as exc:
             logger.warning(f"Scheduled {label} board kline incremental sync failed: {exc}")
 
     async def _run_weekly_sync(self) -> None:

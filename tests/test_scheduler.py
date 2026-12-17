@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -37,7 +37,7 @@ async def test_scheduler_registers_three_cron_jobs_with_expected_weekdays() -> N
         assert set(jobs) == {"post_market_sync", "weekly_kline_sync", "monthly_kline_sync"}
 
         # Reference: Thursday 2026-12-17 16:00
-        ref = datetime(2026, 12, 17, 16, 0)
+        ref = datetime(2026, 12, 17, 16, 0, tzinfo=UTC)
         daily_next = jobs["post_market_sync"].trigger.get_next_fire_time(None, ref)
         weekly_next = jobs["weekly_kline_sync"].trigger.get_next_fire_time(None, ref)
         monthly_next = jobs["monthly_kline_sync"].trigger.get_next_fire_time(None, ref)
