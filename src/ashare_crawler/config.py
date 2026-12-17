@@ -29,7 +29,9 @@ class Settings(BaseSettings):
     ths_cookie: str | None = None
 
     scheduler_enabled: bool = True
-    daily_sync_cron: str = "30 15 * * 1-5"
+    daily_sync_cron: str = "30 15 * * mon-fri"
+    weekly_sync_cron: str = "0 2 * * sat"
+    monthly_sync_cron: str = "0 4 1 * *"
 
     api_host: str = "127.0.0.1"
     api_port: int = 8000

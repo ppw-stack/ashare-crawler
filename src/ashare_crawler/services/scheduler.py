@@ -1,4 +1,4 @@
-"""APScheduler wrapper for post-market incremental stock synchronization."""
+"""APScheduler wrapper for daily, weekly, and monthly incremental stock synchronization."""
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -10,18 +10,22 @@ from ashare_crawler.storage.duckdb_store import DuckDBStore
 
 
 class SyncScheduler:
-    """Schedules daily post-market incremental K-line & board syncs."""
+    """Schedules daily post-market, weekly, and monthly incremental K-line & board syncs."""
 
     def __init__(
         self,
         sync_service: SyncService,
         duckdb_store: DuckDBStore,
-        cron_expr: str = "30 15 * * 1-5",
+        cron_expr: str = "30 15 * * mon-fri",
+        weekly_cron_expr: str = "0 2 * * sat",
+        monthly_cron_expr: str = "0 4 1 * *",
         enabled: bool = True,
     ) -> None:
         self.sync_service = sync_service
         self.duckdb_store = duckdb_store
         self.cron_expr = cron_expr
+        self.weekly_cron_expr = weekly_cron_expr
+        self.monthly_cron_expr = monthly_cron_expr
         self.enabled = enabled
         self._scheduler = AsyncIOScheduler()
 
@@ -29,15 +33,29 @@ class SyncScheduler:
         if not self.enabled:
             logger.info("Background sync scheduler disabled by configuration")
             return
-        trigger = CronTrigger.from_crontab(self.cron_expr)
         self._scheduler.add_job(
             self._run_post_market_sync,
-            trigger=trigger,
+            trigger=CronTrigger.from_crontab(self.cron_expr),
             id="post_market_sync",
             replace_existing=True,
         )
+        self._scheduler.add_job(
+            self._run_weekly_sync,
+            trigger=CronTrigger.from_crontab(self.weekly_cron_expr),
+            id="weekly_kline_sync",
+            replace_existing=True,
+        )
+        self._scheduler.add_job(
+            self._run_monthly_sync,
+            trigger=CronTrigger.from_crontab(self.monthly_cron_expr),
+            id="monthly_kline_sync",
+            replace_existing=True,
+        )
         self._scheduler.start()
-        logger.info(f"Started post-market scheduler with cron={self.cron_expr!r}")
+        logger.info(
+            "Started sync scheduler with "
+            f"daily={self.cron_expr!r}, weekly={self.weekly_cron_expr!r}, monthly={self.monthly_cron_expr!r}"
+        )
 
     def shutdown(self) -> None:
         if self._scheduler.running:
@@ -53,16 +71,16 @@ class SyncScheduler:
         stocks = self.duckdb_store.query_stocks(limit=10000)
         symbols = [s["symbol"] for s in stocks]
 
-        # 2. Incremental daily / weekly / monthly K-line sync (all 3 adjust types)
+        # 2. Incremental daily K-line sync (all 3 adjust types)
         if symbols:
             try:
                 await self.sync_service.sync_klines(
                     symbols=symbols,
-                    periods=[KlinePeriod.DAILY, KlinePeriod.WEEKLY, KlinePeriod.MONTHLY],
+                    periods=[KlinePeriod.DAILY],
                     incremental=True,
                 )
             except Exception as exc:
-                logger.warning(f"Post-market kline incremental sync failed: {exc}")
+                logger.warning(f"Post-market daily kline incremental sync failed: {exc}")
 
         # 3. Refresh industry & concept boards
         try:
@@ -70,17 +88,45 @@ class SyncScheduler:
         except Exception as exc:
             logger.warning(f"Post-market boards sync failed: {exc}")
 
-        # 4. Incremental industry & concept board K-lines
+        # 4. Incremental daily industry & concept board K-lines
         try:
             await self.sync_service.sync_board_klines(
-                periods=[KlinePeriod.DAILY, KlinePeriod.WEEKLY, KlinePeriod.MONTHLY],
+                periods=[KlinePeriod.DAILY],
                 incremental=True,
             )
         except Exception as exc:
-            logger.warning(f"Post-market board kline incremental sync failed: {exc}")
+            logger.warning(f"Post-market daily board kline incremental sync failed: {exc}")
 
         # 5. Refresh board constituent stock mappings
         try:
             await self.sync_service.sync_board_members()
         except Exception as exc:
             logger.warning(f"Post-market board_members sync failed: {exc}")
+
+    async def _sync_periodic_klines(self, period: KlinePeriod, label: str) -> None:
+        stocks = self.duckdb_store.query_stocks(limit=10000)
+        symbols = [s["symbol"] for s in stocks]
+
+        if symbols:
+            try:
+                await self.sync_service.sync_klines(
+                    symbols=symbols,
+                    periods=[period],
+                    incremental=True,
+                )
+            except Exception as exc:
+                logger.warning(f"Scheduled {label} kline incremental sync failed: {exc}")
+
+        try:
+            await self.sync_service.sync_board_klines(
+                periods=[period],
+                incremental=True,
+            )
+        except Exception as exc:
+            logger.warning(f"Scheduled {label} board kline incremental sync failed: {exc}")
+
+    async def _run_weekly_sync(self) -> None:
+        await self._sync_periodic_klines(KlinePeriod.WEEKLY, "weekly")
+
+    async def _run_monthly_sync(self) -> None:
+        await self._sync_periodic_klines(KlinePeriod.MONTHLY, "monthly")

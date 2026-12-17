@@ -1,0 +1,116 @@
+"""Unit tests for SyncScheduler daily, weekly, and monthly job splitting."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from ashare_crawler.models.market import KlinePeriod
+from ashare_crawler.services.scheduler import SyncScheduler
+
+
+def _make_scheduler() -> tuple[SyncScheduler, MagicMock, MagicMock]:
+    sync_service = MagicMock()
+    sync_service.sync_stock_list = AsyncMock()
+    sync_service.sync_klines = AsyncMock()
+    sync_service.sync_boards_and_heat = AsyncMock()
+    sync_service.sync_board_klines = AsyncMock()
+    sync_service.sync_board_members = AsyncMock()
+
+    duckdb_store = MagicMock()
+    duckdb_store.query_stocks.return_value = [
+        {"symbol": "600519.SH"},
+        {"symbol": "000001.SZ"},
+    ]
+    scheduler = SyncScheduler(sync_service=sync_service, duckdb_store=duckdb_store, enabled=True)
+    return scheduler, sync_service, duckdb_store
+
+
+@pytest.mark.asyncio
+async def test_scheduler_registers_three_cron_jobs_with_expected_weekdays() -> None:
+    scheduler, _, _ = _make_scheduler()
+    scheduler.start()
+    try:
+        jobs = {job.id: job for job in scheduler._scheduler.get_jobs()}
+        assert set(jobs) == {"post_market_sync", "weekly_kline_sync", "monthly_kline_sync"}
+
+        # Reference: Thursday 2026-12-17 16:00
+        ref = datetime(2026, 12, 17, 16, 0)
+        daily_next = jobs["post_market_sync"].trigger.get_next_fire_time(None, ref)
+        weekly_next = jobs["weekly_kline_sync"].trigger.get_next_fire_time(None, ref)
+        monthly_next = jobs["monthly_kline_sync"].trigger.get_next_fire_time(None, ref)
+
+        assert daily_next is not None
+        assert (daily_next.year, daily_next.month, daily_next.day, daily_next.hour, daily_next.minute) == (
+            2026,
+            12,
+            18,
+            15,
+            30,
+        )
+        # Next daily after Friday 15:30 must be Monday (skipping Saturday/Sunday)
+        daily_after_fri = jobs["post_market_sync"].trigger.get_next_fire_time(daily_next, daily_next)
+        assert daily_after_fri is not None
+        assert daily_after_fri.weekday() == 0  # Monday
+
+        assert weekly_next is not None
+        assert weekly_next.weekday() == 5  # Saturday
+        assert (weekly_next.hour, weekly_next.minute) == (2, 0)
+
+        assert monthly_next is not None
+        assert (monthly_next.day, monthly_next.hour, monthly_next.minute) == (1, 4, 0)
+    finally:
+        scheduler.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_daily_sync_only_runs_daily_period() -> None:
+    scheduler, sync_service, _ = _make_scheduler()
+    await scheduler._run_post_market_sync()
+
+    sync_service.sync_stock_list.assert_awaited_once()
+    sync_service.sync_klines.assert_awaited_once_with(
+        symbols=["600519.SH", "000001.SZ"],
+        periods=[KlinePeriod.DAILY],
+        incremental=True,
+    )
+    sync_service.sync_boards_and_heat.assert_awaited_once()
+    sync_service.sync_board_klines.assert_awaited_once_with(
+        periods=[KlinePeriod.DAILY],
+        incremental=True,
+    )
+    sync_service.sync_board_members.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_weekly_sync_only_runs_weekly_period() -> None:
+    scheduler, sync_service, _ = _make_scheduler()
+    await scheduler._run_weekly_sync()
+
+    sync_service.sync_klines.assert_awaited_once_with(
+        symbols=["600519.SH", "000001.SZ"],
+        periods=[KlinePeriod.WEEKLY],
+        incremental=True,
+    )
+    sync_service.sync_board_klines.assert_awaited_once_with(
+        periods=[KlinePeriod.WEEKLY],
+        incremental=True,
+    )
+
+
+@pytest.mark.asyncio
+async def test_monthly_sync_only_runs_monthly_period() -> None:
+    scheduler, sync_service, _ = _make_scheduler()
+    await scheduler._run_monthly_sync()
+
+    sync_service.sync_klines.assert_awaited_once_with(
+        symbols=["600519.SH", "000001.SZ"],
+        periods=[KlinePeriod.MONTHLY],
+        incremental=True,
+    )
+    sync_service.sync_board_klines.assert_awaited_once_with(
+        periods=[KlinePeriod.MONTHLY],
+        incremental=True,
+    )

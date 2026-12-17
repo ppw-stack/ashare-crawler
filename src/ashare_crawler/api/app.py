@@ -105,6 +105,8 @@ def build_container(settings: Settings) -> AppContainer:
         sync_service=sync_service,
         duckdb_store=duckdb_store,
         cron_expr=settings.daily_sync_cron,
+        weekly_cron_expr=settings.weekly_sync_cron,
+        monthly_cron_expr=settings.monthly_sync_cron,
         enabled=settings.scheduler_enabled,
     )
     return AppContainer(
