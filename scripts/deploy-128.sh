@@ -23,9 +23,13 @@ fi
 
 SSH_OPTS=(-i "$SSH_KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new)
 
-# Required credentials: fail fast instead of silently starting prod with empty cookies.
-: "${ASHARE_XUEQIU_COOKIE:?ASHARE_XUEQIU_COOKIE is required}"
-: "${ASHARE_THS_COOKIE:?ASHARE_THS_COOKIE is required}"
+# Optional cookies for supplementary sources (Xueqiu / THS).
+if [[ -z "${ASHARE_XUEQIU_COOKIE:-}" ]]; then
+  echo "INFO: ASHARE_XUEQIU_COOKIE is not set; Xueqiu supplementary source will be disabled."
+fi
+if [[ -z "${ASHARE_THS_COOKIE:-}" ]]; then
+  echo "INFO: ASHARE_THS_COOKIE is not set; THS supplementary source may be rate-limited."
+fi
 
 shell_quote() {
   local value=${1//\'/\'\\\'\'}
@@ -127,8 +131,8 @@ echo "==> [3.75/4] Starting production container on ${HOST}..."
   printf 'cd %s && ASHARE_PROD_PORT=%s ASHARE_XUEQIU_COOKIE=%s ASHARE_THS_COOKIE=%s ASHARE_PROXY_URL=%s docker compose -f docker-compose.prod.yml up -d --force-recreate\n' \
     "$(shell_quote "$REMOTE_APP")" \
     "$(shell_quote "$PROD_PORT")" \
-    "$(shell_quote "${ASHARE_XUEQIU_COOKIE:?ASHARE_XUEQIU_COOKIE is required}")" \
-    "$(shell_quote "${ASHARE_THS_COOKIE:?ASHARE_THS_COOKIE is required}")" \
+    "$(shell_quote "${ASHARE_XUEQIU_COOKIE:-}")" \
+    "$(shell_quote "${ASHARE_THS_COOKIE:-}")" \
     "$(shell_quote "${ASHARE_PROXY_URL:-}")"
 } | ssh "${SSH_OPTS[@]}" "$HOST" "bash -s"
 PROD_STOPPED=false

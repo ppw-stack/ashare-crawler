@@ -10,6 +10,7 @@ import httpx
 import uvicorn
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from ashare_crawler.config import Settings, get_settings
@@ -29,6 +30,7 @@ from ashare_crawler.storage.duckdb_store import DuckDBStore
 from ashare_crawler.storage.parquet_store import ParquetStore
 
 _WEB_INDEX = Path(__file__).resolve().parent.parent / "web" / "index.html"
+_WEB_STATIC = Path(__file__).resolve().parent.parent / "web" / "static"
 
 
 @dataclass
@@ -129,6 +131,7 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
         version="0.1.0",
         lifespan=lifespan,
     )
+    api.mount("/static", StaticFiles(directory=_WEB_STATIC), name="static")
 
     def _c() -> AppContainer:
         return api.state.container

@@ -4,12 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Fluke · 股票多平台数据爬取与管理平台</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet" />
-  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
-  <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
+  <link href="/static/fonts.css" rel="stylesheet" />
+  <link href="/static/material-symbols.css" rel="stylesheet" />
+  <script src="/static/tailwindcss.js"></script>
+  <script src="/static/lightweight-charts.standalone.production.js"></script>
   <script>
     tailwind.config = {
       theme: {
@@ -1099,7 +1097,7 @@
       if (tvChart) return;
       const container = document.getElementById('tv-chart-container');
       if (typeof LightweightCharts === 'undefined') {
-        showChartEmpty('TradingView Lightweight Charts 加载失败', '请检查网络连接，无法加载 unpkg.com 上的图表库。');
+        showChartEmpty('TradingView Lightweight Charts 加载失败', '请检查静态资源 /static/lightweight-charts.standalone.production.js 是否可访问。');
         return;
       }
 

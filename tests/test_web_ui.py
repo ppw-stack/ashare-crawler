@@ -213,3 +213,20 @@ def test_boards_table_updown_falls_back_to_stock_count():
     # Partial up_count defaults missing down_count to 0
     assert '<span class="text-up">9</span>/<span class="text-down">0</span>' in by_code["BK0004"]
     assert "15家" not in by_code["BK0004"]
+
+
+def test_index_html_has_no_external_asset_references():
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    asset_refs = re.findall(
+        r"""<(?:script|link)\b[^>]*?\b(?:src|href)=["']([^"']+)["']""",
+        html,
+        flags=re.IGNORECASE,
+    )
+    assert asset_refs
+    assert "/static/fonts.css" in asset_refs
+    assert "/static/tailwindcss.js" in asset_refs
+    assert "/static/lightweight-charts.standalone.production.js" in asset_refs
+    for ref in asset_refs:
+        assert ref.startswith("/static/"), f"asset must be served locally: {ref}"
+    for domain in ("fonts.googleapis.com", "fonts.gstatic.com", "cdn.tailwindcss.com", "unpkg.com"):
+        assert domain not in html
