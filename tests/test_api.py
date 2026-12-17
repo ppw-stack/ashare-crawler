@@ -1,3 +1,4 @@
+import re
 from datetime import date
 
 import httpx
@@ -224,3 +225,42 @@ def test_sync_kline_all_three_adjusts_and_board_kline(tmp_path):
             assert bk_data["items"][1]["ma_custom"]["ma2"] == 1232.5
 
     container.duckdb_store.close()
+
+
+def test_static_assets_are_served_locally(tmp_path):
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        duckdb_path=tmp_path / "data" / "ashare.duckdb",
+        parquet_dir=tmp_path / "data" / "parquet",
+        scheduler_enabled=False,
+    )
+    container: AppContainer = build_container(settings)
+    app = create_app(custom_container=container)
+    try:
+        with TestClient(app) as client:
+            r_home = client.get("/")
+            assert r_home.status_code == 200
+
+            pending = re.findall(r"""(?:src|href)=["'](/static/[^"']+)["']""", r_home.text)
+            assert pending
+            checked: set[str] = set()
+            while pending:
+                url = pending.pop()
+                if url in checked:
+                    continue
+                checked.add(url)
+                resp = client.get(url)
+                assert resp.status_code == 200, url
+                assert resp.content
+                if url.endswith(".css"):
+                    pending.extend(re.findall(r"""url\(['"]?(/static/[^'")]+)['"]?\)""", resp.text))
+
+            assert "/static/fonts.css" in checked
+            assert "/static/material-symbols.css" in checked
+            assert "/static/tailwindcss.js" in checked
+            assert "/static/lightweight-charts.standalone.production.js" in checked
+            assert "/static/fonts/material-symbols-outlined.woff2" in checked
+            assert "/static/fonts/inter-latin.woff2" in checked
+            assert "/static/fonts/jetbrains-mono-latin.woff2" in checked
+    finally:
+        container.duckdb_store.close()

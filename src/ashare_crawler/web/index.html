@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Fluke · 股票多平台数据爬取与管理平台</title>
+  <link href="/static/fonts.css" rel="stylesheet" />
   <link href="/static/material-symbols.css" rel="stylesheet" />
   <script src="/static/tailwindcss.js"></script>
   <script src="/static/lightweight-charts.standalone.production.js"></script>
@@ -1096,7 +1097,7 @@
       if (tvChart) return;
       const container = document.getElementById('tv-chart-container');
       if (typeof LightweightCharts === 'undefined') {
-        showChartEmpty('TradingView Lightweight Charts 加载失败', '请检查网络连接，无法加载 unpkg.com 上的图表库。');
+        showChartEmpty('TradingView Lightweight Charts 加载失败', '请检查静态资源 /static/lightweight-charts.standalone.production.js 是否可访问。');
         return;
       }
 

@@ -131,8 +131,7 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
         version="0.1.0",
         lifespan=lifespan,
     )
-    if _WEB_STATIC.exists():
-        api.mount("/static", StaticFiles(directory=_WEB_STATIC), name="static")
+    api.mount("/static", StaticFiles(directory=_WEB_STATIC), name="static")
 
     def _c() -> AppContainer:
         return api.state.container
