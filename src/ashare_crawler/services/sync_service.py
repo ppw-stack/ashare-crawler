@@ -259,7 +259,7 @@ class SyncService:
                         {put_task, flusher_task},
                         return_when=asyncio.FIRST_COMPLETED,
                     )
-                    if flusher_task in done:
+                    if flusher_task in done and (not put_task.done() or put_task.cancelled()):
                         put_task.cancel()
                         await asyncio.gather(put_task, return_exceptions=True)
                         await flusher_task
@@ -274,6 +274,8 @@ class SyncService:
             try:
                 remaining: set[asyncio.Task[None]] = {flusher_task, *workers}
                 while remaining:
+                    if all(worker.done() for worker in workers):
+                        break
                     done, remaining = await asyncio.wait(
                         remaining, return_when=asyncio.FIRST_COMPLETED
                     )
@@ -285,8 +287,6 @@ class SyncService:
                             raise exc
                         if task is flusher_task:
                             raise RuntimeError("flusher stopped unexpectedly")
-                    if all(worker.done() for worker in workers):
-                        break
                 if buffer:
                     to_flush = list(buffer)
                     buffer.clear()

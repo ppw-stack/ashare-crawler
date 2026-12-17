@@ -126,6 +126,9 @@ class FailoverRouter:
                 healthy providers in ``load_balance_pools[capability]`` round-robin;
                 cooling-down providers are only tried after all healthy ones fail.
 
+        Returns:
+            The value returned by ``fn`` for the first provider that succeeds.
+
         Raises:
             ProviderError: If no provider supports the capability, or every
                 candidate fails.
