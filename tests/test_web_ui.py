@@ -133,6 +133,122 @@ if (testCase === 'sidebar_fallback') {
     renderBoardsTable();
   `, ctx);
   console.log(JSON.stringify({ html: getEl('boards-tbody').innerHTML }));
+} else if (testCase === 'sidebar_pagination') {
+  const stocks = [
+    { symbol: '600000.SH', name: '浦发银行', latest_close: 9.1, latest_pct_change: 0.5 },
+    { symbol: '600001.SH', name: '邯郸钢铁', latest_close: 5.2, latest_pct_change: -0.3 },
+    { symbol: '600002.SH', name: '齐鲁石化', latest_close: 6.3, latest_pct_change: 1.2 },
+    { symbol: '600003.SH', name: '东北高速', latest_close: 4.4, latest_pct_change: 0.0 },
+    { symbol: '600004.SH', name: '白云机场', latest_close: 10.5, latest_pct_change: 2.1 }
+  ];
+  const industryBoards = [
+    { board_code: 'BK0100', board_name: '白酒', board_type: 'industry', pct_change: 2.5, leading_stock: '贵州茅台' },
+    { board_code: 'BK0101', board_name: '银行', board_type: 'industry', pct_change: 1.1, leading_stock: '招商银行' },
+    { board_code: 'BK0102', board_name: '半导体', board_type: 'industry', pct_change: -0.6, leading_stock: '中芯国际' }
+  ];
+  const conceptBoards = [
+    { board_code: 'BK0200', board_name: '人工智能', board_type: 'concept', pct_change: 3.2, leading_stock: '科大讯飞' },
+    { board_code: 'BK0201', board_name: '低空经济', board_type: 'concept', pct_change: 1.8, leading_stock: '万丰奥威' },
+    { board_code: 'BK0202', board_name: '算力', board_type: 'concept', pct_change: 0.9, leading_stock: '中科曙光' }
+  ];
+
+  sandbox.URLSearchParams = URLSearchParams;
+  sandbox.fetch = async (url) => {
+    const u = new URL('http://localhost' + url);
+    const limit = Number(u.searchParams.get('limit') || '200');
+    const offset = Number(u.searchParams.get('offset') || '0');
+    if (u.pathname === '/api/stocks') {
+      const slice = stocks.slice(offset, offset + limit);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          items: slice,
+          count: slice.length,
+          total: stocks.length,
+          offset,
+          limit,
+          has_more: offset + slice.length < stocks.length
+        })
+      };
+    }
+    if (u.pathname === '/api/boards') {
+      const bt = u.searchParams.get('board_type');
+      const src = bt === 'industry' ? industryBoards : conceptBoards;
+      const slice = src.slice(offset, offset + limit);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          boards: slice,
+          count: slice.length,
+          total: src.length,
+          offset,
+          limit,
+          has_more: offset + slice.length < src.length
+        })
+      };
+    }
+    throw new Error('unexpected url: ' + url);
+  };
+
+  (async () => {
+    await vm.runInContext(`
+      (async () => {
+        state.sidebarPageSize = 2;
+        state.sidebarTab = 'stock';
+        await loadSidebarItems('');
+      })()
+    `, ctx);
+    const afterFirstStock = {
+      countText: getEl('sidebar-stock-count').textContent,
+      loaded: vm.runInContext('state.stocksCache.length', ctx),
+      hasMore: vm.runInContext('state.sidebarState.hasMore', ctx),
+      footer: getEl('sidebar-list-footer').innerHTML,
+    };
+
+    await vm.runInContext(`loadAllSidebarItems()`, ctx);
+    const afterAllStock = {
+      countText: getEl('sidebar-stock-count').textContent,
+      loaded: vm.runInContext('state.stocksCache.length', ctx),
+      hasMore: vm.runInContext('state.sidebarState.hasMore', ctx),
+      footer: getEl('sidebar-list-footer').innerHTML,
+      html: getEl('stock-list').innerHTML,
+    };
+
+    await vm.runInContext(`
+      (async () => {
+        state.sidebarTab = 'industry';
+        await loadSidebarItems('');
+        await loadAllSidebarItems();
+      })()
+    `, ctx);
+    const afterAllIndustry = {
+      countText: getEl('sidebar-stock-count').textContent,
+      loaded: vm.runInContext('state.sidebarBoardsCache.length', ctx),
+      footer: getEl('sidebar-list-footer').innerHTML,
+      html: getEl('stock-list').innerHTML,
+    };
+
+    await vm.runInContext(`
+      (async () => {
+        state.sidebarTab = 'concept';
+        await loadSidebarItems('');
+        await loadAllSidebarItems();
+      })()
+    `, ctx);
+    const afterAllConcept = {
+      countText: getEl('sidebar-stock-count').textContent,
+      loaded: vm.runInContext('state.sidebarBoardsCache.length', ctx),
+      footer: getEl('sidebar-list-footer').innerHTML,
+      html: getEl('stock-list').innerHTML,
+    };
+
+    console.log(JSON.stringify({ afterFirstStock, afterAllStock, afterAllIndustry, afterAllConcept }));
+  })().catch(err => {
+    console.error(err);
+    process.exit(1);
+  });
 } else {
   throw new Error('Unknown testCase: ' + testCase);
 }
@@ -230,3 +346,34 @@ def test_index_html_has_no_external_asset_references():
         assert ref.startswith("/static/"), f"asset must be served locally: {ref}"
     for domain in ("fonts.googleapis.com", "fonts.gstatic.com", "cdn.tailwindcss.com", "unpkg.com"):
         assert domain not in html
+
+
+def test_sidebar_loads_complete_stocks_industry_and_concept_lists():
+    out = _run_ui_case("sidebar_pagination")
+
+    first = out["afterFirstStock"]
+    assert first["countText"] == "5 只"
+    assert first["loaded"] == 2
+    assert first["hasMore"] is True
+    assert "已加载 2 / 5 只" in first["footer"]
+    assert "加载更多" in first["footer"]
+    assert "加载全部" in first["footer"]
+
+    all_stock = out["afterAllStock"]
+    assert all_stock["countText"] == "5 只"
+    assert all_stock["loaded"] == 5
+    assert all_stock["hasMore"] is False
+    assert "已展示全部 5 只" in all_stock["footer"]
+    assert len(re.findall(r"<button[\s\S]*?</button>", all_stock["html"])) == 5
+
+    all_ind = out["afterAllIndustry"]
+    assert all_ind["countText"] == "3 个"
+    assert all_ind["loaded"] == 3
+    assert "已展示全部 3 个" in all_ind["footer"]
+    assert "BK0102" in all_ind["html"]
+
+    all_con = out["afterAllConcept"]
+    assert all_con["countText"] == "3 个"
+    assert all_con["loaded"] == 3
+    assert "已展示全部 3 个" in all_con["footer"]
+    assert "BK0202" in all_con["html"]

@@ -7,6 +7,7 @@ from ashare_crawler.models.market import (
     ConceptBoard,
     KlineBar,
     KlinePeriod,
+    StockInfo,
 )
 from ashare_crawler.storage.duckdb_store import DuckDBStore
 from ashare_crawler.storage.parquet_store import ParquetStore
@@ -164,5 +165,207 @@ def test_duckdb_bulk_checkpoints(tmp_path):
             [("600519.SH", KlinePeriod.DAILY, AdjustType.QFQ, date(2026, 12, 17))]
         )
         assert db_store.get_checkpoint("600519.SH", KlinePeriod.DAILY, AdjustType.QFQ) == date(2026, 12, 17)
+    finally:
+        db_store.close()
+
+
+def test_duckdb_stocks_and_boards_pagination_and_counts(tmp_path):
+    pq_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "ashare.duckdb", pq_store)
+
+    try:
+        stocks = [
+            StockInfo(
+                symbol=f"{600000 + i:06d}.SH",
+                code=f"{600000 + i:06d}",
+                name=f"测试股{i}",
+                market="SH",
+                source="eastmoney",
+            )
+            for i in range(5)
+        ]
+        db_store.upsert_stocks(stocks)
+
+        assert db_store.count_stocks() == 5
+        assert db_store.count_stocks(q="测试股2") == 1
+        assert db_store.count_stocks(q="   ") == 5
+
+        p1 = db_store.query_stocks(limit=2, offset=0)
+        p2 = db_store.query_stocks(limit=2, offset=2)
+        p3 = db_store.query_stocks(limit=2, offset=4)
+        assert [s["symbol"] for s in p1 + p2 + p3] == [s.symbol for s in stocks]
+
+        boards = [
+            ConceptBoard(
+                board_code=f"BK010{i}",
+                board_name=f"行业板块{i}",
+                board_type=BoardType.INDUSTRY,
+                pct_change=1.5,  # identical pct_change to verify deterministic tie-break
+                source="eastmoney",
+            )
+            for i in range(4)
+        ] + [
+            ConceptBoard(
+                board_code=f"BK020{i}",
+                board_name=f"概念板块{i}",
+                board_type=BoardType.CONCEPT,
+                pct_change=2.0 - i * 0.5,
+                source="eastmoney",
+            )
+            for i in range(3)
+        ]
+        db_store.upsert_boards(boards)
+
+        assert db_store.count_boards() == 7
+        assert db_store.count_boards(board_type=BoardType.INDUSTRY) == 4
+        assert db_store.count_boards(board_type=BoardType.CONCEPT) == 3
+        assert db_store.count_boards(board_type=BoardType.CONCEPT, q="概念板块1") == 1
+
+        ind_p1 = db_store.query_boards(board_type=BoardType.INDUSTRY, limit=2, offset=0)
+        ind_p2 = db_store.query_boards(board_type=BoardType.INDUSTRY, limit=2, offset=2)
+        assert [b["board_code"] for b in ind_p1 + ind_p2] == ["BK0100", "BK0101", "BK0102", "BK0103"]
+    finally:
+        db_store.close()
+
+
+def test_parquet_partition_pruning_row_count_cache_and_latest_kline(tmp_path):
+    pq_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "ashare.duckdb", pq_store)
+
+    try:
+        db_store.upsert_stocks(
+            [
+                StockInfo(
+                    symbol="600519.SH",
+                    code="600519",
+                    name="贵州茅台",
+                    market="SH",
+                    source="eastmoney",
+                )
+            ]
+        )
+
+        # Write 8 years of daily QFQ bars + 1 weekly + 1 HFQ bar
+        daily_bars = [
+            KlineBar(
+                symbol="600519.SH",
+                period=KlinePeriod.DAILY,
+                adjust=AdjustType.QFQ,
+                trade_date=date(2019 + i, 12, 15),
+                open=100.0 + i * 10,
+                high=105.0 + i * 10,
+                low=95.0 + i * 10,
+                close=100.0 + i * 10,
+                source="eastmoney",
+            )
+            for i in range(8)  # 2019..2026
+        ]
+        extra_bars = [
+            KlineBar(
+                symbol="600519.SH",
+                period=KlinePeriod.WEEKLY,
+                adjust=AdjustType.QFQ,
+                trade_date=date(2026, 12, 11),
+                open=160.0,
+                high=170.0,
+                low=155.0,
+                close=165.0,
+                source="eastmoney",
+            ),
+            KlineBar(
+                symbol="600519.SH",
+                period=KlinePeriod.DAILY,
+                adjust=AdjustType.HFQ,
+                trade_date=date(2026, 12, 15),
+                open=1000.0,
+                high=1050.0,
+                low=990.0,
+                close=1020.0,
+                source="eastmoney",
+            ),
+        ]
+        pq_store.save_klines(daily_bars + extra_bars)
+
+        # Verify partition file pruning
+        qfq_daily_files = pq_store.kline_files(period=KlinePeriod.DAILY, adjust=AdjustType.QFQ)
+        assert len(qfq_daily_files) == 8
+        recent_files = pq_store.kline_files(
+            period=KlinePeriod.DAILY,
+            adjust=AdjustType.QFQ,
+            start_year=2024,
+            end_year=2026,
+        )
+        assert len(recent_files) == 3
+        assert len(pq_store.kline_files(period=KlinePeriod.WEEKLY, adjust=AdjustType.QFQ)) == 1
+        assert len(pq_store.kline_files(period=KlinePeriod.DAILY, adjust=AdjustType.HFQ)) == 1
+
+        # Verify footer row count cache and update on new write
+        assert pq_store.count_kline_rows() == 10
+        assert db_store.get_storage_stats()["kline_bar_count"] == 10
+
+        # Cold-start automatic backfill into stock_latest_kline
+        stocks = db_store.query_stocks(limit=10)
+        assert stocks[0]["latest_trade_date"] == date(2026, 12, 15)
+        assert stocks[0]["latest_close"] == 170.0
+        # prev close is 160.0 (2025-12-15) -> (170 - 160) / 160 * 100 = 6.25%
+        assert stocks[0]["latest_pct_change"] == 6.25
+
+        # Older backfill bars must NOT overwrite newer materialized latest_close
+        db_store.upsert_stock_latest_klines(
+            [
+                KlineBar(
+                    symbol="600519.SH",
+                    period=KlinePeriod.DAILY,
+                    adjust=AdjustType.QFQ,
+                    trade_date=date(2020, 6, 1),
+                    open=50.0,
+                    high=55.0,
+                    low=48.0,
+                    close=52.0,
+                    pct_change=1.0,
+                    source="eastmoney",
+                )
+            ]
+        )
+        stocks_after_old = db_store.query_stocks(limit=10)
+        assert stocks_after_old[0]["latest_trade_date"] == date(2026, 12, 15)
+        assert stocks_after_old[0]["latest_close"] == 170.0
+
+        # Newer bar DOES update materialized latest_close
+        newer_bar = KlineBar(
+            symbol="600519.SH",
+            period=KlinePeriod.DAILY,
+            adjust=AdjustType.QFQ,
+            trade_date=date(2026, 12, 16),
+            open=171.0,
+            high=176.0,
+            low=170.0,
+            close=175.0,
+            pct_change=2.94,
+            source="eastmoney",
+        )
+        pq_store.save_klines([newer_bar])
+        db_store.upsert_stock_latest_klines([newer_bar])
+        assert pq_store.count_kline_rows() == 11
+        stocks_after_new = db_store.query_stocks(limit=10)
+        assert stocks_after_new[0]["latest_trade_date"] == date(2026, 12, 16)
+        assert stocks_after_new[0]["latest_close"] == 175.0
+        assert stocks_after_new[0]["latest_pct_change"] == 2.94
+
+        # include_latest=False skips latest columns
+        plain = db_store.query_stocks(limit=10, include_latest=False)
+        assert plain[0]["latest_close"] is None
+
+        # Multi-year query with limit fallback across >6 partitions returns exact count
+        bars_all = db_store.query_klines_with_ma(
+            symbol="600519.SH",
+            period=KlinePeriod.DAILY,
+            adjust=AdjustType.QFQ,
+            ma_periods=[2],
+            limit=9,
+        )
+        assert len(bars_all) == 9
+        assert bars_all[0].trade_date == date(2019, 12, 15)
+        assert bars_all[-1].trade_date == date(2026, 12, 16)
     finally:
         db_store.close()
