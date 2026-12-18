@@ -1,5 +1,6 @@
 """FastAPI application, lifespan wiring, and REST endpoints."""
 
+import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import date
@@ -172,27 +173,36 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
         return HTMLResponse("<h1>Stock Crawler API</h1>")
 
     @api.get("/api/health")
-    async def health() -> dict[str, Any]:
+    def health() -> dict[str, Any]:
         return {
             "status": "ok",
             "storage": _c().duckdb_store.get_storage_stats(),
         }
 
     @api.get("/api/providers/status")
-    async def providers_status() -> dict[str, Any]:
+    def providers_status() -> dict[str, Any]:
         return {"providers": _c().router.get_status()}
 
     @api.get("/api/stocks")
-    async def list_stocks(
+    def list_stocks(
         q: str | None = Query(default=None, description="Search by symbol, code, or name"),
-        limit: int = Query(default=50, ge=1, le=500),
+        limit: int = Query(default=50, ge=1, le=2000),
         offset: int = Query(default=0, ge=0),
     ) -> dict[str, Any]:
-        items = _c().duckdb_store.query_stocks(q=q, limit=limit, offset=offset)
-        return {"items": items, "count": len(items)}
+        store = _c().duckdb_store
+        total = store.count_stocks(q=q)
+        items = store.query_stocks(q=q, limit=limit, offset=offset)
+        return {
+            "items": items,
+            "count": len(items),
+            "total": total,
+            "offset": offset,
+            "limit": limit,
+            "has_more": offset + len(items) < total,
+        }
 
     @api.get("/api/kline")
-    async def get_kline(
+    def get_kline(
         symbol: str = Query(..., description="Stock symbol (600519.SH) or board code (BK0477)"),
         period: KlinePeriod = Query(default=KlinePeriod.DAILY),
         adjust: AdjustType = Query(default=AdjustType.QFQ),
@@ -248,21 +258,33 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
                 raise HTTPException(status_code=400, detail="symbols required when refresh=true")
             await _c().sync_service.sync_realtime(sym_list, preferred_provider=provider)
 
-        items = _c().duckdb_store.query_realtime_quotes(sym_list or None)
+        items = await asyncio.to_thread(_c().duckdb_store.query_realtime_quotes, sym_list or None)
         return {"count": len(items), "items": items}
 
     @api.get("/api/boards")
-    async def get_boards(
+    def get_boards(
         board_type: BoardType | None = Query(default=None, description="industry or concept"),
         q: str | None = Query(default=None, description="Search by board name or code"),
-        limit: int = Query(default=200, ge=1, le=1000),
+        limit: int = Query(default=200, ge=1, le=2000),
+        offset: int = Query(default=0, ge=0),
+        include_heat: bool = Query(default=True, description="Include heat ranks in response"),
     ) -> dict[str, Any]:
-        boards = _c().duckdb_store.query_boards(board_type=board_type, q=q, limit=limit)
-        heat = _c().duckdb_store.query_heat_ranks(limit=30)
-        return {"count": len(boards), "boards": boards, "heat_ranks": heat}
+        store = _c().duckdb_store
+        total = store.count_boards(board_type=board_type, q=q)
+        boards = store.query_boards(board_type=board_type, q=q, limit=limit, offset=offset)
+        heat = store.query_heat_ranks(limit=30) if include_heat else []
+        return {
+            "count": len(boards),
+            "total": total,
+            "offset": offset,
+            "limit": limit,
+            "has_more": offset + len(boards) < total,
+            "boards": boards,
+            "heat_ranks": heat,
+        }
 
     @api.get("/api/boards/{board_code}/members")
-    async def get_board_members(
+    def get_board_members(
         board_code: str,
         limit: int = Query(default=500, ge=1, le=2000),
     ) -> dict[str, Any]:
@@ -270,7 +292,7 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
         return {"board_code": board_code, "count": len(items), "items": items}
 
     @api.get("/api/stocks/{symbol}/boards")
-    async def get_stock_boards(symbol: str) -> dict[str, Any]:
+    def get_stock_boards(symbol: str) -> dict[str, Any]:
         try:
             norm_symbol = Symbol.from_any(symbol).standard
         except ValueError as exc:
@@ -279,7 +301,7 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
         return {"symbol": norm_symbol, "count": len(items), "items": items}
 
     @api.get("/api/jobs")
-    async def list_jobs(limit: int = Query(default=30, ge=1, le=200)) -> dict[str, Any]:
+    def list_jobs(limit: int = Query(default=30, ge=1, le=200)) -> dict[str, Any]:
         return {"items": _c().duckdb_store.query_jobs(limit=limit)}
 
     @api.post("/api/sync/trigger")
@@ -292,7 +314,10 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
             if req.action == "kline":
                 target_symbols = req.symbols
                 if not target_symbols or target_symbols == ["ALL"]:
-                    target_symbols = [s["symbol"] for s in _c().duckdb_store.query_stocks(limit=10000)]
+                    target_symbols = [
+                        s["symbol"]
+                        for s in _c().duckdb_store.query_stocks(limit=10000, include_latest=False)
+                    ]
                 requested_adjusts = [req.adjust] if req.adjust is not None else None
                 if req.reverse_chronological:
                     return await svc.backfill_daily_reverse(

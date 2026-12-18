@@ -14,8 +14,10 @@ from ashare_crawler.models.market import (
     BoardMember,
     BoardType,
     ConceptBoard,
+    HeatRank,
     KlineBar,
     KlinePeriod,
+    StockInfo,
 )
 
 
@@ -289,5 +291,98 @@ def test_static_assets_are_served_locally(tmp_path):
             assert "/static/fonts/material-symbols-outlined.woff2" in checked
             assert "/static/fonts/inter-latin.woff2" in checked
             assert "/static/fonts/jetbrains-mono-latin.woff2" in checked
+    finally:
+        container.duckdb_store.close()
+
+
+def test_stocks_and_boards_pagination_api(tmp_path):
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        duckdb_path=tmp_path / "data" / "ashare.duckdb",
+        parquet_dir=tmp_path / "data" / "parquet",
+        scheduler_enabled=False,
+    )
+    container: AppContainer = build_container(settings)
+    container.duckdb_store.upsert_stocks(
+        [
+            StockInfo(
+                symbol=f"{600000 + i:06d}.SH",
+                code=f"{600000 + i:06d}",
+                name=f"样本股{i}",
+                market="SH",
+                source="eastmoney",
+            )
+            for i in range(5)
+        ]
+    )
+    container.duckdb_store.upsert_boards(
+        [
+            ConceptBoard(
+                board_code=f"BK030{i}",
+                board_name=f"行业{i}",
+                board_type=BoardType.INDUSTRY,
+                pct_change=float(5 - i),
+                source="eastmoney",
+            )
+            for i in range(3)
+        ]
+        + [
+            ConceptBoard(
+                board_code=f"BK040{i}",
+                board_name=f"概念{i}",
+                board_type=BoardType.CONCEPT,
+                pct_change=float(4 - i),
+                source="eastmoney",
+            )
+            for i in range(4)
+        ]
+    )
+
+    app = create_app(custom_container=container)
+    try:
+        with TestClient(app) as client:
+            r1 = client.get("/api/stocks?limit=2&offset=0").json()
+            assert r1["total"] == 5
+            assert r1["count"] == 2
+            assert r1["offset"] == 0
+            assert r1["has_more"] is True
+
+            r2 = client.get("/api/stocks?limit=2&offset=2").json()
+            assert r2["total"] == 5
+            assert r2["count"] == 2
+            assert r2["has_more"] is True
+
+            r3 = client.get("/api/stocks?limit=2&offset=4").json()
+            assert r3["total"] == 5
+            assert r3["count"] == 1
+            assert r3["has_more"] is False
+            all_syms = [x["symbol"] for x in r1["items"] + r2["items"] + r3["items"]]
+            assert len(all_syms) == 5
+            assert len(set(all_syms)) == 5
+
+            b1 = client.get("/api/boards?board_type=concept&limit=2&offset=0").json()
+            assert b1["total"] == 4
+            assert b1["count"] == 2
+            assert b1["has_more"] is True
+
+            b2 = client.get("/api/boards?board_type=concept&limit=2&offset=2").json()
+            assert b2["total"] == 4
+            assert b2["count"] == 2
+            assert b2["has_more"] is False
+            all_boards = [b["board_code"] for b in b1["boards"] + b2["boards"]]
+            assert all_boards == ["BK0400", "BK0401", "BK0402", "BK0403"]
+
+            ind = client.get("/api/boards?board_type=industry&limit=200&offset=0").json()
+            assert ind["total"] == 3
+            assert ind["count"] == 3
+            assert ind["has_more"] is False
+
+            container.duckdb_store.replace_heat_ranks(
+                [HeatRank(source="eastmoney", rank=1, symbol="600000.SH", name="样本股0", score=99.0)]
+            )
+            with_heat = client.get("/api/boards?board_type=industry").json()
+            assert len(with_heat["heat_ranks"]) == 1
+            without_heat = client.get("/api/boards?board_type=industry&include_heat=false").json()
+            assert without_heat["heat_ranks"] == []
     finally:
         container.duckdb_store.close()

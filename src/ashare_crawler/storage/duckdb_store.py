@@ -1,6 +1,8 @@
 """DuckDB metadata store and analytical query engine over Parquet files."""
 
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -13,6 +15,7 @@ from ashare_crawler.models.market import (
     BoardType,
     ConceptBoard,
     HeatRank,
+    KlineBar,
     KlinePeriod,
     KlineWithMA,
     RealtimeQuote,
@@ -30,6 +33,7 @@ class DuckDBStore:
         self.db_path = db_path
         self.parquet_store = parquet_store
         self._lock = threading.RLock()
+        self._latest_kline_checked = False
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = duckdb.connect(str(self.db_path))
         self._init_schema()
@@ -37,6 +41,19 @@ class DuckDBStore:
     def close(self) -> None:
         with self._lock:
             self._conn.close()
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """Execute multiple store operations atomically under a single lock."""
+        with self._lock:
+            self._conn.execute("BEGIN TRANSACTION")
+            try:
+                yield
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            else:
+                self._conn.execute("COMMIT")
 
     def _init_schema(self) -> None:
         with self._lock:
@@ -129,6 +146,14 @@ class DuckDBStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_board_members_symbol ON board_members(symbol);
 
+                CREATE TABLE IF NOT EXISTS stock_latest_kline (
+                    symbol VARCHAR PRIMARY KEY,
+                    latest_trade_date DATE NOT NULL,
+                    latest_close DOUBLE NOT NULL,
+                    latest_pct_change DOUBLE,
+                    updated_at TIMESTAMP NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS heat_ranks (
                     source VARCHAR NOT NULL,
                     rank INTEGER NOT NULL,
@@ -154,6 +179,8 @@ class DuckDBStore:
                     SELECT * FROM read_parquet('{glob_path}')
                     """
                 )
+                if self._scalar_int("SELECT COUNT(*) FROM stock_latest_kline") == 0:
+                    self._latest_kline_checked = False
 
     def upsert_stocks(self, stocks: list[StockInfo]) -> int:
         if not stocks:
@@ -193,78 +220,184 @@ class DuckDBStore:
             )
         return len(rows)
 
-    def query_stocks(self, q: str | None = None, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
+    @staticmethod
+    def _parquet_list_sql(files: list[Path]) -> str:
+        quoted = ", ".join("'" + str(p).replace("'", "''") + "'" for p in files)
+        return f"[{quoted}]"
+
+    def upsert_stock_latest_klines(self, bars: list[KlineBar]) -> int:
+        """Incrementally update materialized latest daily QFQ close/pct_change per symbol."""
+        by_symbol: dict[str, list[KlineBar]] = {}
+        for bar in bars:
+            if bar.period == KlinePeriod.DAILY and bar.adjust == AdjustType.QFQ:
+                by_symbol.setdefault(bar.symbol, []).append(bar)
+        if not by_symbol:
+            return 0
+
+        now = datetime.now()
+        rows: list[tuple[str, date, float, float | None, datetime]] = []
+        for sym, sym_bars in by_symbol.items():
+            sym_bars.sort(key=lambda b: b.trade_date)
+            latest = sym_bars[-1]
+            pct = latest.pct_change
+            if pct is None and len(sym_bars) >= 2:
+                prev = sym_bars[-2]
+                if prev.close > 0:
+                    pct = round((latest.close - prev.close) / prev.close * 100.0, 2)
+            rows.append((sym, latest.trade_date, latest.close, pct, now))
+
         with self._lock:
-            if q:
+            self._conn.executemany(
+                """
+                INSERT INTO stock_latest_kline
+                (symbol, latest_trade_date, latest_close, latest_pct_change, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(symbol) DO UPDATE SET
+                    latest_trade_date = excluded.latest_trade_date,
+                    latest_close = excluded.latest_close,
+                    latest_pct_change = COALESCE(
+                        excluded.latest_pct_change,
+                        CASE
+                            WHEN excluded.latest_trade_date = stock_latest_kline.latest_trade_date
+                            THEN stock_latest_kline.latest_pct_change
+                            ELSE NULL
+                        END
+                    ),
+                    updated_at = excluded.updated_at
+                WHERE excluded.latest_trade_date >= stock_latest_kline.latest_trade_date
+                """,
+                rows,
+            )
+            self._latest_kline_checked = True
+        return len(rows)
+
+    def rebuild_stock_latest_klines(self) -> int:
+        """Backfill stock_latest_kline from existing daily QFQ Parquet partitions."""
+        files = self.parquet_store.kline_files(period=KlinePeriod.DAILY, adjust=AdjustType.QFQ)
+        if not files:
+            with self._lock:
+                self._latest_kline_checked = True
+            return 0
+
+        files_sql = self._parquet_list_sql(files)
+        now = datetime.now()
+        with self._lock:
+            self._conn.execute(
+                f"""
+                INSERT OR REPLACE INTO stock_latest_kline
+                (symbol, latest_trade_date, latest_close, latest_pct_change, updated_at)
+                WITH ranked AS (
+                    SELECT
+                        symbol,
+                        trade_date,
+                        close,
+                        pct_change,
+                        LAG(close) OVER (PARTITION BY symbol ORDER BY trade_date) AS prev_close,
+                        ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY trade_date DESC) AS rn
+                    FROM read_parquet({files_sql})
+                    WHERE period = '1d' AND adjust = 'qfq'
+                )
+                SELECT
+                    symbol,
+                    trade_date,
+                    close,
+                    COALESCE(
+                        pct_change,
+                        CASE WHEN prev_close IS NOT NULL AND prev_close > 0
+                             THEN ROUND((close - prev_close) / prev_close * 100.0, 2)
+                        END
+                    ) AS latest_pct_change,
+                    ?
+                FROM ranked
+                WHERE rn = 1
+                """,
+                [now],
+            )
+            self._latest_kline_checked = True
+            return self._scalar_int("SELECT COUNT(*) FROM stock_latest_kline")
+
+    def _ensure_latest_kline_populated(self) -> None:
+        if self._latest_kline_checked:
+            return
+        with self._lock:
+            if self._latest_kline_checked:
+                return
+            if self._scalar_int("SELECT COUNT(*) FROM stock_latest_kline") > 0:
+                self._latest_kline_checked = True
+                return
+        # Populate once if daily QFQ parquet files already exist on disk
+        if self.parquet_store.kline_files(period=KlinePeriod.DAILY, adjust=AdjustType.QFQ):
+            self.rebuild_stock_latest_klines()
+        else:
+            with self._lock:
+                self._latest_kline_checked = True
+
+    def query_stocks(
+        self,
+        q: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+        *,
+        include_latest: bool = True,
+    ) -> list[dict[str, Any]]:
+        if include_latest:
+            self._ensure_latest_kline_populated()
+
+        with self._lock:
+            if include_latest:
+                select_sql = """
+                    SELECT
+                        u.symbol, u.code, u.name, u.market, u.industry, u.status, u.source, u.updated_at,
+                        l.latest_trade_date, l.latest_close, l.latest_pct_change
+                    FROM stock_universe u
+                    LEFT JOIN stock_latest_kline l ON u.symbol = l.symbol
+                """
+            else:
+                select_sql = """
+                    SELECT
+                        u.symbol, u.code, u.name, u.market, u.industry, u.status, u.source, u.updated_at,
+                        NULL AS latest_trade_date, NULL AS latest_close, NULL AS latest_pct_change
+                    FROM stock_universe u
+                """
+
+            if q and q.strip():
                 like = f"%{q.strip()}%"
                 cur = self._conn.execute(
-                    """
-                    SELECT symbol, code, name, market, industry, status, source, updated_at
-                    FROM stock_universe
-                    WHERE symbol ILIKE ? OR name ILIKE ? OR code ILIKE ?
-                    ORDER BY symbol
+                    f"""
+                    {select_sql}
+                    WHERE u.symbol ILIKE ? OR u.name ILIKE ? OR u.code ILIKE ?
+                    ORDER BY u.symbol
                     LIMIT ? OFFSET ?
                     """,
                     [like, like, like, limit, offset],
                 )
             else:
                 cur = self._conn.execute(
-                    """
-                    SELECT symbol, code, name, market, industry, status, source, updated_at
-                    FROM stock_universe
-                    ORDER BY symbol
+                    f"""
+                    {select_sql}
+                    ORDER BY u.symbol
                     LIMIT ? OFFSET ?
                     """,
                     [limit, offset],
                 )
             cols = [d[0] for d in cur.description]
-            items = [dict(zip(cols, row, strict=True)) for row in cur.fetchall()]
+            return [dict(zip(cols, row, strict=True)) for row in cur.fetchall()]
 
-            if items and self.parquet_store.has_klines():
-                symbols = [str(item["symbol"]) for item in items]
-                placeholders = ",".join("?" for _ in symbols)
-                glob_path = self.parquet_store.kline_glob().replace("'", "''")
-                latest_cur = self._conn.execute(
-                    f"""
-                    WITH ranked AS (
-                        SELECT
-                            symbol,
-                            trade_date,
-                            close,
-                            pct_change,
-                            LAG(close) OVER (PARTITION BY symbol ORDER BY trade_date) AS prev_close,
-                            ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY trade_date DESC) AS rn
-                        FROM read_parquet('{glob_path}')
-                        WHERE period = '1d' AND adjust = 'qfq' AND symbol IN ({placeholders})
-                    )
-                    SELECT
-                        symbol,
-                        trade_date,
-                        close,
-                        COALESCE(
-                            pct_change,
-                            CASE WHEN prev_close IS NOT NULL AND prev_close > 0
-                                 THEN ROUND((close - prev_close) / prev_close * 100.0, 2)
-                            END
-                        ) AS latest_pct_change
-                    FROM ranked
-                    WHERE rn = 1
+    def count_stocks(self, q: str | None = None) -> int:
+        with self._lock:
+            if q and q.strip():
+                like = f"%{q.strip()}%"
+                row = self._conn.execute(
+                    """
+                    SELECT COUNT(*)
+                    FROM stock_universe
+                    WHERE symbol ILIKE ? OR name ILIKE ? OR code ILIKE ?
                     """,
-                    symbols,
-                )
-                latest_map = {r[0]: (r[1], r[2], r[3]) for r in latest_cur.fetchall()}
-                for item in items:
-                    info = latest_map.get(str(item["symbol"]))
-                    item["latest_trade_date"] = info[0] if info else None
-                    item["latest_close"] = info[1] if info else None
-                    item["latest_pct_change"] = info[2] if info else None
+                    [like, like, like],
+                ).fetchone()
             else:
-                for item in items:
-                    item["latest_trade_date"] = None
-                    item["latest_close"] = None
-                    item["latest_pct_change"] = None
-
-            return items
+                row = self._conn.execute("SELECT COUNT(*) FROM stock_universe").fetchone()
+            return int(row[0]) if row is not None else 0
 
     def get_checkpoint(self, symbol: str, period: KlinePeriod, adjust: AdjustType) -> date | None:
         with self._lock:
@@ -433,6 +566,7 @@ class DuckDBStore:
         board_type: BoardType | None = None,
         q: str | None = None,
         limit: int = 200,
+        offset: int = 0,
     ) -> list[dict[str, Any]]:
         where: list[str] = ["1=1"]
         params: list[Any] = []
@@ -443,7 +577,7 @@ class DuckDBStore:
             like = f"%{q.strip()}%"
             where.append("(board_name ILIKE ? OR board_code ILIKE ?)")
             params.extend([like, like])
-        params.append(limit)
+        params.extend([limit, offset])
         with self._lock:
             cur = self._conn.execute(
                 f"""
@@ -452,13 +586,38 @@ class DuckDBStore:
                        turnover_rate, total_mv, source, updated_at
                 FROM concept_boards
                 WHERE {' AND '.join(where)}
-                ORDER BY pct_change DESC NULLS LAST
-                LIMIT ?
+                ORDER BY pct_change DESC NULLS LAST, board_code ASC
+                LIMIT ? OFFSET ?
                 """,
                 params,
             )
             cols = [d[0] for d in cur.description]
             return [dict(zip(cols, row, strict=True)) for row in cur.fetchall()]
+
+    def count_boards(
+        self,
+        board_type: BoardType | None = None,
+        q: str | None = None,
+    ) -> int:
+        where: list[str] = ["1=1"]
+        params: list[Any] = []
+        if board_type is not None:
+            where.append("board_type = ?")
+            params.append(board_type.value)
+        if q and q.strip():
+            like = f"%{q.strip()}%"
+            where.append("(board_name ILIKE ? OR board_code ILIKE ?)")
+            params.extend([like, like])
+        with self._lock:
+            row = self._conn.execute(
+                f"""
+                SELECT COUNT(*)
+                FROM concept_boards
+                WHERE {' AND '.join(where)}
+                """,
+                params,
+            ).fetchone()
+            return int(row[0]) if row is not None else 0
 
     def replace_board_members(self, board_code: str, members: list[BoardMember]) -> int:
         now = datetime.now()
@@ -617,7 +776,15 @@ class DuckDBStore:
         limit: int = 500,
     ) -> list[KlineWithMA]:
         """Query daily/weekly/monthly K-lines from Parquet with dynamic DuckDB MA calculation."""
-        if not self.parquet_store.has_klines():
+        start_year = (start_date.year - 1) if start_date is not None else None
+        end_year = end_date.year if end_date is not None else None
+        all_files = self.parquet_store.kline_files(
+            period=period,
+            adjust=adjust,
+            start_year=start_year,
+            end_year=end_year,
+        )
+        if not all_files:
             return []
 
         valid_mas = sorted({p for p in (ma_periods or [5, 10, 20, 60]) if p >= 2})
@@ -627,7 +794,6 @@ class DuckDBStore:
         )
         ma_select = f", {ma_exprs}" if ma_exprs else ""
 
-        glob_path = self.parquet_store.kline_glob().replace("'", "''")
         where_clauses = ["1=1"]
         filter_params: list[Any] = [symbol, period.value, adjust.value]
 
@@ -637,55 +803,65 @@ class DuckDBStore:
         if end_date is not None:
             where_clauses.append("trade_date <= ?")
             filter_params.append(end_date)
-
-        sql = f"""
-            WITH ordered AS (
-                SELECT
-                    symbol, period, adjust, trade_date,
-                    open, high, low, close, volume, amount,
-                    amplitude, pct_change, change_amount, turnover_rate, source,
-                    LAG(close) OVER (ORDER BY trade_date) AS prev_close
-                FROM read_parquet('{glob_path}')
-                WHERE symbol = ? AND period = ? AND adjust = ?
-            ),
-            series AS (
-                SELECT
-                    symbol, period, adjust, trade_date,
-                    open, high, low, close, volume, amount,
-                    COALESCE(
-                        amplitude,
-                        CASE WHEN prev_close IS NOT NULL AND prev_close > 0
-                             THEN ROUND((high - low) / prev_close * 100.0, 2)
-                        END
-                    ) AS amplitude,
-                    COALESCE(
-                        pct_change,
-                        CASE WHEN prev_close IS NOT NULL AND prev_close > 0
-                             THEN ROUND((close - prev_close) / prev_close * 100.0, 2)
-                        END
-                    ) AS pct_change,
-                    COALESCE(
-                        change_amount,
-                        CASE WHEN prev_close IS NOT NULL
-                             THEN ROUND(close - prev_close, 4)
-                        END
-                    ) AS change_amount,
-                    turnover_rate, source
-                    {ma_select}
-                FROM ordered
-            )
-            SELECT *
-            FROM series
-            WHERE {' AND '.join(where_clauses)}
-            ORDER BY trade_date DESC
-            LIMIT ?
-        """
         filter_params.append(limit)
 
-        with self._lock:
-            cur = self._conn.execute(sql, filter_params)
-            cols = [d[0] for d in cur.description]
-            rows = [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
+        def _run_query(target_files: list[Path]) -> list[dict[str, Any]]:
+            files_sql = self._parquet_list_sql(target_files)
+            sql = f"""
+                WITH ordered AS (
+                    SELECT
+                        symbol, period, adjust, trade_date,
+                        open, high, low, close, volume, amount,
+                        amplitude, pct_change, change_amount, turnover_rate, source,
+                        LAG(close) OVER (ORDER BY trade_date) AS prev_close
+                    FROM read_parquet({files_sql})
+                    WHERE symbol = ? AND period = ? AND adjust = ?
+                ),
+                series AS (
+                    SELECT
+                        symbol, period, adjust, trade_date,
+                        open, high, low, close, volume, amount,
+                        COALESCE(
+                            amplitude,
+                            CASE WHEN prev_close IS NOT NULL AND prev_close > 0
+                                 THEN ROUND((high - low) / prev_close * 100.0, 2)
+                            END
+                        ) AS amplitude,
+                        COALESCE(
+                            pct_change,
+                            CASE WHEN prev_close IS NOT NULL AND prev_close > 0
+                                 THEN ROUND((close - prev_close) / prev_close * 100.0, 2)
+                            END
+                        ) AS pct_change,
+                        COALESCE(
+                            change_amount,
+                            CASE WHEN prev_close IS NOT NULL
+                                 THEN ROUND(close - prev_close, 4)
+                            END
+                        ) AS change_amount,
+                        turnover_rate, source
+                        {ma_select}
+                    FROM ordered
+                )
+                SELECT *
+                FROM series
+                WHERE {' AND '.join(where_clauses)}
+                ORDER BY trade_date DESC
+                LIMIT ?
+            """
+            with self._lock:
+                cur = self._conn.execute(sql, filter_params)
+                cols = [d[0] for d in cur.description]
+                return [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
+
+        # When querying recent daily bars without explicit start_date, read recent year partitions first
+        # (6 years comfortably covers 1000 trading days + MA250 warmup) and fall back to all files if fewer.
+        if start_date is None and period == KlinePeriod.DAILY and limit <= 1000 and len(all_files) > 6:
+            rows = _run_query(all_files[-6:])
+            if len(rows) < limit:
+                rows = _run_query(all_files)
+        else:
+            rows = _run_query(all_files)
 
         rows.reverse()  # Return ascending chronological order
         results: list[KlineWithMA] = []
@@ -723,11 +899,13 @@ class DuckDBStore:
         return results
 
     def _scalar_int(self, sql: str) -> int:
-        row = self._conn.execute(sql).fetchone()
+        with self._lock:
+            row = self._conn.execute(sql).fetchone()
         return int(row[0]) if row is not None else 0
 
     def get_storage_stats(self) -> dict[str, Any]:
         """Return summary counts for UI dashboard."""
+        kline_count = self.parquet_store.count_kline_rows()
         with self._lock:
             stock_count = self._scalar_int("SELECT COUNT(*) FROM stock_universe")
             snap_count = self._scalar_int("SELECT COUNT(*) FROM realtime_snapshots")
@@ -739,10 +917,6 @@ class DuckDBStore:
                 "SELECT COUNT(*) FROM concept_boards WHERE board_type = 'concept'"
             )
             board_member_count = self._scalar_int("SELECT COUNT(*) FROM board_members")
-            kline_count = 0
-            if self.parquet_store.has_klines():
-                glob_path = self.parquet_store.kline_glob().replace("'", "''")
-                kline_count = self._scalar_int(f"SELECT COUNT(*) FROM read_parquet('{glob_path}')")
         return {
             "stock_count": stock_count,
             "kline_bar_count": kline_count,

@@ -400,9 +400,10 @@
         <div class="col-span-4 text-right" id="sidebar-col2-label">最新价</div>
         <div class="col-span-3 text-right" id="sidebar-col3-label">涨跌幅</div>
       </div>
-      <div id="stock-list" class="divide-y divide-outline-variant/60 max-h-[260px] lg:max-h-[calc(100vh-260px)] overflow-y-auto">
+      <div id="stock-list" class="divide-y divide-outline-variant/60 max-h-[260px] lg:max-h-[calc(100vh-296px)] overflow-y-auto">
         <div class="p-6 text-center text-xs text-on-surface-variant">加载列表中...</div>
       </div>
+      <div id="sidebar-list-footer" class="hidden border-t border-outline-variant bg-surface-container-low/50 px-3 py-2 text-[11px] text-on-surface-variant flex items-center justify-between gap-2"></div>
     </aside>
 
     <!-- Right Main Workspace -->
@@ -591,7 +592,7 @@
               </div>
             </div>
             <div class="flex items-center gap-2">
-              <input id="board-search" type="text" placeholder="搜板块..." oninput="loadBoards()"
+              <input id="board-search" type="text" placeholder="搜板块..." oninput="scheduleBoardSearch()"
                 class="w-24 sm:w-32 px-2 py-1 text-[11px] bg-surface-container-low border border-outline-variant rounded-md focus:outline-none focus:border-primary" />
               <button type="button" onclick="quickSyncBoards()" class="text-[11px] text-primary hover:underline font-medium">同步板块</button>
               <button type="button" onclick="quickSyncBoardKlines()" class="text-[11px] text-primary hover:underline font-medium">同步板块K线</button>
@@ -663,6 +664,17 @@
       page: 'scraping',
       syncAction: 'kline',
       sidebarTab: 'stock',
+      sidebarPageSize: 200,
+      sidebarState: {
+        tab: 'stock',
+        query: '',
+        offset: 0,
+        total: 0,
+        hasMore: false,
+        loading: false,
+        isFallback: false,
+        requestSeq: 0
+      },
       sidebarBoardsCache: [],
       jobFilter: 'all',
       jobsCache: [],
@@ -1244,9 +1256,11 @@
     }
 
     async function loadKlineWorkspace() {
-      await loadBoards();
-      await loadSidebarItems(document.getElementById('stock-search').value.trim());
-      await selectSymbol(state.currentSymbol, state.currentStockMeta);
+      await Promise.all([
+        loadBoards(),
+        loadSidebarItems(document.getElementById('stock-search').value.trim()),
+        selectSymbol(state.currentSymbol, state.currentStockMeta),
+      ]);
     }
 
     function setSidebarTab(tab) {
@@ -1269,23 +1283,188 @@
       loadSidebarItems(document.getElementById('stock-search').value.trim());
     }
 
-    async function loadSidebarItems(query = '') {
-      if (state.sidebarTab === 'stock') {
-        await loadStockList(query);
+    function renderSidebarFooter() {
+      const footer = document.getElementById('sidebar-list-footer');
+      if (!footer) return;
+      const s = state.sidebarState;
+      const unit = s.tab === 'stock' ? '只' : '个';
+      const loaded = s.tab === 'stock' ? state.stocksCache.length : state.sidebarBoardsCache.length;
+      if (s.isFallback || (!loaded && !s.loading)) {
+        footer.classList.add('hidden');
+        footer.innerHTML = '';
         return;
       }
+      footer.classList.remove('hidden');
+      const total = Math.max(s.total, loaded);
+      if (s.loading) {
+        footer.innerHTML = `<span class="font-mono tabular-nums">已加载 ${fmtInt(loaded)} / ${fmtInt(total)} ${unit}</span><span class="text-primary">加载中...</span>`;
+        return;
+      }
+      if (s.hasMore) {
+        footer.innerHTML = `
+          <span class="font-mono tabular-nums">已加载 ${fmtInt(loaded)} / ${fmtInt(total)} ${unit}</span>
+          <div class="flex items-center gap-2 shrink-0">
+            <button type="button" onclick="loadMoreSidebarItems()" class="text-primary hover:underline font-medium">加载更多</button>
+            <button type="button" onclick="loadAllSidebarItems()" class="text-on-surface-variant hover:text-primary font-medium">加载全部</button>
+          </div>
+        `;
+      } else {
+        footer.innerHTML = `<span class="font-mono tabular-nums w-full text-center text-on-surface-variant">已展示全部 ${fmtInt(total)} ${unit}</span>`;
+      }
+    }
+
+    async function loadSidebarItems(query = '', append = false) {
+      const tab = state.sidebarTab;
+      const s = state.sidebarState;
+      if (append) {
+        if (s.loading || !s.hasMore || s.tab !== tab || s.query !== query) return false;
+      } else {
+        s.requestSeq += 1;
+        s.tab = tab;
+        s.query = query;
+        s.offset = 0;
+        s.total = 0;
+        s.hasMore = false;
+        s.isFallback = false;
+        if (tab === 'stock') {
+          state.stocksCache = [];
+        } else {
+          state.sidebarBoardsCache = [];
+        }
+        document.getElementById('sidebar-stock-count').textContent = '-';
+        const container = document.getElementById('stock-list');
+        if (container) container.scrollTop = 0;
+      }
+
+      const reqSeq = s.requestSeq;
+      const offset = append ? s.offset : 0;
+      const limit = state.sidebarPageSize || 200;
+      s.loading = true;
+      renderSidebarFooter();
+
       try {
-        const params = new URLSearchParams({ board_type: state.sidebarTab, limit: '200' });
+        if (tab === 'stock') {
+          const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+          if (query) params.set('q', query);
+          const res = await fetch(`/api/stocks?${params.toString()}`);
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const data = await res.json();
+          if (reqSeq !== state.sidebarState.requestSeq) return false;
+
+          let items = data.items || [];
+          let total = data.total != null ? Number(data.total) : (offset + items.length);
+          let hasMore = data.has_more != null ? Boolean(data.has_more) : (offset + items.length < total);
+          let isFallback = false;
+          if (!append && !items.length && !query) {
+            items = DEFAULT_STOCKS;
+            total = items.length;
+            hasMore = false;
+            isFallback = true;
+          }
+
+          if (append) {
+            state.stocksCache = state.stocksCache.concat(items);
+          } else {
+            state.stocksCache = items;
+          }
+          s.offset = state.stocksCache.length;
+          s.total = total;
+          s.hasMore = hasMore && items.length > 0;
+          s.isFallback = isFallback;
+          document.getElementById('sidebar-stock-count').textContent = isFallback
+            ? `示例 ${fmtInt(items.length)} 只`
+            : `${fmtInt(total)} 只`;
+
+          if (append) {
+            appendStockSidebar(items);
+          } else {
+            renderStockSidebar(state.stocksCache, isFallback);
+          }
+          return true;
+        }
+
+        const params = new URLSearchParams({
+          board_type: tab,
+          limit: String(limit),
+          offset: String(offset),
+          include_heat: 'false'
+        });
         if (query) params.set('q', query);
         const res = await fetch(`/api/boards?${params.toString()}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
+        if (reqSeq !== state.sidebarState.requestSeq) return false;
+
         const items = data.boards || [];
-        state.sidebarBoardsCache = items;
-        document.getElementById('sidebar-stock-count').textContent = `${items.length} 个`;
-        renderBoardSidebar(items);
+        const total = data.total != null ? Number(data.total) : (offset + items.length);
+        const hasMore = data.has_more != null ? Boolean(data.has_more) : (offset + items.length < total);
+
+        if (append) {
+          state.sidebarBoardsCache = state.sidebarBoardsCache.concat(items);
+        } else {
+          state.sidebarBoardsCache = items;
+        }
+        s.offset = state.sidebarBoardsCache.length;
+        s.total = total;
+        s.hasMore = hasMore && items.length > 0;
+        s.isFallback = false;
+        document.getElementById('sidebar-stock-count').textContent = `${fmtInt(total)} 个`;
+
+        if (append) {
+          appendBoardSidebar(items);
+        } else {
+          renderBoardSidebar(state.sidebarBoardsCache);
+        }
+        return true;
       } catch (err) {
-        document.getElementById('stock-list').innerHTML = `<div class="p-4 text-center text-xs text-up">加载失败: ${escapeHtml(err.message)}</div>`;
+        if (reqSeq !== state.sidebarState.requestSeq) return false;
+        if (!append) {
+          document.getElementById('stock-list').innerHTML = `<div class="p-4 text-center text-xs text-up">加载失败: ${escapeHtml(err.message)}</div>`;
+        }
+        return false;
+      } finally {
+        if (reqSeq === state.sidebarState.requestSeq) {
+          s.loading = false;
+          renderSidebarFooter();
+        }
       }
+    }
+
+    async function loadMoreSidebarItems() {
+      return loadSidebarItems(state.sidebarState.query, true);
+    }
+
+    async function loadAllSidebarItems() {
+      const startSeq = state.sidebarState.requestSeq;
+      while (state.sidebarState.hasMore && state.sidebarState.requestSeq === startSeq) {
+        const ok = await loadSidebarItems(state.sidebarState.query, true);
+        if (!ok) break;
+      }
+    }
+
+    function renderBoardRow(b) {
+      const active = b.board_code === state.currentSymbol;
+      const pctStr = fmtSignedPct(b.pct_change);
+      const clr = pctColorClass(b.pct_change);
+      const meta = {
+        symbol: b.board_code,
+        name: b.board_name,
+        market: b.board_type === 'industry' ? 'INDUSTRY' : 'CONCEPT',
+        industry: b.board_type === 'industry' ? '行业板块' : '概念板块',
+        isBoard: true,
+        boardType: b.board_type
+      };
+      return `
+        <button type="button" onclick='selectBoard(${escapeHtml(JSON.stringify(b.board_code))}, ${escapeHtml(JSON.stringify(meta))})'
+          class="w-full grid grid-cols-12 items-center px-3 py-2.5 text-left transition-colors border-l-2 ${active ? 'bg-primary-fixed/45 border-primary' : 'hover:bg-surface-container-low/70 border-transparent'}">
+          <div class="col-span-5 min-w-0 pr-1">
+            <div class="text-[13px] ${active ? 'font-semibold' : 'font-medium'} text-on-surface truncate">${escapeHtml(b.board_name)}</div>
+            <div class="font-mono text-[11px] text-on-surface-variant tabular-nums">${escapeHtml(b.board_code)}</div>
+          </div>
+          <div class="col-span-4 text-right text-[11px] text-on-surface-variant truncate pl-1">${escapeHtml(b.leading_stock || '-')}</div>
+          <div class="col-span-3 text-right font-mono text-[11px] tabular-nums font-medium ${clr}">${pctStr}</div>
+        </button>
+      `;
     }
 
     function renderBoardSidebar(items) {
@@ -1294,30 +1473,18 @@
         container.innerHTML = '<div class="p-5 text-center text-xs text-on-surface-variant">暂无板块数据，请先同步行业/概念板块</div>';
         return;
       }
-      container.innerHTML = items.map(b => {
-        const active = b.board_code === state.currentSymbol;
-        const pctStr = fmtSignedPct(b.pct_change);
-        const clr = pctColorClass(b.pct_change);
-        const meta = {
-          symbol: b.board_code,
-          name: b.board_name,
-          market: b.board_type === 'industry' ? 'INDUSTRY' : 'CONCEPT',
-          industry: b.board_type === 'industry' ? '行业板块' : '概念板块',
-          isBoard: true,
-          boardType: b.board_type
-        };
-        return `
-          <button type="button" onclick='selectBoard(${escapeHtml(JSON.stringify(b.board_code))}, ${escapeHtml(JSON.stringify(meta))})'
-            class="w-full grid grid-cols-12 items-center px-3 py-2.5 text-left transition-colors border-l-2 ${active ? 'bg-primary-fixed/45 border-primary' : 'hover:bg-surface-container-low/70 border-transparent'}">
-            <div class="col-span-5 min-w-0 pr-1">
-              <div class="text-[13px] ${active ? 'font-semibold' : 'font-medium'} text-on-surface truncate">${escapeHtml(b.board_name)}</div>
-              <div class="font-mono text-[11px] text-on-surface-variant tabular-nums">${escapeHtml(b.board_code)}</div>
-            </div>
-            <div class="col-span-4 text-right text-[11px] text-on-surface-variant truncate pl-1">${escapeHtml(b.leading_stock || '-')}</div>
-            <div class="col-span-3 text-right font-mono text-[11px] tabular-nums font-medium ${clr}">${pctStr}</div>
-          </button>
-        `;
-      }).join('');
+      container.innerHTML = items.map(renderBoardRow).join('');
+    }
+
+    function appendBoardSidebar(items) {
+      if (!items.length) return;
+      const container = document.getElementById('stock-list');
+      const html = items.map(renderBoardRow).join('');
+      if (typeof container.insertAdjacentHTML === 'function') {
+        container.insertAdjacentHTML('beforeend', html);
+      } else {
+        container.innerHTML += html;
+      }
     }
 
     async function selectBoard(boardCode, meta) {
@@ -1337,22 +1504,29 @@
     }
 
     async function loadStockList(query = '') {
-      try {
-        const url = `/api/stocks?limit=100${query ? '&q=' + encodeURIComponent(query) : ''}`;
-        const res = await fetch(url);
-        const data = await res.json();
-        let items = data.items || [];
-        let isFallback = false;
-        if (!items.length && !query) {
-          items = DEFAULT_STOCKS;
-          isFallback = true;
-        }
-        state.stocksCache = items;
-        document.getElementById('sidebar-stock-count').textContent = isFallback ? `示例 ${items.length} 只` : `${items.length} 只`;
-        renderStockSidebar(items, isFallback);
-      } catch (err) {
-        document.getElementById('stock-list').innerHTML = `<div class="p-4 text-center text-xs text-up">加载失败: ${escapeHtml(err.message)}</div>`;
-      }
+      state.sidebarTab = 'stock';
+      await loadSidebarItems(query, false);
+    }
+
+    function renderStockRow(s) {
+      const rt = state.realtimeMap[s.symbol];
+      const active = s.symbol === state.currentSymbol;
+      const latestPrice = rt && rt.price != null ? rt.price : (s.latest_close != null ? s.latest_close : null);
+      const latestPct = rt && rt.pct_change != null ? rt.pct_change : (s.latest_pct_change != null ? s.latest_pct_change : null);
+      const priceStr = latestPrice != null ? fmtNum(latestPrice) : '--';
+      const pctStr = latestPct != null ? fmtSignedPct(latestPct) : '--';
+      const clr = latestPct != null ? pctColorClass(latestPct) : 'text-on-surface-variant';
+      return `
+        <button type="button" onclick='selectSymbol(${JSON.stringify(s.symbol)}, ${JSON.stringify(s)})'
+          class="w-full grid grid-cols-12 items-center px-3 py-2.5 text-left transition-colors border-l-2 ${active ? 'bg-primary-fixed/45 border-primary' : 'hover:bg-surface-container-low/70 border-transparent'}">
+          <div class="col-span-5 min-w-0 pr-1">
+            <div class="text-[13px] ${active ? 'font-semibold' : 'font-medium'} text-on-surface truncate">${escapeHtml(s.name || s.symbol)}</div>
+            <div class="font-mono text-[11px] text-on-surface-variant tabular-nums">${escapeHtml(s.symbol)}</div>
+          </div>
+          <div class="col-span-4 text-right font-mono text-[13px] tabular-nums font-medium ${clr}">${priceStr}</div>
+          <div class="col-span-3 text-right font-mono text-[11px] tabular-nums font-medium ${clr}">${pctStr}</div>
+        </button>
+      `;
     }
 
     function renderStockSidebar(items, isFallback = false) {
@@ -1365,26 +1539,18 @@
         ? '<div class="px-3 py-1.5 bg-primary-fixed/40 text-[11px] text-primary border-b border-outline-variant">股票池为空，显示常用示例标的</div>'
         : '';
 
-      container.innerHTML = headerHint + items.map(s => {
-        const rt = state.realtimeMap[s.symbol];
-        const active = s.symbol === state.currentSymbol;
-        const latestPrice = rt && rt.price != null ? rt.price : (s.latest_close != null ? s.latest_close : null);
-        const latestPct = rt && rt.pct_change != null ? rt.pct_change : (s.latest_pct_change != null ? s.latest_pct_change : null);
-        const priceStr = latestPrice != null ? fmtNum(latestPrice) : '--';
-        const pctStr = latestPct != null ? fmtSignedPct(latestPct) : '--';
-        const clr = latestPct != null ? pctColorClass(latestPct) : 'text-on-surface-variant';
-        return `
-          <button type="button" onclick='selectSymbol(${JSON.stringify(s.symbol)}, ${JSON.stringify(s)})'
-            class="w-full grid grid-cols-12 items-center px-3 py-2.5 text-left transition-colors border-l-2 ${active ? 'bg-primary-fixed/45 border-primary' : 'hover:bg-surface-container-low/70 border-transparent'}">
-            <div class="col-span-5 min-w-0 pr-1">
-              <div class="text-[13px] ${active ? 'font-semibold' : 'font-medium'} text-on-surface truncate">${escapeHtml(s.name || s.symbol)}</div>
-              <div class="font-mono text-[11px] text-on-surface-variant tabular-nums">${escapeHtml(s.symbol)}</div>
-            </div>
-            <div class="col-span-4 text-right font-mono text-[13px] tabular-nums font-medium ${clr}">${priceStr}</div>
-            <div class="col-span-3 text-right font-mono text-[11px] tabular-nums font-medium ${clr}">${pctStr}</div>
-          </button>
-        `;
-      }).join('');
+      container.innerHTML = headerHint + items.map(renderStockRow).join('');
+    }
+
+    function appendStockSidebar(items) {
+      if (!items.length) return;
+      const container = document.getElementById('stock-list');
+      const html = items.map(renderStockRow).join('');
+      if (typeof container.insertAdjacentHTML === 'function') {
+        container.insertAdjacentHTML('beforeend', html);
+      } else {
+        container.innerHTML += html;
+      }
     }
 
     async function selectSymbol(symbol, meta = null) {
@@ -1412,11 +1578,14 @@
           }
         }
       }
+      const listEl = document.getElementById('stock-list');
+      const prevScrollTop = listEl ? listEl.scrollTop : 0;
       if (state.sidebarTab === 'stock') {
-        renderStockSidebar(state.stocksCache);
+        renderStockSidebar(state.stocksCache, state.sidebarState.isFallback);
       } else {
         renderBoardSidebar(state.sidebarBoardsCache);
       }
+      if (listEl) listEl.scrollTop = prevScrollTop;
       renderBoardsTable();
       await loadKlineAndQuote();
     }
@@ -1820,6 +1989,12 @@
         : '<tr><td colspan="4" class="py-6 text-center text-on-surface-variant">暂无热度排行数据</td></tr>';
     }
 
+    let boardSearchTimer = null;
+    function scheduleBoardSearch() {
+      clearTimeout(boardSearchTimer);
+      boardSearchTimer = setTimeout(() => loadBoards(), 250);
+    }
+
     async function loadBoards() {
       try {
         const params = new URLSearchParams({ limit: '100' });
@@ -1926,6 +2101,12 @@
     document.getElementById('stock-search').addEventListener('input', e => {
       clearTimeout(searchTimer);
       searchTimer = setTimeout(() => loadSidebarItems(e.target.value.trim()), 250);
+    });
+    document.getElementById('stock-list').addEventListener('scroll', e => {
+      const el = e.target;
+      if (el.scrollTop + el.clientHeight >= el.scrollHeight - 120) {
+        loadMoreSidebarItems();
+      }
     });
     document.getElementById('stock-search').addEventListener('keydown', e => {
       if (e.key === 'Enter') {

@@ -8,7 +8,9 @@ from typing import Any
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from ashare_crawler.models.market import AdjFactor, KlineBar
+from ashare_crawler.models.market import AdjFactor, AdjustType, KlineBar, KlinePeriod
+
+_KLINE_ROW_GROUP_SIZE = 50_000
 
 _KLINE_SCHEMA = pa.schema(
     [
@@ -41,10 +43,15 @@ _ADJ_SCHEMA = pa.schema(
 )
 
 
-def _atomic_write_table(table: pa.Table, target_path: Path) -> None:
+def _atomic_write_table(
+    table: pa.Table,
+    target_path: Path,
+    *,
+    row_group_size: int | None = None,
+) -> None:
     target_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = target_path.with_suffix(".parquet.tmp")
-    pq.write_table(table, tmp_path, compression="zstd")
+    pq.write_table(table, tmp_path, compression="zstd", row_group_size=row_group_size)
     tmp_path.replace(target_path)
 
 
@@ -78,6 +85,7 @@ class ParquetStore:
         self.kline_dir = parquet_dir / "kline"
         self.adj_dir = parquet_dir / "adj_factor"
         self._lock = threading.RLock()
+        self._row_count_cache: dict[str, tuple[int, int, int]] = {}
         self.kline_dir.mkdir(parents=True, exist_ok=True)
         self.adj_dir.mkdir(parents=True, exist_ok=True)
 
@@ -89,11 +97,93 @@ class ParquetStore:
         """Return glob pattern for DuckDB read_parquet with hive partitioning."""
         return str(self.kline_dir / "**" / "*.parquet")
 
+    def kline_files(
+        self,
+        period: KlinePeriod | None = None,
+        adjust: AdjustType | None = None,
+        start_year: int | None = None,
+        end_year: int | None = None,
+    ) -> list[Path]:
+        """Return sorted K-line Parquet file paths matching the given partition filters."""
+        if not self.kline_dir.exists():
+            return []
+
+        if period is not None:
+            period_dirs = [self.kline_dir / f"period={period.value}"]
+        else:
+            period_dirs = sorted(self.kline_dir.glob("period=*"))
+
+        matched: list[tuple[int, Path]] = []
+        for p_dir in period_dirs:
+            if not p_dir.is_dir():
+                continue
+            for y_dir in p_dir.glob("year=*"):
+                if not y_dir.is_dir():
+                    continue
+                year_str = y_dir.name.removeprefix("year=")
+                try:
+                    year_val = int(year_str)
+                except ValueError:
+                    continue
+                if start_year is not None and year_val < start_year:
+                    continue
+                if end_year is not None and year_val > end_year:
+                    continue
+
+                if adjust is not None:
+                    adj_file = y_dir / f"adjust={adjust.value}" / "data.parquet"
+                    if adj_file.is_file():
+                        matched.append((year_val, adj_file))
+                    # Include legacy un-split partition if present
+                    legacy_file = y_dir / "data.parquet"
+                    if legacy_file.is_file():
+                        matched.append((year_val, legacy_file))
+                else:
+                    for f in sorted(y_dir.rglob("*.parquet")):
+                        if f.is_file():
+                            matched.append((year_val, f))
+
+        matched.sort(key=lambda item: (item[0], str(item[1])))
+        return [p for _, p in matched]
+
+    def count_kline_rows(self) -> int:
+        """Return total K-line row count using Parquet footer metadata with mtime+size cache."""
+        if not self.kline_dir.exists():
+            return 0
+        total = 0
+        seen: set[str] = set()
+        for path in self.kline_dir.rglob("*.parquet"):
+            if not path.is_file():
+                continue
+            key = str(path)
+            seen.add(key)
+            try:
+                st = path.stat()
+            except OSError:
+                continue
+            cached = self._row_count_cache.get(key)
+            if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+                total += cached[2]
+                continue
+            try:
+                num_rows = int(pq.read_metadata(path).num_rows)
+            except Exception:
+                continue
+            self._row_count_cache[key] = (st.st_mtime_ns, st.st_size, num_rows)
+            total += num_rows
+
+        # Prune removed files from cache
+        if len(self._row_count_cache) > len(seen):
+            for stale_key in list(self._row_count_cache.keys()):
+                if stale_key not in seen:
+                    self._row_count_cache.pop(stale_key, None)
+        return total
+
     def _write_partition(self, part_path: Path, rows: list[dict[str, Any]]) -> None:
         rows.sort(key=lambda r: (str(r["symbol"]), str(r["adjust"]), r["trade_date"]))
         _fill_derived_bar_fields(rows)
         table = pa.Table.from_pylist(rows, schema=_KLINE_SCHEMA)
-        _atomic_write_table(table, part_path)
+        _atomic_write_table(table, part_path, row_group_size=_KLINE_ROW_GROUP_SIZE)
 
     def _migrate_legacy_partition(self, period_val: str, year: int) -> None:
         """Split a legacy `(period, year)` partition into per-adjust partitions."""
