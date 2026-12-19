@@ -206,9 +206,10 @@ class FailoverRouter:
                 stat.last_error = str(exc)
                 if stat.consecutive_failures >= self.failure_threshold:
                     stat.breaker_trips += 1
+                    exponent = min(stat.breaker_trips - 1, 30)
                     backoff = min(
                         self.max_cooldown_seconds,
-                        self.cooldown_seconds * (2 ** (stat.breaker_trips - 1)),
+                        self.cooldown_seconds * (2**exponent),
                     )
                     stat.cooldown_until = time.monotonic() + backoff
                     logger.warning(
