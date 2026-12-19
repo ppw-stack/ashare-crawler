@@ -294,3 +294,27 @@ async def test_router_load_balance_disabled_uses_priority_order():
 
         assert sources == ["tencent", "tencent", "tencent"]
         assert router.health["sina"].total_requests == 0
+
+
+@pytest.mark.asyncio
+async def test_router_circuit_breaker_backoff_does_not_overflow():
+    async with httpx.AsyncClient() as client:
+        p1 = _BrokenProvider(client=client)
+        router = FailoverRouter(
+            providers={"eastmoney": p1},
+            priorities={"kline": ["eastmoney"]},
+            failure_threshold=1,
+            cooldown_seconds=60.0,
+            max_cooldown_seconds=600.0,
+        )
+        # Simulate thousands of prior breaker trips that previously caused OverflowError.
+        router.health["eastmoney"].breaker_trips = 2000
+
+        with pytest.raises(ProviderError):
+            await router.execute(
+                "kline",
+                lambda p: p.fetch_kline("000001.SZ", KlinePeriod.DAILY, date(2026, 12, 1), date(2026, 12, 15)),
+            )
+
+        assert router.health["eastmoney"].breaker_trips == 2001
+        assert router.health["eastmoney"].is_open is True

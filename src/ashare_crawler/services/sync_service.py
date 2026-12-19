@@ -306,6 +306,16 @@ class SyncService:
                     await _put(to_flush)
                 await _put(None)
                 await flusher_task
+            except BaseException as exc:
+                self.duckdb_store.update_job(
+                    job_id,
+                    status="failed",
+                    completed_items=completed,
+                    failed_items=failed,
+                    message=f"{_format_summary()} | aborted: {exc}",
+                    finished=True,
+                )
+                raise
             finally:
                 for task in (flusher_task, *workers):
                     if not task.done():
