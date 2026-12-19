@@ -709,8 +709,8 @@ class SyncService:
                             if str(b["board_code"]).upper().startswith("BK")
                             and is_board_code(str(b["board_code"]))
                         ]
-                    except Exception as exc:
-                        logger.warning(f"Failed to refresh THS boards before board_kline sync: {exc}")
+                    except (ProviderError, TimeoutError, OSError) as exc:
+                        logger.warning("Failed to refresh THS boards before board_kline sync: {}", exc)
                 targets = ths_targets if ths_targets else bk_targets
 
         tasks_spec: list[tuple[str, KlinePeriod]] = [

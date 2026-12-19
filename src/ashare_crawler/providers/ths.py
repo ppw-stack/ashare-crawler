@@ -29,6 +29,8 @@ _CLID_INPUT_RE = re.compile(r'id="clid"\s+value=["\'](\d{6})["\']', re.IGNORECAS
 _CLID_HEADER_RE = re.compile(r"<h3>[^<]*<span>(88\d{4})</span></h3>", re.IGNORECASE)
 _JSONP_RE = re.compile(r"\((\{.*\})\)\s*$", re.DOTALL)
 
+_HTTP_TIMEOUT = 10.0
+
 _THS_PERIOD_MAP: dict[KlinePeriod, str] = {
     KlinePeriod.DAILY: "01",
     KlinePeriod.WEEKLY: "11",
@@ -37,6 +39,11 @@ _THS_PERIOD_MAP: dict[KlinePeriod, str] = {
 
 
 def _parse_jsonp_payload(text: str) -> dict[str, Any]:
+    """Parse a THS JSONP board K-line payload.
+
+    Raises:
+        ProviderError: If the payload is not valid JSONP or not a JSON object.
+    """
     match = _JSONP_RE.search(text.strip())
     if not match:
         raise ProviderError("THS returned non-JSONP payload for board K-line")
@@ -125,12 +132,37 @@ class THSProvider(BaseProvider):
             headers["Cookie"] = self.cookie
         return headers
 
-    async def _fetch_page(self, url: str, pattern: re.Pattern[str], btype: BoardType) -> list[ConceptBoard]:
+    async def _get(self, url: str) -> httpx.Response:
+        """GET a THS URL with timeout, mapping transport failures to ProviderError.
+
+        Raises:
+            ProviderError: On timeout or transport-level failure.
+        """
         await self.limiter.acquire()
-        resp = await self.client.get(url, headers=self._headers())
+        try:
+            return await self.client.get(url, headers=self._headers(), timeout=_HTTP_TIMEOUT)
+        except httpx.TimeoutException as exc:
+            raise ProviderError(f"THS request timeout: {url}") from exc
+        except httpx.TransportError as exc:
+            raise ProviderError(f"THS request failed: {url}: {exc}") from exc
+
+    @staticmethod
+    def _ensure_ok(resp: httpx.Response, url: str) -> None:
+        """Raise ProviderError for a non-2xx HTTP status not handled by the caller.
+
+        Raises:
+            ProviderError: If the response status indicates an HTTP error.
+        """
+        try:
+            resp.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            raise ProviderError(f"THS request failed: {url} ({resp.status_code})") from exc
+
+    async def _fetch_page(self, url: str, pattern: re.Pattern[str], btype: BoardType) -> list[ConceptBoard]:
+        resp = await self._get(url)
         if resp.status_code in (401, 403):
             raise AuthRequiredError(f"THS blocked request ({resp.status_code}); set ASHARE_THS_COOKIE")
-        resp.raise_for_status()
+        self._ensure_ok(resp, url)
 
         html = resp.content.decode("gbk", errors="replace")
         seen: set[str] = set()
@@ -166,7 +198,12 @@ class THSProvider(BaseProvider):
         return boards
 
     async def _resolve_ths_clid(self, raw_code: str) -> str:
-        """Resolve a THS board page ID (e.g. `309121`) to its 88xxxx index code (`886071`)."""
+        """Resolve a THS board page ID (e.g. `309121`) to its 88xxxx index code (`886071`).
+
+        Raises:
+            AuthRequiredError: If THS blocks the concept detail page (401/403).
+            ProviderError: If the page is missing, unreachable, or has no resolvable clid.
+        """
         if raw_code.startswith("88"):
             return raw_code
         cached = self._clid_cache.get(raw_code)
@@ -174,13 +211,12 @@ class THSProvider(BaseProvider):
             return cached
 
         url = f"https://q.10jqka.com.cn/gn/detail/code/{raw_code}/"
-        await self.limiter.acquire()
-        resp = await self.client.get(url, headers=self._headers())
+        resp = await self._get(url)
         if resp.status_code in (401, 403):
             raise AuthRequiredError(f"THS blocked concept detail ({resp.status_code}); set ASHARE_THS_COOKIE")
         if resp.status_code == 404:
             raise ProviderError(f"THS concept detail not found for code {raw_code}")
-        resp.raise_for_status()
+        self._ensure_ok(resp, url)
 
         html = resp.content.decode("gbk", errors="replace")
         match = _CLID_INPUT_RE.search(html) or _CLID_HEADER_RE.search(html)
@@ -191,14 +227,19 @@ class THSProvider(BaseProvider):
         return clid
 
     async def _fetch_kline_js(self, clid: str, period_code: str, suffix: str) -> dict[str, Any] | None:
+        """Fetch one THS board K-line JS payload (`last` or a year), or None if missing.
+
+        Raises:
+            AuthRequiredError: If THS blocks the K-line endpoint (401/403).
+            ProviderError: On timeout, transport failure, HTTP error, or invalid JSONP.
+        """
         url = f"https://d.10jqka.com.cn/v4/line/bk_{clid}/{period_code}/{suffix}.js"
-        await self.limiter.acquire()
-        resp = await self.client.get(url, headers=self._headers())
+        resp = await self._get(url)
         if resp.status_code == 404:
             return None
         if resp.status_code in (401, 403):
             raise AuthRequiredError(f"THS blocked board K-line ({resp.status_code})")
-        resp.raise_for_status()
+        self._ensure_ok(resp, url)
         return _parse_jsonp_payload(resp.text)
 
     async def fetch_board_kline(
@@ -208,14 +249,22 @@ class THSProvider(BaseProvider):
         start_date: date,
         end_date: date,
     ) -> list[KlineBar]:
-        """Fetch unadjusted daily/weekly/monthly K-lines for a THS board (`ths_<code>`)."""
+        """Fetch unadjusted daily/weekly/monthly K-lines for a THS board (`ths_<code>`).
+
+        Raises:
+            UnsupportedProviderError: If ``board_code`` is not a THS board code or ``period`` is unsupported.
+            AuthRequiredError: If THS blocks the request (401/403).
+            ProviderError: On timeout, transport failure, invalid payload, or missing clid/K-line data.
+        """
         if not is_board_code(board_code):
             raise UnsupportedProviderError(f"THS does not support board code: {board_code}")
         norm_code = normalize_board_code(board_code)
         if not norm_code.startswith("ths_"):
             raise UnsupportedProviderError(f"THS only supports ths_* board codes, got: {board_code}")
 
-        period_code = _THS_PERIOD_MAP[period]
+        period_code = _THS_PERIOD_MAP.get(period)
+        if period_code is None:
+            raise UnsupportedProviderError(f"THS does not support period: {period}")
         clid = await self._resolve_ths_clid(norm_code[4:])
 
         last_payload = await self._fetch_kline_js(clid, period_code, "last")
@@ -266,6 +315,12 @@ class THSProvider(BaseProvider):
         end_date: date,
         adjust: AdjustType = AdjustType.QFQ,
     ) -> list[KlineBar]:
+        """Fetch K-lines for a THS board code; stock symbols are unsupported.
+
+        Raises:
+            UnsupportedProviderError: If ``symbol`` is not a THS board code or ``period`` is unsupported.
+            ProviderError: On upstream THS request or payload failures.
+        """
         if is_board_code(symbol):
             return await self.fetch_board_kline(symbol, period, start_date, end_date)
         raise UnsupportedProviderError(f"THS does not support stock K-line: {symbol}")

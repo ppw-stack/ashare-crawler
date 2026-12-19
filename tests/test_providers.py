@@ -1315,3 +1315,17 @@ async def test_ths_fetch_board_kline_industry_and_concept_clid():
             # Non-THS board codes raise UnsupportedProviderError
             with pytest.raises(UnsupportedProviderError):
                 await ths.fetch_board_kline("BK0475", KlinePeriod.DAILY, date(2026, 1, 1), date(2026, 12, 19))
+
+
+@pytest.mark.asyncio
+async def test_ths_http_transport_errors_map_to_provider_error():
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get("https://d.10jqka.com.cn/v4/line/bk_881155/01/last.js").mock(
+            side_effect=httpx.ConnectError("connection failed")
+        )
+        async with httpx.AsyncClient() as client:
+            ths = THSProvider(client=client, rate_per_sec=100.0)
+            with pytest.raises(ProviderError, match="THS request failed"):
+                await ths.fetch_board_kline(
+                    "ths_881155", KlinePeriod.DAILY, date(2026, 1, 1), date(2026, 12, 19)
+                )
