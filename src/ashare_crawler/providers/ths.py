@@ -319,6 +319,7 @@ class THSProvider(BaseProvider):
 
         Raises:
             UnsupportedProviderError: If ``symbol`` is not a THS board code or ``period`` is unsupported.
+            AuthRequiredError: If THS blocks the request (401/403).
             ProviderError: On upstream THS request or payload failures.
         """
         if is_board_code(symbol):
