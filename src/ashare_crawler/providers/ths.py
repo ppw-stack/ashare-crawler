@@ -1,15 +1,20 @@
-"""Tonghuashun (同花顺) supplementary concept-board provider."""
+"""Tonghuashun (同花顺) industry & concept board and board K-line provider."""
 
+import json
 import re
+from datetime import date, datetime
+from typing import Any
 
 import httpx
 
-from ashare_crawler.models.market import BoardType, ConceptBoard
+from ashare_crawler.models.market import AdjustType, BoardType, ConceptBoard, KlineBar, KlinePeriod
+from ashare_crawler.models.symbol import is_board_code, normalize_board_code
 from ashare_crawler.providers.base import (
     AuthRequiredError,
     BaseProvider,
     ProviderCapabilities,
     ProviderError,
+    UnsupportedProviderError,
 )
 
 _CONCEPT_BOARD_RE = re.compile(
@@ -20,26 +25,95 @@ _INDUSTRY_BOARD_RE = re.compile(
     r'href="https?://q\.10jqka\.com\.cn/thshy/detail/code/(\d+)/"[^>]*>([^<]+)</a>',
     re.IGNORECASE,
 )
+_CLID_INPUT_RE = re.compile(r'id="clid"\s+value=["\'](\d{6})["\']', re.IGNORECASE)
+_CLID_HEADER_RE = re.compile(r"<h3>[^<]*<span>(88\d{4})</span></h3>", re.IGNORECASE)
+_JSONP_RE = re.compile(r"\((\{.*\})\)\s*$", re.DOTALL)
+
+_THS_PERIOD_MAP: dict[KlinePeriod, str] = {
+    KlinePeriod.DAILY: "01",
+    KlinePeriod.WEEKLY: "11",
+    KlinePeriod.MONTHLY: "21",
+}
+
+
+def _parse_jsonp_payload(text: str) -> dict[str, Any]:
+    match = _JSONP_RE.search(text.strip())
+    if not match:
+        raise ProviderError("THS returned non-JSONP payload for board K-line")
+    try:
+        payload = json.loads(match.group(1))
+    except json.JSONDecodeError as exc:
+        raise ProviderError(f"THS returned invalid JSONP payload: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise ProviderError("THS JSONP payload is not a JSON object")
+    return payload
+
+
+def _parse_ths_bars(
+    data_str: str,
+    symbol: str,
+    period: KlinePeriod,
+    source: str,
+) -> list[KlineBar]:
+    bars: list[KlineBar] = []
+    if not data_str:
+        return bars
+    for item in data_str.split(";"):
+        if not item:
+            continue
+        parts = item.split(",")
+        if len(parts) < 6:
+            continue
+        try:
+            trade_dt = datetime.strptime(parts[0].strip(), "%Y%m%d").date()
+            open_p = float(parts[1])
+            high_p = float(parts[2])
+            low_p = float(parts[3])
+            close_p = float(parts[4])
+            vol = float(parts[5]) if parts[5] else 0.0
+            amt = float(parts[6]) if len(parts) > 6 and parts[6] else 0.0
+        except (ValueError, IndexError):
+            continue
+        if close_p <= 0 or open_p <= 0 or high_p <= 0 or low_p <= 0:
+            continue
+        bars.append(
+            KlineBar(
+                symbol=symbol,
+                period=period,
+                adjust=AdjustType.NONE,
+                trade_date=trade_dt,
+                open=open_p,
+                high=high_p,
+                low=low_p,
+                close=close_p,
+                volume=vol,
+                amount=amt,
+                source=source,
+            )
+        )
+    return bars
 
 
 class THSProvider(BaseProvider):
-    """Supplementary provider for Tonghuashun industry and concept boards."""
+    """Provider for Tonghuashun industry/concept boards and board K-lines."""
 
     name = "ths"
     capabilities = ProviderCapabilities(
         boards=True,
+        board_kline=True,
     )
 
     def __init__(
         self,
         client: httpx.AsyncClient,
         cookie: str | None = None,
-        rate_per_sec: float = 2.0,
+        rate_per_sec: float = 4.0,
     ) -> None:
         super().__init__(client=client, rate_per_sec=rate_per_sec)
         self.cookie = cookie
+        self._clid_cache: dict[str, str] = {}
 
-    async def _fetch_page(self, url: str, pattern: re.Pattern[str], btype: BoardType) -> list[ConceptBoard]:
+    def _headers(self) -> dict[str, str]:
         headers = {
             "User-Agent": (
                 "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -49,9 +123,11 @@ class THSProvider(BaseProvider):
         }
         if self.cookie:
             headers["Cookie"] = self.cookie
+        return headers
 
+    async def _fetch_page(self, url: str, pattern: re.Pattern[str], btype: BoardType) -> list[ConceptBoard]:
         await self.limiter.acquire()
-        resp = await self.client.get(url, headers=headers)
+        resp = await self.client.get(url, headers=self._headers())
         if resp.status_code in (401, 403):
             raise AuthRequiredError(f"THS blocked request ({resp.status_code}); set ASHARE_THS_COOKIE")
         resp.raise_for_status()
@@ -88,3 +164,108 @@ class THSProvider(BaseProvider):
         if not boards:
             raise ProviderError("THS returned no parsable boards (possible anti-bot page)")
         return boards
+
+    async def _resolve_ths_clid(self, raw_code: str) -> str:
+        """Resolve a THS board page ID (e.g. `309121`) to its 88xxxx index code (`886071`)."""
+        if raw_code.startswith("88"):
+            return raw_code
+        cached = self._clid_cache.get(raw_code)
+        if cached:
+            return cached
+
+        url = f"https://q.10jqka.com.cn/gn/detail/code/{raw_code}/"
+        await self.limiter.acquire()
+        resp = await self.client.get(url, headers=self._headers())
+        if resp.status_code in (401, 403):
+            raise AuthRequiredError(f"THS blocked concept detail ({resp.status_code}); set ASHARE_THS_COOKIE")
+        if resp.status_code == 404:
+            raise ProviderError(f"THS concept detail not found for code {raw_code}")
+        resp.raise_for_status()
+
+        html = resp.content.decode("gbk", errors="replace")
+        match = _CLID_INPUT_RE.search(html) or _CLID_HEADER_RE.search(html)
+        if not match:
+            raise ProviderError(f"Could not resolve THS index code (clid) for concept {raw_code}")
+        clid = match.group(1)
+        self._clid_cache[raw_code] = clid
+        return clid
+
+    async def _fetch_kline_js(self, clid: str, period_code: str, suffix: str) -> dict[str, Any] | None:
+        url = f"https://d.10jqka.com.cn/v4/line/bk_{clid}/{period_code}/{suffix}.js"
+        await self.limiter.acquire()
+        resp = await self.client.get(url, headers=self._headers())
+        if resp.status_code == 404:
+            return None
+        if resp.status_code in (401, 403):
+            raise AuthRequiredError(f"THS blocked board K-line ({resp.status_code})")
+        resp.raise_for_status()
+        return _parse_jsonp_payload(resp.text)
+
+    async def fetch_board_kline(
+        self,
+        board_code: str,
+        period: KlinePeriod,
+        start_date: date,
+        end_date: date,
+    ) -> list[KlineBar]:
+        """Fetch unadjusted daily/weekly/monthly K-lines for a THS board (`ths_<code>`)."""
+        if not is_board_code(board_code):
+            raise UnsupportedProviderError(f"THS does not support board code: {board_code}")
+        norm_code = normalize_board_code(board_code)
+        if not norm_code.startswith("ths_"):
+            raise UnsupportedProviderError(f"THS only supports ths_* board codes, got: {board_code}")
+
+        period_code = _THS_PERIOD_MAP[period]
+        clid = await self._resolve_ths_clid(norm_code[4:])
+
+        last_payload = await self._fetch_kline_js(clid, period_code, "last")
+        if last_payload is None:
+            raise ProviderError(f"THS board K-line not found for {norm_code} (bk_{clid})")
+
+        by_date: dict[date, KlineBar] = {}
+        last_bars = _parse_ths_bars(str(last_payload.get("data") or ""), norm_code, period, self.name)
+        for bar in last_bars:
+            by_date[bar.trade_date] = bar
+
+        earliest_in_last = min(by_date.keys()) if by_date else None
+        total_raw = last_payload.get("total")
+        try:
+            total_count = int(total_raw) if total_raw is not None else None
+        except (TypeError, ValueError):
+            total_count = None
+        has_all_history = total_count is not None and len(by_date) >= total_count
+
+        if not has_all_history and (earliest_in_last is None or earliest_in_last > start_date):
+            year_map = last_payload.get("year")
+            if isinstance(year_map, dict) and year_map:
+                max_year_needed = earliest_in_last.year if earliest_in_last else end_date.year
+                candidate_years = sorted(
+                    int(yr)
+                    for yr in year_map
+                    if str(yr).isdigit() and start_date.year <= int(yr) <= max_year_needed
+                )
+            else:
+                candidate_years = list(range(start_date.year, end_date.year + 1))
+
+            for yr in candidate_years:
+                yr_payload = await self._fetch_kline_js(clid, period_code, str(yr))
+                if not yr_payload:
+                    continue
+                for bar in _parse_ths_bars(str(yr_payload.get("data") or ""), norm_code, period, self.name):
+                    by_date.setdefault(bar.trade_date, bar)
+
+        result = [b for d, b in by_date.items() if start_date <= d <= end_date]
+        result.sort(key=lambda b: b.trade_date)
+        return result
+
+    async def fetch_kline(
+        self,
+        symbol: str,
+        period: KlinePeriod,
+        start_date: date,
+        end_date: date,
+        adjust: AdjustType = AdjustType.QFQ,
+    ) -> list[KlineBar]:
+        if is_board_code(symbol):
+            return await self.fetch_board_kline(symbol, period, start_date, end_date)
+        raise UnsupportedProviderError(f"THS does not support stock K-line: {symbol}")

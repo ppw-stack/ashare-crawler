@@ -211,8 +211,10 @@ class EastmoneyProvider(BaseProvider):
         start_date: date,
         end_date: date,
     ) -> list[KlineBar]:
-        """Fetch unadjusted K-line bars for an industry or concept board."""
+        """Fetch unadjusted K-line bars for an Eastmoney industry or concept board."""
         code = normalize_board_code(board_code)
+        if not code.startswith("BK"):
+            raise UnsupportedProviderError(f"Eastmoney does not support board code: {board_code}")
         return await self._fetch_kline_by_secid(
             secid=f"90.{code}",
             symbol=code,

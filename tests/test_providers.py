@@ -16,6 +16,7 @@ from ashare_crawler.providers import (
     RateLimitError,
     SinaProvider,
     TencentProvider,
+    THSProvider,
     UnsupportedProviderError,
     XueqiuProvider,
 )
@@ -1226,3 +1227,91 @@ async def test_baostock_does_not_retry_unexpected_query_errors():
             )
         assert fake_bs.logins == 1
         assert fake_bs.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_ths_fetch_board_kline_industry_and_concept_clid():
+    with respx.mock(assert_all_called=True) as mock:
+        # 1. Industry board (881155): daily last.js + 2025.js backfill
+        mock.get("https://d.10jqka.com.cn/v4/line/bk_881155/01/last.js").mock(
+            return_value=httpx.Response(
+                200,
+                text=(
+                    'quotebridge_v4_line_bk_881155_01_last({"year":{"2025":2,"2026":1},'
+                    '"data":"20261218,1431.5,1443.5,1429.8,1438.6,33968,50000,,,,0"})'
+                ),
+            )
+        )
+        mock.get("https://d.10jqka.com.cn/v4/line/bk_881155/01/2025.js").mock(
+            return_value=httpx.Response(
+                200,
+                text=(
+                    'quotebridge_v4_line_bk_881155_01_2025({'
+                    '"data":"20250102,1199.4,1206.3,1161.5,1166.3,52958,35710,,,,0;'
+                    '20250103,1168.7,1180.0,1150.0,1175.0,41000,28000,,,,0"})'
+                ),
+            )
+        )
+        mock.get("https://d.10jqka.com.cn/v4/line/bk_881155/01/2026.js").mock(
+            return_value=httpx.Response(
+                200,
+                text='quotebridge_v4_line_bk_881155_01_2026({"data":"20261218,1431.5,1443.5,1429.8,1438.6,33968,50000,,,,0"})',
+            )
+        )
+
+        # 2. Concept board (309121 -> clid 886071): weekly last.js covers full range
+        detail_route = mock.get("https://q.10jqka.com.cn/gn/detail/code/309121/").mock(
+            return_value=httpx.Response(
+                200,
+                content='<input type="hidden" id="clid" value=\'886071\'>'.encode("gbk"),
+            )
+        )
+        mock.get("https://d.10jqka.com.cn/v4/line/bk_886071/11/last.js").mock(
+            return_value=httpx.Response(
+                200,
+                text=(
+                    'quotebridge_v4_line_bk_886071_11_last({"total":"2","year":{"2024":1,"2026":1},'
+                    '"data":"20240308,1000.0,1050.0,990.0,1040.0,10000,20000,,,,0;'
+                    '20261218,1500.0,1520.0,1480.0,1510.0,12000,25000,,,,0"})'
+                ),
+            )
+        )
+        mock.get("https://d.10jqka.com.cn/v4/line/bk_886071/21/last.js").mock(
+            return_value=httpx.Response(
+                200,
+                text=(
+                    'quotebridge_v4_line_bk_886071_21_last({"total":"1","year":{"2026":1},'
+                    '"data":"20261218,1480.0,1520.0,1470.0,1510.0,50000,90000,,,,0"})'
+                ),
+            )
+        )
+
+        async with httpx.AsyncClient() as client:
+            ths = THSProvider(client=client, rate_per_sec=100.0)
+
+            ind_bars = await ths.fetch_board_kline(
+                "ths_881155", KlinePeriod.DAILY, date(2025, 1, 1), date(2026, 12, 19)
+            )
+            assert [b.trade_date for b in ind_bars] == [
+                date(2025, 1, 2),
+                date(2025, 1, 3),
+                date(2026, 12, 18),
+            ]
+            assert all(b.symbol == "ths_881155" and b.source == "ths" for b in ind_bars)
+
+            gn_weekly = await ths.fetch_board_kline(
+                "ths_309121", KlinePeriod.WEEKLY, date(2024, 3, 1), date(2026, 12, 19)
+            )
+            assert [b.trade_date for b in gn_weekly] == [date(2024, 3, 8), date(2026, 12, 18)]
+            assert gn_weekly[0].symbol == "ths_309121"
+
+            # Second call for same concept board reuses cached clid without refetching detail HTML
+            gn_monthly = await ths.fetch_board_kline(
+                "ths_309121", KlinePeriod.MONTHLY, date(2026, 1, 1), date(2026, 12, 19)
+            )
+            assert len(gn_monthly) == 1
+            assert detail_route.call_count == 1
+
+            # Non-THS board codes raise UnsupportedProviderError
+            with pytest.raises(UnsupportedProviderError):
+                await ths.fetch_board_kline("BK0475", KlinePeriod.DAILY, date(2026, 1, 1), date(2026, 12, 19))

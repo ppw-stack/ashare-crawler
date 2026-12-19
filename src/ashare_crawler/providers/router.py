@@ -19,11 +19,9 @@ T = TypeVar("T")
 # Providers kept out of default round-robin pools (still available as priority fallbacks):
 # - baostock kline calls are serialized by a process-global lock
 # - exchange realtime fetches one symbol per HTTP request (no batching)
-# - ths boards use a board_code namespace not consumed by member/kline sync
 _LOAD_BALANCE_EXCLUSIONS: dict[str, frozenset[str]] = {
     "kline": frozenset({"baostock"}),
     "realtime": frozenset({"exchange"}),
-    "boards": frozenset({"ths"}),
 }
 
 
@@ -68,9 +66,9 @@ class FailoverRouter:
         "kline": ["tencent", "sina", "eastmoney", "baostock", "exchange"],
         "realtime": ["sina", "tencent", "eastmoney", "xueqiu", "exchange"],
         "adj_factor": ["eastmoney", "baostock"],
-        "boards": ["eastmoney", "sina", "ths"],
+        "boards": ["ths", "sina", "eastmoney"],
         "board_members": ["eastmoney", "sina"],
-        "board_kline": ["eastmoney"],
+        "board_kline": ["ths", "eastmoney"],
         "heat_rank": ["xueqiu", "eastmoney"],
     }
 
