@@ -669,14 +669,49 @@ class SyncService:
                 targets.append(normalize_board_code(c))
         else:
             boards = self.duckdb_store.query_boards(board_type=board_type, limit=2000)
-            if not boards:
-                await self.sync_boards_and_heat(board_type=board_type, preferred_provider=preferred_provider)
-                boards = self.duckdb_store.query_boards(board_type=board_type, limit=2000)
-            targets = [
+            ths_targets = [
                 normalize_board_code(str(b["board_code"]))
                 for b in boards
-                if is_board_code(str(b["board_code"]))
+                if str(b["board_code"]).lower().startswith("ths_") and is_board_code(str(b["board_code"]))
             ]
+            bk_targets = [
+                normalize_board_code(str(b["board_code"]))
+                for b in boards
+                if str(b["board_code"]).upper().startswith("BK") and is_board_code(str(b["board_code"]))
+            ]
+            if preferred_provider == "eastmoney":
+                if not bk_targets:
+                    await self.sync_boards_and_heat(board_type=board_type, preferred_provider="eastmoney")
+                    boards = self.duckdb_store.query_boards(board_type=board_type, limit=2000)
+                    bk_targets = [
+                        normalize_board_code(str(b["board_code"]))
+                        for b in boards
+                        if str(b["board_code"]).upper().startswith("BK") and is_board_code(str(b["board_code"]))
+                    ]
+                targets = bk_targets
+            else:
+                if not ths_targets:
+                    try:
+                        await self.sync_boards_and_heat(
+                            board_type=board_type,
+                            preferred_provider=preferred_provider or "ths",
+                        )
+                        boards = self.duckdb_store.query_boards(board_type=board_type, limit=2000)
+                        ths_targets = [
+                            normalize_board_code(str(b["board_code"]))
+                            for b in boards
+                            if str(b["board_code"]).lower().startswith("ths_")
+                            and is_board_code(str(b["board_code"]))
+                        ]
+                        bk_targets = [
+                            normalize_board_code(str(b["board_code"]))
+                            for b in boards
+                            if str(b["board_code"]).upper().startswith("BK")
+                            and is_board_code(str(b["board_code"]))
+                        ]
+                    except (ProviderError, TimeoutError, OSError) as exc:
+                        logger.warning("Failed to refresh THS boards before board_kline sync: {}", exc)
+                targets = ths_targets if ths_targets else bk_targets
 
         tasks_spec: list[tuple[str, KlinePeriod]] = [
             (code, period) for code in targets for period in target_periods

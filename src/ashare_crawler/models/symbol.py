@@ -21,19 +21,29 @@ _EXCHANGE_BY_PREFIX = (
 
 _CLEAN_RE = re.compile(r"^(?:(SH|SZ|BJ)[._]?|([012])\.|)?(\d{6})(?:[._]?(SH|SZ|BJ))?$", re.IGNORECASE)
 _BOARD_CODE_RE = re.compile(r"^(?:90\.)?(BK\d{4,})$", re.IGNORECASE)
+_THS_BOARD_CODE_RE = re.compile(r"^(?:ths_|bk_)(\d{6})$", re.IGNORECASE)
 
 
 def is_board_code(raw: str) -> bool:
-    """Return True if raw represents an Eastmoney industry/concept board code (e.g. BK0477)."""
-    return bool(_BOARD_CODE_RE.match(raw.strip()))
+    """Return True if raw represents an Eastmoney (`BK0477`) or THS (`ths_881155`) board code."""
+    text = raw.strip()
+    return bool(_BOARD_CODE_RE.match(text) or _THS_BOARD_CODE_RE.match(text))
 
 
 def normalize_board_code(raw: str) -> str:
-    """Normalize board code (`BK0477`, `90.BK0477`, `bk0477`) to canonical `BK0477`."""
-    match = _BOARD_CODE_RE.match(raw.strip())
-    if not match:
-        raise ValueError(f"Unrecognized board code: {raw!r}")
-    return match.group(1).upper()
+    """Normalize board code (`BK0477`, `90.BK0477`, `ths_881155`, `bk_881155`) to canonical form.
+
+    Raises:
+        ValueError: If ``raw`` is not a recognized Eastmoney or THS board code.
+    """
+    text = raw.strip()
+    match = _BOARD_CODE_RE.match(text)
+    if match:
+        return match.group(1).upper()
+    ths_match = _THS_BOARD_CODE_RE.match(text)
+    if ths_match:
+        return f"ths_{ths_match.group(1)}"
+    raise ValueError(f"Unrecognized board code: {raw!r}")
 
 
 def normalize_kline_symbol(raw: str) -> str:
