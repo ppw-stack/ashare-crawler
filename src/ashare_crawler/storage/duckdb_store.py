@@ -22,6 +22,7 @@ from ashare_crawler.models.market import (
     RealtimeQuote,
     StockInfo,
 )
+from ashare_crawler.models.symbol import is_board_code
 from ashare_crawler.storage.parquet_store import ParquetStore
 
 _STANDARD_MA = (5, 10, 20, 60, 120, 250)
@@ -35,6 +36,7 @@ class DuckDBStore:
         self.parquet_store = parquet_store
         self._lock = threading.RLock()
         self._latest_kline_checked = False
+        self._board_latest_kline_checked = False
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = duckdb.connect(str(self.db_path))
         self._init_schema()
@@ -182,6 +184,7 @@ class DuckDBStore:
                 )
                 if self._scalar_int("SELECT COUNT(*) FROM stock_latest_kline") == 0:
                     self._latest_kline_checked = False
+                self._board_latest_kline_checked = False
             if self.parquet_store.has_intraday():
                 intraday_glob = self.parquet_store.intraday_glob().replace("'", "''")
                 self._conn.execute(
@@ -235,11 +238,17 @@ class DuckDBStore:
         return f"[{quoted}]"
 
     def upsert_stock_latest_klines(self, bars: list[KlineBar]) -> int:
-        """Incrementally update materialized latest daily QFQ close/pct_change per symbol."""
+        """Incrementally update materialized latest daily close/pct_change per stock or board."""
         by_symbol: dict[str, list[KlineBar]] = {}
+        has_board = False
         for bar in bars:
-            if bar.period == KlinePeriod.DAILY and bar.adjust == AdjustType.QFQ:
+            if bar.period != KlinePeriod.DAILY:
+                continue
+            if bar.adjust == AdjustType.QFQ:
                 by_symbol.setdefault(bar.symbol, []).append(bar)
+            elif bar.adjust == AdjustType.NONE and is_board_code(bar.symbol):
+                by_symbol.setdefault(bar.symbol, []).append(bar)
+                has_board = True
         if not by_symbol:
             return 0
 
@@ -278,7 +287,84 @@ class DuckDBStore:
                 rows,
             )
             self._latest_kline_checked = True
+            if has_board:
+                self._board_latest_kline_checked = True
         return len(rows)
+
+    def rebuild_board_latest_klines(self) -> int:
+        """Backfill stock_latest_kline for board indices from daily NONE Parquet partitions."""
+        files = self.parquet_store.kline_files(period=KlinePeriod.DAILY, adjust=AdjustType.NONE)
+        if not files:
+            with self._lock:
+                self._board_latest_kline_checked = True
+            return 0
+
+        files_sql = self._parquet_list_sql(files)
+        now = datetime.now()
+        with self._lock:
+            self._conn.execute(
+                f"""
+                INSERT OR REPLACE INTO stock_latest_kline
+                (symbol, latest_trade_date, latest_close, latest_pct_change, updated_at)
+                WITH ranked AS (
+                    SELECT
+                        symbol,
+                        trade_date,
+                        close,
+                        pct_change,
+                        LAG(close) OVER (PARTITION BY symbol ORDER BY trade_date) AS prev_close,
+                        ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY trade_date DESC) AS rn
+                    FROM read_parquet({files_sql})
+                    WHERE period = '1d'
+                      AND adjust = 'none'
+                      AND regexp_matches(symbol, '^(?:(?:90\\.)?BK[0-9]{{4,}}|(?:ths_|bk_)[0-9]{{6}})$')
+                )
+                SELECT
+                    symbol,
+                    trade_date,
+                    close,
+                    COALESCE(
+                        pct_change,
+                        CASE WHEN prev_close IS NOT NULL AND prev_close > 0
+                             THEN ROUND((close - prev_close) / prev_close * 100.0, 2)
+                        END
+                    ) AS latest_pct_change,
+                    ?
+                FROM ranked
+                WHERE rn = 1
+                """,
+                [now],
+            )
+            self._board_latest_kline_checked = True
+            return self._scalar_int(
+                """
+                SELECT COUNT(*) FROM stock_latest_kline l
+                INNER JOIN concept_boards b ON b.board_code = l.symbol
+                """
+            )
+
+    def _ensure_board_latest_kline_populated(self) -> None:
+        if self._board_latest_kline_checked:
+            return
+        with self._lock:
+            if self._board_latest_kline_checked:
+                return
+            if (
+                self._scalar_int(
+                    """
+                    SELECT COUNT(*) FROM stock_latest_kline l
+                    INNER JOIN concept_boards b ON b.board_code = l.symbol
+                    """
+                )
+                > 0
+            ):
+                self._board_latest_kline_checked = True
+                return
+        if self.parquet_store.kline_files(period=KlinePeriod.DAILY, adjust=AdjustType.NONE):
+            self.rebuild_board_latest_klines()
+        else:
+            with self._lock:
+                self._board_latest_kline_checked = True
 
     def rebuild_stock_latest_klines(self) -> int:
         """Backfill stock_latest_kline from existing daily QFQ Parquet partitions."""
@@ -577,25 +663,61 @@ class DuckDBStore:
         limit: int = 200,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
+        self._ensure_latest_kline_populated()
+        self._ensure_board_latest_kline_populated()
         where: list[str] = ["1=1"]
         params: list[Any] = []
         if board_type is not None:
-            where.append("board_type = ?")
+            where.append("b.board_type = ?")
             params.append(board_type.value)
         if q and q.strip():
             like = f"%{q.strip()}%"
-            where.append("(board_name ILIKE ? OR board_code ILIKE ?)")
+            where.append("(b.board_name ILIKE ? OR b.board_code ILIKE ?)")
             params.extend([like, like])
         params.extend([limit, offset])
         with self._lock:
             cur = self._conn.execute(
                 f"""
-                SELECT board_code, board_name, board_type, pct_change, leading_stock,
-                       leading_pct_change, stock_count, up_count, down_count,
-                       turnover_rate, total_mv, source, updated_at
-                FROM concept_boards
+                WITH member_stats AS (
+                    SELECT
+                        m.board_code,
+                        COUNT(*) AS m_stock_count,
+                        SUM(CASE WHEN COALESCE(r.pct_change, sl.latest_pct_change) > 0 THEN 1 ELSE 0 END) AS m_up_count,
+                        SUM(CASE WHEN COALESCE(r.pct_change, sl.latest_pct_change) < 0 THEN 1 ELSE 0 END) AS m_down_count,
+                        ARG_MAX(m.stock_name, COALESCE(r.pct_change, sl.latest_pct_change))
+                            FILTER (WHERE COALESCE(r.pct_change, sl.latest_pct_change) IS NOT NULL) AS m_leading_stock,
+                        MAX(COALESCE(r.pct_change, sl.latest_pct_change)) AS m_leading_pct_change
+                    FROM board_members m
+                    LEFT JOIN realtime_snapshots r ON m.symbol = r.symbol
+                    LEFT JOIN stock_latest_kline sl ON m.symbol = sl.symbol
+                    GROUP BY m.board_code
+                )
+                SELECT
+                    b.board_code,
+                    b.board_name,
+                    b.board_type,
+                    COALESCE(b.pct_change, bl.latest_pct_change) AS pct_change,
+                    bl.latest_close AS latest_close,
+                    COALESCE(b.leading_stock, ms.m_leading_stock) AS leading_stock,
+                    COALESCE(b.leading_pct_change, ms.m_leading_pct_change) AS leading_pct_change,
+                    COALESCE(b.stock_count, CAST(ms.m_stock_count AS INTEGER)) AS stock_count,
+                    COALESCE(
+                        b.up_count,
+                        CASE WHEN ms.m_up_count + ms.m_down_count > 0 THEN CAST(ms.m_up_count AS INTEGER) END
+                    ) AS up_count,
+                    COALESCE(
+                        b.down_count,
+                        CASE WHEN ms.m_up_count + ms.m_down_count > 0 THEN CAST(ms.m_down_count AS INTEGER) END
+                    ) AS down_count,
+                    b.turnover_rate,
+                    b.total_mv,
+                    b.source,
+                    b.updated_at
+                FROM concept_boards b
+                LEFT JOIN stock_latest_kline bl ON b.board_code = bl.symbol
+                LEFT JOIN member_stats ms ON b.board_code = ms.board_code
                 WHERE {' AND '.join(where)}
-                ORDER BY pct_change DESC NULLS LAST, board_code ASC
+                ORDER BY COALESCE(b.pct_change, bl.latest_pct_change) DESC NULLS LAST, b.board_code ASC
                 LIMIT ? OFFSET ?
                 """,
                 params,
@@ -648,15 +770,21 @@ class DuckDBStore:
         return len(rows)
 
     def query_board_members(self, board_code: str, limit: int = 500) -> list[dict[str, Any]]:
+        self._ensure_latest_kline_populated()
         with self._lock:
             cur = self._conn.execute(
                 """
                 SELECT m.board_code, m.board_type, m.symbol, m.stock_name,
-                       r.price, r.pct_change, m.source, m.updated_at
+                       COALESCE(r.price, l.latest_close) AS price,
+                       COALESCE(r.pct_change, l.latest_pct_change) AS pct_change,
+                       u.industry,
+                       m.source, m.updated_at
                 FROM board_members m
                 LEFT JOIN realtime_snapshots r ON m.symbol = r.symbol
+                LEFT JOIN stock_latest_kline l ON m.symbol = l.symbol
+                LEFT JOIN stock_universe u ON m.symbol = u.symbol
                 WHERE m.board_code = ?
-                ORDER BY m.symbol
+                ORDER BY COALESCE(r.pct_change, l.latest_pct_change) DESC NULLS LAST, m.symbol ASC
                 LIMIT ?
                 """,
                 [board_code, limit],
