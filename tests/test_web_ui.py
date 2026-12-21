@@ -798,7 +798,10 @@ def test_board_members_section_replaces_boards_table_and_sidebar_fallback():
     assert out["afterBackToStock"] == {"boardsHidden": False, "membersHidden": True}
 
     # Sidebar container uses absolute inset-0 inside lg:relative wrapper to align with main column height
-    html = INDEX_HTML.read_text(encoding="utf-8")
+    try:
+        html = INDEX_HTML.read_text(encoding="utf-8")
+    except OSError as exc:
+        pytest.fail(f"无法读取前端页面 {INDEX_HTML}: {exc}")
     assert 'class="w-full lg:w-[280px] shrink-0 lg:relative"' in html
     assert "lg:absolute lg:inset-0" in html
     assert "flex-1 min-h-0 divide-y divide-outline-variant/60 max-h-[320px] lg:max-h-none overflow-y-auto" in html
