@@ -738,6 +738,28 @@ class SyncService:
         job_id = f"bkline-{uuid.uuid4().hex[:8]}"
         self.duckdb_store.create_job(job_id, "board_kline", len(tasks_spec))
 
+        # No targets means nothing was synced. Report it as failed instead of "completed":
+        # callers and the UI would otherwise read an empty run as a successful one.
+        if not tasks_spec:
+            msg = "No supported boards (ths_*) found for board kline sync"
+            self.duckdb_store.update_job(
+                job_id,
+                status="failed",
+                completed_items=0,
+                failed_items=0,
+                message=msg,
+                finished=True,
+            )
+            return {
+                "job_id": job_id,
+                "status": "failed",
+                "boards_processed": 0,
+                "bars_written": 0,
+                "completed": 0,
+                "failed": 0,
+                "message": msg,
+            }
+
         sem = asyncio.Semaphore(self.max_concurrency)
         completed = 0
         failed = 0
