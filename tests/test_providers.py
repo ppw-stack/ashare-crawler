@@ -1517,3 +1517,55 @@ async def test_ths_logs_retries_and_failure_for_transport_errors():
                 f"THS transport error, retries exhausted (2): {url}: ConnectError: reset by peer"
             )
             assert route.call_count == 3
+
+
+@pytest.mark.asyncio
+async def test_ths_fetch_board_members_industry_and_concept():
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get("https://d.10jqka.com.cn/v2/blockrank/881155/199112/d2000.js").mock(
+            return_value=httpx.Response(
+                200,
+                text=(
+                    'quotebridge_v2_blockrank_881155_199112_d2000({"block":{"name":"银行"},'
+                    '"items":[{"5":"600000","55":"浦发银行"},{"5":"000001","55":"平安银行"},'
+                    '{"5":"600000","55":"浦发银行"}]})'
+                ),
+            )
+        )
+        mock.get("https://q.10jqka.com.cn/gn/detail/code/309121/").mock(
+            return_value=httpx.Response(
+                200,
+                content='<input id="clid" value="886071"/>'.encode("gbk"),
+            )
+        )
+        mock.get("https://d.10jqka.com.cn/v2/blockrank/886071/199112/d2000.js").mock(
+            return_value=httpx.Response(
+                200,
+                text=(
+                    'quotebridge_v2_blockrank_886071_199112_d2000({"block":{"name":"AI PC"},'
+                    '"items":[{"5":"600536","55":"中国软件"}]})'
+                ),
+            )
+        )
+        mock.get("https://d.10jqka.com.cn/v2/blockrank/881199/199112/d2000.js").mock(
+            return_value=httpx.Response(403, text="Forbidden")
+        )
+        async with httpx.AsyncClient() as client:
+            ths = THSProvider(client=client, rate_per_sec=100.0, retry_backoff=0.0)
+
+            ind = await ths.fetch_board_members("ths_881155", BoardType.INDUSTRY)
+            assert [(m.symbol, m.stock_name, m.board_code, m.board_type, m.source) for m in ind] == [
+                ("600000.SH", "浦发银行", "ths_881155", BoardType.INDUSTRY, "ths"),
+                ("000001.SZ", "平安银行", "ths_881155", BoardType.INDUSTRY, "ths"),
+            ]
+
+            gn = await ths.fetch_board_members("ths_309121", BoardType.CONCEPT)
+            assert [(m.symbol, m.stock_name, m.board_code, m.board_type) for m in gn] == [
+                ("600536.SH", "中国软件", "ths_309121", BoardType.CONCEPT),
+            ]
+
+            with pytest.raises(AuthRequiredError):
+                await ths.fetch_board_members("ths_881199", BoardType.INDUSTRY)
+
+            with pytest.raises(UnsupportedProviderError):
+                await ths.fetch_board_members("BK0475", BoardType.INDUSTRY)

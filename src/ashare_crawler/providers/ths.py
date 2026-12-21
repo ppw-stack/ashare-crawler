@@ -11,6 +11,7 @@ from loguru import logger
 
 from ashare_crawler.models.market import (
     AdjustType,
+    BoardMember,
     BoardType,
     ConceptBoard,
     IntradayBar,
@@ -223,6 +224,7 @@ class THSProvider(BaseProvider):
     name = "ths"
     capabilities = ProviderCapabilities(
         boards=True,
+        board_members=True,
         board_kline=True,
         intraday=True,
     )
@@ -357,6 +359,67 @@ class THSProvider(BaseProvider):
         if not boards:
             raise ProviderError("THS returned no parsable boards (possible anti-bot page)")
         return boards
+
+    async def fetch_board_members(
+        self,
+        board_code: str,
+        board_type: BoardType = BoardType.CONCEPT,
+    ) -> list[BoardMember]:
+        """Fetch constituent stocks for a THS industry or concept board (`ths_<code>`).
+
+        Uses THS's blockrank JSONP endpoint (`d2000.js`) so all constituents are
+        fetched in a single request without HTML pagination tokens.
+
+        Raises:
+            UnsupportedProviderError: If ``board_code`` is not a ``ths_*`` board code.
+            AuthRequiredError: If THS blocks the request (401/403).
+            ProviderError: On timeout, transport failure, HTTP error, or invalid payload.
+        """
+        if not is_board_code(board_code):
+            raise UnsupportedProviderError(f"THS does not support board code: {board_code}")
+        norm_code = normalize_board_code(board_code)
+        if not norm_code.startswith("ths_"):
+            raise UnsupportedProviderError(f"THS only supports ths_* board codes, got: {board_code}")
+
+        clid = await self._resolve_ths_clid(norm_code[4:])
+        url = f"https://d.10jqka.com.cn/v2/blockrank/{clid}/199112/d2000.js"
+        resp = await self._get(url)
+        if resp.status_code == 404:
+            return []
+        if resp.status_code in (401, 403):
+            raise AuthRequiredError(f"THS blocked board members ({resp.status_code})")
+        self._ensure_ok(resp, url)
+
+        payload = _parse_jsonp_payload(resp.text)
+        raw_items = payload.get("items")
+        if not isinstance(raw_items, list):
+            return []
+
+        members: list[BoardMember] = []
+        seen: set[str] = set()
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            raw_stock = str(item.get("5") or "").strip()
+            if len(raw_stock) != 6 or not raw_stock.isdigit():
+                continue
+            try:
+                sym = Symbol.from_any(raw_stock)
+            except ValueError:
+                continue
+            if sym.standard in seen:
+                continue
+            seen.add(sym.standard)
+            members.append(
+                BoardMember(
+                    board_code=norm_code,
+                    board_type=board_type,
+                    symbol=sym.standard,
+                    stock_name=str(item.get("55") or "").strip(),
+                    source=self.name,
+                )
+            )
+        return members
 
     async def _resolve_ths_clid(self, raw_code: str) -> str:
         """Resolve a THS board page ID (e.g. `309121`) to its 88xxxx index code (`886071`).

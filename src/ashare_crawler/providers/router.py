@@ -67,9 +67,9 @@ class FailoverRouter:
         "kline": ["tencent", "sina", "eastmoney", "baostock", "exchange"],
         "realtime": ["sina", "tencent", "eastmoney", "xueqiu", "exchange"],
         "adj_factor": ["eastmoney", "baostock"],
-        "boards": ["ths", "sina", "eastmoney"],
-        "board_members": ["sina", "eastmoney"],
-        "board_kline": ["ths", "eastmoney"],
+        "boards": ["ths"],
+        "board_members": ["ths"],
+        "board_kline": ["ths"],
         "intraday": ["ths"],
         "heat_rank": ["xueqiu", "eastmoney"],
     }

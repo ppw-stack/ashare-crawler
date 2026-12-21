@@ -239,8 +239,11 @@ async def test_router_load_balance_round_robin_and_skips_cooling():
 async def test_router_default_load_balance_pool_skips_unsafe_providers():
     assert FailoverRouter.LOAD_BALANCE_POOLS["kline"] == ["tencent", "sina", "eastmoney", "exchange"]
     assert FailoverRouter.LOAD_BALANCE_POOLS["realtime"] == ["sina", "tencent", "eastmoney", "xueqiu"]
-    assert FailoverRouter.LOAD_BALANCE_POOLS["boards"] == ["ths", "sina", "eastmoney"]
-    assert FailoverRouter.DEFAULT_PRIORITIES["board_kline"] == ["ths", "eastmoney"]
+    assert FailoverRouter.LOAD_BALANCE_POOLS["boards"] == ["ths"]
+    assert FailoverRouter.LOAD_BALANCE_POOLS["board_members"] == ["ths"]
+    assert FailoverRouter.LOAD_BALANCE_POOLS["board_kline"] == ["ths"]
+    assert FailoverRouter.LOAD_BALANCE_POOLS["intraday"] == ["ths"]
+    assert FailoverRouter.DEFAULT_PRIORITIES["board_kline"] == ["ths"]
     assert "baostock" in FailoverRouter.DEFAULT_PRIORITIES["kline"]
     assert "exchange" in FailoverRouter.DEFAULT_PRIORITIES["realtime"]
     assert "ths" in FailoverRouter.DEFAULT_PRIORITIES["boards"]

@@ -622,8 +622,8 @@ async def test_sync_intraday_propagates_unexpected_storage_errors(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_sync_board_members_prefers_sina_by_default(tmp_path):
-    """Board member sync prefers Sina boards unless Eastmoney is requested or Sina is broken."""
+async def test_sync_board_members_uses_ths_only_by_default(tmp_path):
+    """Board member sync selects THS boards by default; explicit providers still work."""
     from ashare_crawler.models.market import BoardMember, BoardType, ConceptBoard
 
     class _FakeMemberProvider(BaseProvider):
@@ -652,6 +652,12 @@ async def test_sync_board_members_prefers_sina_by_default(tmp_path):
         db_store.upsert_boards(
             [
                 ConceptBoard(
+                    board_code="ths_881155",
+                    board_name="银行",
+                    board_type=BoardType.INDUSTRY,
+                    source="ths",
+                ),
+                ConceptBoard(
                     board_code="BK0475",
                     board_name="银行",
                     board_type=BoardType.INDUSTRY,
@@ -666,9 +672,10 @@ async def test_sync_board_members_prefers_sina_by_default(tmp_path):
             ]
         )
         async with httpx.AsyncClient() as client:
+            p_ths = _FakeMemberProvider("ths", client=client)
             p_sina = _FakeMemberProvider("sina", client=client)
             p_em = _FakeMemberProvider("eastmoney", client=client)
-            router = FailoverRouter(providers={"sina": p_sina, "eastmoney": p_em})
+            router = FailoverRouter(providers={"ths": p_ths, "sina": p_sina, "eastmoney": p_em})
             service = SyncService(
                 router=router,
                 parquet_store=pq_store,
@@ -676,10 +683,11 @@ async def test_sync_board_members_prefers_sina_by_default(tmp_path):
                 max_concurrency=4,
             )
 
-            # Default selects sina_* boards when Sina is healthy
+            # Default selects ths_* boards only
             res = await service.sync_board_members()
             assert res["status"] == "completed"
-            assert p_sina.calls == ["sina_new_jrhy"]
+            assert p_ths.calls == ["ths_881155"]
+            assert p_sina.calls == []
             assert p_em.calls == []
 
             # Explicit preferred_provider="eastmoney" still selects BK* boards
@@ -687,13 +695,9 @@ async def test_sync_board_members_prefers_sina_by_default(tmp_path):
             assert res_em["status"] == "completed"
             assert p_em.calls == ["BK0475"]
 
-            # Falls back to BK* when Sina circuit breaker is open
-            p_sina.calls.clear()
-            p_em.calls.clear()
-            router.health["sina"].cooldown_until = float("inf")
-            res_fb = await service.sync_board_members()
-            assert res_fb["status"] == "completed"
-            assert p_sina.calls == []
-            assert p_em.calls == ["BK0475"]
+            # Explicit preferred_provider="sina" still selects sina_* boards
+            res_sina = await service.sync_board_members(preferred_provider="sina")
+            assert res_sina["status"] == "completed"
+            assert p_sina.calls == ["sina_new_jrhy"]
     finally:
         db_store.close()
