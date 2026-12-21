@@ -590,6 +590,7 @@ async def test_sync_intraday_propagates_unexpected_storage_errors(tmp_path):
 
 @pytest.mark.asyncio
 async def test_sync_board_members_prefers_sina_by_default(tmp_path):
+    """Board member sync prefers Sina boards unless Eastmoney is requested or Sina is broken."""
     from ashare_crawler.models.market import BoardMember, BoardType, ConceptBoard
 
     class _FakeMemberProvider(BaseProvider):
