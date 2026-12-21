@@ -643,3 +643,148 @@ def test_parquet_and_duckdb_intraday_upsert_and_query(tmp_path):
         assert board[0].symbol == "ths_881155"
     finally:
         db_store.close()
+
+
+def test_boards_and_members_enriched_from_latest_klines(tmp_path):
+    """THS boards with NULL stats fall back to latest board K-line and member stats."""
+    pq_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "ashare.duckdb", pq_store)
+
+    try:
+        db_store.upsert_stocks(
+            [
+                StockInfo(
+                    symbol="000009.SZ",
+                    code="000009",
+                    name="中国宝安",
+                    market="SZ",
+                    industry="新能源",
+                    source="eastmoney",
+                ),
+                StockInfo(
+                    symbol="000021.SZ",
+                    code="000021",
+                    name="深科技",
+                    market="SZ",
+                    industry="半导体",
+                    source="eastmoney",
+                ),
+            ]
+        )
+        db_store.upsert_boards(
+            [
+                ConceptBoard(
+                    board_code="ths_300008",
+                    board_name="新能源汽车",
+                    board_type=BoardType.CONCEPT,
+                    source="ths",
+                )
+            ]
+        )
+        db_store.replace_board_members(
+            "ths_300008",
+            [
+                BoardMember(
+                    board_code="ths_300008",
+                    board_type=BoardType.CONCEPT,
+                    symbol="000009.SZ",
+                    stock_name="中国宝安",
+                    source="ths",
+                ),
+                BoardMember(
+                    board_code="ths_300008",
+                    board_type=BoardType.CONCEPT,
+                    symbol="000021.SZ",
+                    stock_name="深科技",
+                    source="ths",
+                ),
+            ],
+        )
+
+        # Save stock daily QFQ bars and board daily NONE bars
+        pq_store.save_klines(
+            [
+                KlineBar(
+                    symbol="000009.SZ",
+                    period=KlinePeriod.DAILY,
+                    adjust=AdjustType.QFQ,
+                    trade_date=date(2026, 12, 20),
+                    open=10.0,
+                    high=10.2,
+                    low=9.8,
+                    close=10.0,
+                    source="eastmoney",
+                ),
+                KlineBar(
+                    symbol="000009.SZ",
+                    period=KlinePeriod.DAILY,
+                    adjust=AdjustType.QFQ,
+                    trade_date=date(2026, 12, 21),
+                    open=10.1,
+                    high=10.6,
+                    low=10.0,
+                    close=10.5,
+                    pct_change=5.0,
+                    source="eastmoney",
+                ),
+                KlineBar(
+                    symbol="000021.SZ",
+                    period=KlinePeriod.DAILY,
+                    adjust=AdjustType.QFQ,
+                    trade_date=date(2026, 12, 21),
+                    open=20.0,
+                    high=20.1,
+                    low=19.5,
+                    close=19.6,
+                    pct_change=-2.0,
+                    source="eastmoney",
+                ),
+                KlineBar(
+                    symbol="ths_300008",
+                    period=KlinePeriod.DAILY,
+                    adjust=AdjustType.NONE,
+                    trade_date=date(2026, 12, 20),
+                    open=3800.0,
+                    high=3850.0,
+                    low=3790.0,
+                    close=3831.85,
+                    source="ths",
+                ),
+                KlineBar(
+                    symbol="ths_300008",
+                    period=KlinePeriod.DAILY,
+                    adjust=AdjustType.NONE,
+                    trade_date=date(2026, 12, 21),
+                    open=3839.05,
+                    high=3931.82,
+                    low=3839.05,
+                    close=3920.86,
+                    source="ths",
+                ),
+            ]
+        )
+        db_store.refresh_views()
+
+        boards = db_store.query_boards(board_type=BoardType.CONCEPT)
+        assert len(boards) == 1
+        b = boards[0]
+        assert b["board_code"] == "ths_300008"
+        assert b["latest_close"] == 3920.86
+        assert b["pct_change"] == 2.32
+        assert b["leading_stock"] == "中国宝安"
+        assert b["leading_pct_change"] == 5.0
+        assert b["stock_count"] == 2
+        assert b["up_count"] == 1
+        assert b["down_count"] == 1
+
+        members = db_store.query_board_members("ths_300008")
+        assert len(members) == 2
+        assert members[0]["symbol"] == "000009.SZ"
+        assert members[0]["price"] == 10.5
+        assert members[0]["pct_change"] == 5.0
+        assert members[0]["industry"] == "新能源"
+        assert members[1]["symbol"] == "000021.SZ"
+        assert members[1]["price"] == 19.6
+        assert members[1]["pct_change"] == -2.0
+    finally:
+        db_store.close()

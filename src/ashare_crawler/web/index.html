@@ -389,36 +389,38 @@
   <div id="view-kline" class="hidden flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-5 flex flex-col lg:flex-row gap-4">
 
     <!-- Left Sidebar: 股票池 / 行业板块 / 概念板块 -->
-    <aside class="w-full lg:w-[280px] shrink-0 bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm flex flex-col overflow-hidden lg:self-start lg:sticky lg:top-[72px]">
-      <div class="p-3 border-b border-outline-variant space-y-2.5">
-        <div class="flex items-center justify-between">
-          <h2 class="text-[14px] font-semibold text-on-surface" id="sidebar-title">股票与板块标的</h2>
-          <span class="font-mono text-[11px] text-on-surface-variant bg-surface-container-low px-1.5 py-0.5 rounded" id="sidebar-stock-count">-</span>
+    <div class="w-full lg:w-[280px] shrink-0 lg:relative">
+      <aside class="w-full lg:absolute lg:inset-0 bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm flex flex-col overflow-hidden">
+        <div class="p-3 border-b border-outline-variant space-y-2.5 shrink-0">
+          <div class="flex items-center justify-between">
+            <h2 class="text-[14px] font-semibold text-on-surface" id="sidebar-title">股票与板块标的</h2>
+            <span class="font-mono text-[11px] text-on-surface-variant bg-surface-container-low px-1.5 py-0.5 rounded" id="sidebar-stock-count">-</span>
+          </div>
+          <div class="grid grid-cols-3 gap-1 bg-surface-container-low p-0.5 rounded-lg border border-outline-variant text-[11px]">
+            <button type="button" data-stab="stock" onclick="setSidebarTab('stock')"
+              class="sidebar-tab-btn py-1 rounded font-semibold bg-surface-container-lowest text-primary shadow-sm">个股</button>
+            <button type="button" data-stab="industry" onclick="setSidebarTab('industry')"
+              class="sidebar-tab-btn py-1 rounded font-medium text-on-surface-variant hover:text-on-surface">行业板块</button>
+            <button type="button" data-stab="concept" onclick="setSidebarTab('concept')"
+              class="sidebar-tab-btn py-1 rounded font-medium text-on-surface-variant hover:text-on-surface">概念板块</button>
+          </div>
+          <div class="relative">
+            <span class="material-symbols-outlined text-[16px] text-outline absolute left-2.5 top-1/2 -translate-y-1/2">search</span>
+            <input id="stock-search" type="text" placeholder="搜索代码/简称/BK板块，回车直达"
+              class="w-full h-8 pl-8 pr-2.5 text-[12px] bg-surface-container-lowest border border-outline-variant rounded-lg text-on-surface placeholder:text-outline focus:outline-none focus:border-primary-container focus:ring-2 focus:ring-primary-container/15" />
+          </div>
         </div>
-        <div class="grid grid-cols-3 gap-1 bg-surface-container-low p-0.5 rounded-lg border border-outline-variant text-[11px]">
-          <button type="button" data-stab="stock" onclick="setSidebarTab('stock')"
-            class="sidebar-tab-btn py-1 rounded font-semibold bg-surface-container-lowest text-primary shadow-sm">个股</button>
-          <button type="button" data-stab="industry" onclick="setSidebarTab('industry')"
-            class="sidebar-tab-btn py-1 rounded font-medium text-on-surface-variant hover:text-on-surface">行业板块</button>
-          <button type="button" data-stab="concept" onclick="setSidebarTab('concept')"
-            class="sidebar-tab-btn py-1 rounded font-medium text-on-surface-variant hover:text-on-surface">概念板块</button>
+        <div id="sidebar-list-header" class="grid grid-cols-12 px-3 py-2 bg-surface-container-low/70 border-b border-outline-variant text-[11px] font-semibold text-on-surface-variant shrink-0">
+          <div class="col-span-5">名称 / 代码</div>
+          <div class="col-span-4 text-right" id="sidebar-col2-label">最新价</div>
+          <div class="col-span-3 text-right" id="sidebar-col3-label">涨跌幅</div>
         </div>
-        <div class="relative">
-          <span class="material-symbols-outlined text-[16px] text-outline absolute left-2.5 top-1/2 -translate-y-1/2">search</span>
-          <input id="stock-search" type="text" placeholder="搜索代码/简称/BK板块，回车直达"
-            class="w-full h-8 pl-8 pr-2.5 text-[12px] bg-surface-container-lowest border border-outline-variant rounded-lg text-on-surface placeholder:text-outline focus:outline-none focus:border-primary-container focus:ring-2 focus:ring-primary-container/15" />
+        <div id="stock-list" class="flex-1 min-h-0 divide-y divide-outline-variant/60 max-h-[320px] lg:max-h-none overflow-y-auto">
+          <div class="p-6 text-center text-xs text-on-surface-variant">加载列表中...</div>
         </div>
-      </div>
-      <div id="sidebar-list-header" class="grid grid-cols-12 px-3 py-2 bg-surface-container-low/70 border-b border-outline-variant text-[11px] font-semibold text-on-surface-variant">
-        <div class="col-span-5">名称 / 代码</div>
-        <div class="col-span-4 text-right" id="sidebar-col2-label">最新价</div>
-        <div class="col-span-3 text-right" id="sidebar-col3-label">涨跌幅</div>
-      </div>
-      <div id="stock-list" class="divide-y divide-outline-variant/60 max-h-[260px] lg:max-h-[calc(100vh-296px)] overflow-y-auto">
-        <div class="p-6 text-center text-xs text-on-surface-variant">加载列表中...</div>
-      </div>
-      <div id="sidebar-list-footer" class="hidden border-t border-outline-variant bg-surface-container-low/50 px-3 py-2 text-[11px] text-on-surface-variant flex items-center justify-between gap-2"></div>
-    </aside>
+        <div id="sidebar-list-footer" class="hidden shrink-0 border-t border-outline-variant bg-surface-container-low/50 px-3 py-2 text-[11px] text-on-surface-variant flex items-center justify-between gap-2"></div>
+      </aside>
+    </div>
 
     <!-- Right Main Workspace -->
     <main class="flex-1 min-w-0 flex flex-col gap-4">
@@ -620,10 +622,10 @@
         </div>
       </section>
 
-      <!-- 3. Bottom Intelligence Card: Industry & Concept Boards -->
+      <!-- 3. Bottom Intelligence Card: Industry & Concept Boards / Board Constituent Stocks -->
       <section class="grid grid-cols-1 gap-4">
-        <!-- Industry & Concept Boards -->
-        <div class="bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm overflow-hidden">
+        <!-- Industry & Concept Boards (shown in stock mode) -->
+        <div id="boards-card" class="bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm overflow-hidden">
           <div class="px-4 py-3 border-b border-outline-variant flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-2">
               <span class="material-symbols-outlined text-primary-container text-[17px]">category</span>
@@ -659,12 +661,42 @@
               </tbody>
             </table>
           </div>
-          <div id="board-members-panel" class="hidden border-t border-outline-variant bg-surface-container-low/40 px-4 py-2.5">
-            <div class="flex items-center justify-between mb-1.5">
-              <span class="text-[12px] font-semibold text-on-surface" id="board-members-title">成分股</span>
-              <button type="button" onclick="document.getElementById('board-members-panel').classList.add('hidden')" class="text-[11px] text-on-surface-variant hover:text-on-surface">收起</button>
+        </div>
+
+        <!-- Board Constituent Stocks List (shown in industry/concept board mode) -->
+        <div id="board-members-card" class="hidden bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm overflow-hidden">
+          <div class="px-4 py-3 border-b border-outline-variant flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2 min-w-0">
+              <span class="material-symbols-outlined text-primary-container text-[17px]">format_list_bulleted</span>
+              <h3 class="text-[14px] font-semibold text-on-surface truncate" id="board-members-title">成分股列表</h3>
+              <span class="font-mono text-[11px] text-on-surface-variant bg-surface-container-low px-1.5 py-0.5 rounded" id="board-members-count">0 只</span>
+              <button type="button" id="btn-back-to-board" onclick="returnToActiveBoard()"
+                class="hidden px-2 py-0.5 rounded-md bg-primary-fixed/60 text-primary hover:bg-primary-fixed text-[11px] font-medium transition">返回板块K线</button>
+              <button type="button" id="btn-back-to-boards-list" onclick="returnToBoardsList()"
+                class="hidden px-2 py-0.5 rounded-md bg-surface-container-low text-on-surface-variant hover:text-on-surface text-[11px] font-medium transition">返回板块列表</button>
             </div>
-            <div id="board-members-list" class="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto text-[11px]"></div>
+            <div class="flex items-center gap-2">
+              <input id="board-members-search" type="text" placeholder="搜成分股..." oninput="renderBoardMembersTable()"
+                class="w-28 sm:w-36 px-2 py-1 text-[11px] bg-surface-container-low border border-outline-variant rounded-md focus:outline-none focus:border-primary" />
+              <button type="button" onclick="syncActiveBoardMembers()" class="text-[11px] text-primary hover:underline font-medium">同步成分股</button>
+              <button type="button" onclick="quickSyncBoardKlines()" class="text-[11px] text-on-surface-variant hover:text-primary font-medium">同步板块K线</button>
+            </div>
+          </div>
+          <div class="overflow-x-auto max-h-80">
+            <table class="w-full text-left border-collapse text-[12px]">
+              <thead class="sticky top-0 bg-surface-container-low text-[11px] font-semibold text-on-surface-variant border-b border-outline-variant">
+                <tr>
+                  <th onclick="toggleTableSort('board_members', 'stock_name')" class="py-2 px-4 cursor-pointer select-none hover:text-on-surface">股票名称 / 代码<span data-sort="board_members:stock_name" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
+                  <th onclick="toggleTableSort('board_members', 'price')" class="py-2 px-3 text-right cursor-pointer select-none hover:text-on-surface">最新价<span data-sort="board_members:price" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
+                  <th onclick="toggleTableSort('board_members', 'pct_change')" class="py-2 px-3 text-right cursor-pointer select-none hover:text-on-surface">涨跌幅<span data-sort="board_members:pct_change" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
+                  <th onclick="toggleTableSort('board_members', 'industry')" class="py-2 px-3 cursor-pointer select-none hover:text-on-surface">所属行业<span data-sort="board_members:industry" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
+                  <th onclick="toggleTableSort('board_members', 'source')" class="py-2 px-4 text-right cursor-pointer select-none hover:text-on-surface">数据源<span data-sort="board_members:source" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
+                </tr>
+              </thead>
+              <tbody id="board-members-tbody" class="divide-y divide-outline-variant/60">
+                <tr><td colspan="5" class="py-6 text-center text-on-surface-variant">请从左侧选择一个板块查看成分股</td></tr>
+              </tbody>
+            </table>
           </div>
         </div>
       </section>
@@ -720,6 +752,10 @@
         requestSeq: 0
       },
       sidebarBoardsCache: [],
+      activeBoardCode: null,
+      activeBoardName: '',
+      activeBoardType: null,
+      activeBoardMeta: null,
       jobFilter: 'all',
       jobsCache: [],
       realtimeMap: {},
@@ -858,6 +894,7 @@
       kline: { col: 'trade_date', dir: 'desc' },
       intraday: { col: 'trade_time', dir: 'desc' },
       boards: { col: 'pct_change', dir: 'desc' },
+      board_members: { col: 'pct_change', dir: 'desc' },
       heat: { col: 'rank', dir: 'asc' },
     };
     const tableCache = {
@@ -865,6 +902,7 @@
       kline: [],
       intraday: [],
       boards: [],
+      board_members: [],
       heat: [],
     };
 
@@ -916,6 +954,7 @@
       else if (tableKey === 'kline') renderKlineTable(tableCache.kline);
       else if (tableKey === 'intraday') renderIntradayTable(tableCache.intraday);
       else if (tableKey === 'boards') renderBoardsTable();
+      else if (tableKey === 'board_members') renderBoardMembersTable();
       else if (tableKey === 'heat') renderHeatTable();
     }
 
@@ -1369,6 +1408,7 @@
         if (col2) col2.textContent = '领涨股';
         if (col3) col3.textContent = '涨跌幅';
       }
+      updateBottomSectionVisibility();
       loadSidebarItems(document.getElementById('stock-search').value.trim());
     }
 
@@ -1535,6 +1575,10 @@
       const active = b.board_code === state.currentSymbol;
       const pctStr = fmtSignedPct(b.pct_change);
       const clr = pctColorClass(b.pct_change);
+      const col2Text = b.leading_stock || (b.latest_close != null ? fmtNum(b.latest_close) : '-');
+      const col2Cls = b.leading_stock
+        ? 'text-[11px] text-on-surface-variant'
+        : `font-mono text-[12px] tabular-nums ${clr}`;
       const meta = {
         symbol: b.board_code,
         name: b.board_name,
@@ -1548,10 +1592,10 @@
           class="w-full grid grid-cols-12 items-center px-3 py-2.5 text-left transition-colors border-l-2 ${active ? 'bg-primary-fixed/45 border-primary' : 'hover:bg-surface-container-low/70 border-transparent'}">
           <div class="col-span-5 min-w-0 pr-1">
             <div class="text-[13px] ${active ? 'font-semibold' : 'font-medium'} text-on-surface truncate">${escapeHtml(b.board_name)}</div>
-            <div class="font-mono text-[11px] text-on-surface-variant tabular-nums">${escapeHtml(b.board_code)}</div>
+            <div class="font-mono text-[11px] text-on-surface-variant tabular-nums truncate">${escapeHtml(b.board_code)}</div>
           </div>
-          <div class="col-span-4 text-right text-[11px] text-on-surface-variant truncate pl-1">${escapeHtml(b.leading_stock || '-')}</div>
-          <div class="col-span-3 text-right font-mono text-[11px] tabular-nums font-medium ${clr}">${pctStr}</div>
+          <div class="col-span-4 text-right truncate pl-1 ${col2Cls}">${escapeHtml(col2Text)}</div>
+          <div class="col-span-3 text-right font-mono text-[11px] tabular-nums font-medium whitespace-nowrap ${clr}">${pctStr}</div>
         </button>
       `;
     }
@@ -1577,8 +1621,12 @@
     }
 
     async function selectBoard(boardCode, meta) {
+      state.activeBoardCode = boardCode;
+      state.activeBoardName = meta?.name || boardCode;
+      state.activeBoardType = meta?.boardType || null;
+      state.activeBoardMeta = meta || { symbol: boardCode, name: boardCode, market: 'BOARD', isBoard: true };
       await selectSymbol(boardCode, meta);
-      loadBoardMembers(boardCode, meta?.name || boardCode);
+      await loadBoardMembers(boardCode, state.activeBoardName);
     }
 
     async function loadRealtimeCache() {
@@ -1610,10 +1658,10 @@
           class="w-full grid grid-cols-12 items-center px-3 py-2.5 text-left transition-colors border-l-2 ${active ? 'bg-primary-fixed/45 border-primary' : 'hover:bg-surface-container-low/70 border-transparent'}">
           <div class="col-span-5 min-w-0 pr-1">
             <div class="text-[13px] ${active ? 'font-semibold' : 'font-medium'} text-on-surface truncate">${escapeHtml(s.name || s.symbol)}</div>
-            <div class="font-mono text-[11px] text-on-surface-variant tabular-nums">${escapeHtml(s.symbol)}</div>
+            <div class="font-mono text-[11px] text-on-surface-variant tabular-nums truncate">${escapeHtml(s.symbol)}</div>
           </div>
-          <div class="col-span-4 text-right font-mono text-[13px] tabular-nums font-medium ${clr}">${priceStr}</div>
-          <div class="col-span-3 text-right font-mono text-[11px] tabular-nums font-medium ${clr}">${pctStr}</div>
+          <div class="col-span-4 text-right font-mono text-[13px] tabular-nums font-medium whitespace-nowrap ${clr}">${priceStr}</div>
+          <div class="col-span-3 text-right font-mono text-[11px] tabular-nums font-medium whitespace-nowrap ${clr}">${pctStr}</div>
         </button>
       `;
     }
@@ -1675,7 +1723,17 @@
         renderBoardSidebar(state.sidebarBoardsCache);
       }
       if (listEl) listEl.scrollTop = prevScrollTop;
+      if (isBoardSymbol(symbol)) {
+        state.activeBoardCode = symbol;
+        state.activeBoardName = state.currentStockMeta?.name || symbol;
+        state.activeBoardType = state.currentStockMeta?.boardType || null;
+        state.activeBoardMeta = state.currentStockMeta;
+      }
+      updateBottomSectionVisibility();
       renderBoardsTable();
+      if (state.activeBoardCode) {
+        renderBoardMembersTable();
+      }
       await loadKlineAndQuote();
     }
 
@@ -2412,29 +2470,156 @@
       } catch (_) {}
     }
 
+    function updateBottomSectionVisibility() {
+      const boardsCard = document.getElementById('boards-card');
+      const membersCard = document.getElementById('board-members-card');
+      const backBoardBtn = document.getElementById('btn-back-to-board');
+      const backListBtn = document.getElementById('btn-back-to-boards-list');
+      const showMembers = state.sidebarTab === 'industry'
+        || state.sidebarTab === 'concept'
+        || isBoardSymbol(state.currentSymbol);
+      if (boardsCard) boardsCard.classList.toggle('hidden', showMembers);
+      if (membersCard) membersCard.classList.toggle('hidden', !showMembers);
+      if (backBoardBtn) {
+        const showBackBoard = Boolean(state.activeBoardCode && state.currentSymbol !== state.activeBoardCode);
+        backBoardBtn.classList.toggle('hidden', !showBackBoard);
+      }
+      if (backListBtn) {
+        backListBtn.classList.toggle('hidden', !(showMembers && state.sidebarTab === 'stock'));
+      }
+    }
+
+    function returnToActiveBoard() {
+      if (!state.activeBoardCode) return;
+      selectBoard(state.activeBoardCode, state.activeBoardMeta || {
+        symbol: state.activeBoardCode,
+        name: state.activeBoardName || state.activeBoardCode,
+        market: state.activeBoardType === 'industry' ? 'INDUSTRY' : 'CONCEPT',
+        isBoard: true,
+        boardType: state.activeBoardType
+      });
+    }
+
+    function returnToBoardsList() {
+      const boardsCard = document.getElementById('boards-card');
+      const membersCard = document.getElementById('board-members-card');
+      if (boardsCard) boardsCard.classList.remove('hidden');
+      if (membersCard) membersCard.classList.add('hidden');
+    }
+
+    function renderBoardMembersTable() {
+      const tbody = document.getElementById('board-members-tbody');
+      const countEl = document.getElementById('board-members-count');
+      if (!tbody) return;
+      if (!state.activeBoardCode) {
+        if (countEl) countEl.textContent = '0 只';
+        tbody.innerHTML = '<tr><td colspan="5" class="py-6 text-center text-on-surface-variant">请从左侧选择一个板块查看成分股</td></tr>';
+        return;
+      }
+      const q = (document.getElementById('board-members-search')?.value || '').trim().toLowerCase();
+      const raw = tableCache.board_members || [];
+      const filtered = q
+        ? raw.filter(m =>
+            String(m.stock_name || '').toLowerCase().includes(q)
+            || String(m.symbol || '').toLowerCase().includes(q)
+            || String(m.industry || '').toLowerCase().includes(q)
+          )
+        : raw;
+      const sorted = sortRows(filtered, 'board_members', (m, col) => {
+        const rt = state.realtimeMap[m.symbol];
+        if (col === 'price') return rt && rt.price != null ? rt.price : m.price;
+        if (col === 'pct_change') return rt && rt.pct_change != null ? rt.pct_change : m.pct_change;
+        return m[col];
+      });
+      updateSortIcons('board_members');
+      if (countEl) {
+        countEl.textContent = q ? `${sorted.length} / ${raw.length} 只` : `共 ${raw.length} 只`;
+      }
+      if (!sorted.length) {
+        tbody.innerHTML = raw.length
+          ? '<tr><td colspan="5" class="py-6 text-center text-on-surface-variant">未找到匹配的成分股</td></tr>'
+          : '<tr><td colspan="5" class="py-6 text-center text-on-surface-variant">暂无成分股，请点击右上角“同步成分股”获取</td></tr>';
+        return;
+      }
+      tbody.innerHTML = sorted.map(m => {
+        const activeRow = m.symbol === state.currentSymbol;
+        const rt = state.realtimeMap[m.symbol];
+        const price = rt && rt.price != null ? rt.price : m.price;
+        const pct = rt && rt.pct_change != null ? rt.pct_change : m.pct_change;
+        const clr = pctColorClass(pct);
+        const meta = {
+          symbol: m.symbol,
+          name: m.stock_name || m.symbol,
+          industry: m.industry || ''
+        };
+        return `
+          <tr onclick='selectSymbol(${escapeHtml(JSON.stringify(m.symbol))}, ${escapeHtml(JSON.stringify(meta))})'
+            class="cursor-pointer transition-colors ${activeRow ? 'bg-primary-fixed/40' : 'hover:bg-surface-container-low/70'}">
+            <td class="py-2 px-4 font-medium text-on-surface">
+              <span>${escapeHtml(m.stock_name || m.symbol)}</span>
+              <span class="font-mono text-[11px] text-on-surface-variant ml-1.5">${escapeHtml(m.symbol)}</span>
+            </td>
+            <td class="py-2 px-3 text-right font-mono tabular-nums font-medium ${clr}">${price != null ? fmtNum(price) : '-'}</td>
+            <td class="py-2 px-3 text-right font-mono tabular-nums font-semibold ${clr}">${fmtSignedPct(pct)}</td>
+            <td class="py-2 px-3 text-on-surface-variant">${escapeHtml(m.industry || '-')}</td>
+            <td class="py-2 px-4 text-right text-[11px] text-on-surface-variant">${PROVIDER_LABELS[m.source] || escapeHtml(m.source || '-')}</td>
+          </tr>
+        `;
+      }).join('');
+    }
+
     async function loadBoardMembers(boardCode, boardName) {
-      const panel = document.getElementById('board-members-panel');
+      state.activeBoardCode = boardCode;
+      state.activeBoardName = boardName || boardCode;
+      updateBottomSectionVisibility();
       const title = document.getElementById('board-members-title');
-      const list = document.getElementById('board-members-list');
-      panel.classList.remove('hidden');
-      title.textContent = `${boardName} (${boardCode}) 成分股加载中...`;
-      list.innerHTML = '';
+      const countEl = document.getElementById('board-members-count');
+      const tbody = document.getElementById('board-members-tbody');
+      const searchEl = document.getElementById('board-members-search');
+      if (searchEl) searchEl.value = '';
+      if (title) title.textContent = `${state.activeBoardName} (${boardCode}) 成分股列表`;
+      if (countEl) countEl.textContent = '加载中...';
+      if (tbody) tbody.innerHTML = '<tr><td colspan="5" class="py-6 text-center text-on-surface-variant">正在加载成分股...</td></tr>';
       try {
-        const res = await fetch(`/api/boards/${encodeURIComponent(boardCode)}/members?limit=200`);
-        if (!res.ok) return;
+        const res = await fetch(`/api/boards/${encodeURIComponent(boardCode)}/members?limit=500`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
-        const items = data.items || [];
-        title.textContent = `${boardName} (${boardCode}) 成分股 · 共 ${items.length} 只`;
-        list.innerHTML = items.length
-          ? items.map(m => `
-              <button type="button"
-                onclick='selectSymbol(${JSON.stringify(m.symbol)}, {symbol:${JSON.stringify(m.symbol)}, name:${JSON.stringify(m.stock_name || m.symbol)}})'
-                class="px-2 py-0.5 rounded bg-surface-container-lowest border border-outline-variant hover:border-primary text-on-surface transition-colors">
-                ${escapeHtml(m.stock_name || m.symbol)} <span class="font-mono text-on-surface-variant">${escapeHtml(m.symbol)}</span>
-              </button>
-            `).join('')
-          : '<span class="text-on-surface-variant">暂无成分股，请点击右上角“同步成分股”</span>';
-      } catch (_) {}
+        if (state.activeBoardCode !== boardCode) return;
+        tableCache.board_members = data.items || [];
+        renderBoardMembersTable();
+      } catch (err) {
+        if (state.activeBoardCode !== boardCode) return;
+        tableCache.board_members = [];
+        if (countEl) countEl.textContent = '0 只';
+        if (tbody) tbody.innerHTML = `<tr><td colspan="5" class="py-6 text-center text-up">加载成分股失败: ${escapeHtml(err.message)}</td></tr>`;
+      }
+    }
+
+    async function syncActiveBoardMembers() {
+      if (!state.activeBoardCode) {
+        return quickSyncBoardMembers();
+      }
+      const code = state.activeBoardCode;
+      const name = state.activeBoardName || code;
+      showKlineToast(`正在同步 ${name} (${code}) 成分股...`, 'info');
+      try {
+        const res = await fetch('/api/sync/trigger', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'board_members',
+            board_codes: [code],
+            board_type: state.activeBoardType || null,
+            background: false
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+        await loadBoardMembers(code, name);
+        showKlineToast(`${name} 成分股同步完成`, 'success');
+      } catch (err) {
+        showKlineToast(`成分股同步失败: ${err.message}`, 'error');
+      }
     }
 
     async function quickSyncBoards() {

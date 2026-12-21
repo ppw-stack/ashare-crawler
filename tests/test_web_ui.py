@@ -32,6 +32,7 @@ const appScript = rawScript.slice(0, markerIdx);
 const elements = new Map();
 function getEl(id) {
   if (!elements.has(id)) {
+    const cls = new Set();
     elements.set(id, {
       id,
       innerHTML: '',
@@ -39,7 +40,19 @@ function getEl(id) {
       className: '',
       value: '',
       style: {},
-      classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+      classList: {
+        add(...names) { names.forEach(n => cls.add(n)); },
+        remove(...names) { names.forEach(n => cls.delete(n)); },
+        toggle(name, force) {
+          if (force === undefined) {
+            if (cls.has(name)) { cls.delete(name); return false; }
+            cls.add(name); return true;
+          }
+          if (force) cls.add(name); else cls.delete(name);
+          return Boolean(force);
+        },
+        contains(name) { return cls.has(name); },
+      },
       addEventListener() {},
       querySelectorAll() { return []; },
     });
@@ -469,6 +482,99 @@ if (testCase === 'sidebar_fallback') {
     console.error(err);
     process.exit(1);
   });
+} else if (testCase === 'board_members_view') {
+  sandbox.URLSearchParams = URLSearchParams;
+  sandbox.fetch = async (url) => {
+    const u = new URL('http://localhost' + url);
+    if (u.pathname === '/api/boards/ths_300008/members') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          board_code: 'ths_300008',
+          count: 2,
+          items: [
+            { board_code: 'ths_300008', board_type: 'concept', symbol: '000009.SZ', stock_name: '中国宝安', price: 10.5, pct_change: 5.0, industry: '新能源', source: 'ths' },
+            { board_code: 'ths_300008', board_type: 'concept', symbol: '000021.SZ', stock_name: '深科技', price: 19.6, pct_change: -2.0, industry: '半导体', source: 'ths' }
+          ]
+        })
+      };
+    }
+    if (u.pathname === '/api/kline') {
+      return { ok: true, status: 200, json: async () => ({ items: [] }) };
+    }
+    if (u.pathname === '/api/boards') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          boards: [
+            { board_code: 'ths_300008', board_name: '新能源汽车', board_type: 'concept', pct_change: 2.32, latest_close: 3920.86, leading_stock: null, source: 'ths' },
+            { board_code: 'ths_300013', board_name: '大飞机', board_type: 'concept', pct_change: 1.5, latest_close: 2100.0, leading_stock: '中航西飞', source: 'ths' }
+          ],
+          total: 2,
+          has_more: false
+        })
+      };
+    }
+    if (u.pathname === '/api/stocks') {
+      return { ok: true, status: 200, json: async () => ({ items: [], total: 0, has_more: false }) };
+    }
+    throw new Error('unexpected url: ' + url);
+  };
+
+  (async () => {
+    await vm.runInContext(`
+      (async () => {
+        setSidebarTab('concept');
+        await loadSidebarItems('');
+      })()
+    `, ctx);
+    const sidebarHtml = getEl('stock-list').innerHTML;
+    const conceptVisibility = {
+      boardsHidden: getEl('boards-card').classList.contains('hidden'),
+      membersHidden: getEl('board-members-card').classList.contains('hidden'),
+    };
+
+    await vm.runInContext(`
+      selectBoard('ths_300008', { symbol: 'ths_300008', name: '新能源汽车', market: 'CONCEPT', isBoard: true, boardType: 'concept' })
+    `, ctx);
+    const afterSelectBoard = {
+      title: getEl('board-members-title').textContent,
+      count: getEl('board-members-count').textContent,
+      tbody: getEl('board-members-tbody').innerHTML,
+      backBoardHidden: getEl('btn-back-to-board').classList.contains('hidden'),
+    };
+
+    // Filter members by search keyword
+    getEl('board-members-search').value = '宝安';
+    vm.runInContext(`renderBoardMembersTable()`, ctx);
+    const afterSearch = {
+      count: getEl('board-members-count').textContent,
+      tbody: getEl('board-members-tbody').innerHTML,
+    };
+
+    // Click a constituent stock while on concept tab -> stays on members card & reveals return button
+    getEl('board-members-search').value = '';
+    await vm.runInContext(`selectSymbol('000009.SZ', { symbol: '000009.SZ', name: '中国宝安' })`, ctx);
+    const afterSelectMember = {
+      boardsHidden: getEl('boards-card').classList.contains('hidden'),
+      membersHidden: getEl('board-members-card').classList.contains('hidden'),
+      backBoardHidden: getEl('btn-back-to-board').classList.contains('hidden'),
+    };
+
+    // Switch back to stock tab -> shows boards card again
+    vm.runInContext(`setSidebarTab('stock')`, ctx);
+    const afterBackToStock = {
+      boardsHidden: getEl('boards-card').classList.contains('hidden'),
+      membersHidden: getEl('board-members-card').classList.contains('hidden'),
+    };
+
+    console.log(JSON.stringify({ sidebarHtml, conceptVisibility, afterSelectBoard, afterSearch, afterSelectMember, afterBackToStock }));
+  })().catch(err => {
+    console.error(err);
+    process.exit(1);
+  });
 } else {
   throw new Error('Unknown testCase: ' + testCase);
 }
@@ -651,3 +757,51 @@ def test_intraday_chart_display_date_filter_and_sync():
         "bk": True,
         "stock": False,
     }
+
+
+def test_board_members_section_replaces_boards_table_and_sidebar_fallback():
+    """行业/概念板块下方展示成分股列表，左侧板块行支持最新指数兜底且高度与右侧对齐。"""
+    out = _run_ui_case("board_members_view")
+
+    # Left sidebar renders latest_close fallback when leading_stock is null, and leading_stock when present
+    assert "3,920.86" in out["sidebarHtml"]
+    assert "+2.32%" in out["sidebarHtml"]
+    assert "中航西飞" in out["sidebarHtml"]
+    assert "+1.50%" in out["sidebarHtml"]
+
+    # Concept tab hides boards card and shows constituent stocks card
+    assert out["conceptVisibility"] == {"boardsHidden": True, "membersHidden": False}
+
+    # Selecting a board populates the constituent stocks table
+    sel = out["afterSelectBoard"]
+    assert "新能源汽车 (ths_300008) 成分股列表" in sel["title"]
+    assert sel["count"] == "共 2 只"
+    assert "中国宝安" in sel["tbody"]
+    assert "000009.SZ" in sel["tbody"]
+    assert "+5.00%" in sel["tbody"]
+    assert "新能源" in sel["tbody"]
+    assert sel["backBoardHidden"] is True
+
+    # Searching constituent stocks filters rows and updates count
+    assert out["afterSearch"]["count"] == "1 / 2 只"
+    assert "中国宝安" in out["afterSearch"]["tbody"]
+    assert "深科技" not in out["afterSearch"]["tbody"]
+
+    # Clicking a constituent stock keeps members card visible and shows return-to-board button
+    assert out["afterSelectMember"] == {
+        "boardsHidden": True,
+        "membersHidden": False,
+        "backBoardHidden": False,
+    }
+
+    # Switching back to stock tab restores boards card
+    assert out["afterBackToStock"] == {"boardsHidden": False, "membersHidden": True}
+
+    # Sidebar container uses absolute inset-0 inside lg:relative wrapper to align with main column height
+    try:
+        html = INDEX_HTML.read_text(encoding="utf-8")
+    except OSError as exc:
+        pytest.fail(f"无法读取前端页面 {INDEX_HTML}: {exc}")
+    assert 'class="w-full lg:w-[280px] shrink-0 lg:relative"' in html
+    assert "lg:absolute lg:inset-0" in html
+    assert "flex-1 min-h-0 divide-y divide-outline-variant/60 max-h-[320px] lg:max-h-none overflow-y-auto" in html
