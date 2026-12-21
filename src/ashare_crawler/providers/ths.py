@@ -7,6 +7,7 @@ from datetime import date, datetime
 from typing import Any
 
 import httpx
+from loguru import logger
 
 from ashare_crawler.models.market import (
     AdjustType,
@@ -262,24 +263,48 @@ class THSProvider(BaseProvider):
         """
         for attempt in range(self.max_retries + 1):
             await self.limiter.acquire()
+            backoff = self.retry_backoff * (2**attempt)
             try:
                 resp = await self.client.get(url, headers=self._headers(), timeout=_HTTP_TIMEOUT)
             except httpx.TimeoutException as exc:
                 if attempt < self.max_retries:
-                    await asyncio.sleep(self.retry_backoff * (2**attempt))
+                    logger.warning(
+                        f"THS request timeout, retrying (retry {attempt + 1}/{self.max_retries}, "
+                        f"backoff={backoff:.1f}s): {url}"
+                    )
+                    await asyncio.sleep(backoff)
                     continue
+                logger.exception(f"THS request timeout, retries exhausted ({self.max_retries}): {url}")
                 raise ProviderError(f"THS request timeout: {url}") from exc
             except httpx.TransportError as exc:
+                error_text = f"{type(exc).__name__}: {exc}"
                 if attempt < self.max_retries:
-                    await asyncio.sleep(self.retry_backoff * (2**attempt))
+                    logger.warning(
+                        f"THS transport error, retrying (retry {attempt + 1}/{self.max_retries}, "
+                        f"backoff={backoff:.1f}s): {url}: {error_text}"
+                    )
+                    await asyncio.sleep(backoff)
                     continue
+                logger.exception(
+                    f"THS transport error, retries exhausted ({self.max_retries}): {url}: {error_text}"
+                )
                 raise ProviderError(f"THS request failed: {url}: {exc}") from exc
 
             if resp.status_code in _RETRYABLE_STATUS_CODES and attempt < self.max_retries:
-                await asyncio.sleep(self.retry_backoff * (2**attempt))
+                logger.warning(
+                    f"THS request got {resp.status_code}, retrying "
+                    f"(retry {attempt + 1}/{self.max_retries}, backoff={backoff:.1f}s): {url}"
+                )
+                await asyncio.sleep(backoff)
                 continue
+            if resp.status_code in _RETRYABLE_STATUS_CODES:
+                logger.exception(
+                    f"THS request got {resp.status_code}, retries exhausted ({self.max_retries}): {url}"
+                )
             return resp
 
+        # Unreachable at runtime: every branch above returns or raises on the last attempt.
+        # Kept so the type checker can prove the function always returns.
         raise ProviderError(f"THS request failed: {url}")
 
     @staticmethod
