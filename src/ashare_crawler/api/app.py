@@ -271,6 +271,15 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
                     preferred_provider=provider,
                 )
             except (ProviderError, TimeoutError, OSError, ValueError) as exc:
+                # The sync is a write against upstream and storage; log the context and the
+                # traceback before turning it into a 502. Only the exception message is
+                # logged: it never carries request headers, so the THS cookie cannot leak.
+                logger.exception(
+                    "sync_intraday_failed symbol={} provider={} operation=sync_intraday error={}",
+                    norm_symbol,
+                    provider or "auto",
+                    exc,
+                )
                 raise HTTPException(status_code=502, detail=str(exc)) from exc
             if result["status"] != "completed":
                 raise HTTPException(

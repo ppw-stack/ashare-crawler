@@ -930,8 +930,26 @@ class SyncService:
                     pending_bars = batch + pending_bars
                     pending_symbols += batch_symbols
                 if final:
+                    # The run's bars could not be stored: keep the write context and the
+                    # traceback for auditing. The message holds the storage error only.
+                    logger.exception(
+                        "sync_intraday_flush_failed operation=sync_intraday job_id={} "
+                        "final=True targets={} bars={} error={}",
+                        job_id,
+                        len(targets),
+                        len(batch),
+                        exc,
+                    )
                     raise
                 storage_error = exc
+                logger.warning(
+                    "sync_intraday_flush_failed operation=sync_intraday job_id={} "
+                    "final=False targets={} bars={} error={}",
+                    job_id,
+                    len(targets),
+                    len(batch),
+                    exc,
+                )
                 return
             async with flush_lock:
                 bars_written += written

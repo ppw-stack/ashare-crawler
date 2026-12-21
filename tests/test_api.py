@@ -1,7 +1,7 @@
 import re
 from datetime import date
 from importlib import import_module
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 import respx
@@ -457,9 +457,18 @@ def test_intraday_api_query_and_trigger(tmp_path):
             # An error raised by the sync (e.g. a failed Parquet write) is also a 502, not a 500.
             sync.reset_mock()
             sync.side_effect = OSError("disk full")
-            raised = client.get("/api/intraday?symbol=600519.SH&refresh=true")
+            with patch("ashare_crawler.api.app.logger") as api_logger:
+                raised = client.get("/api/intraday?symbol=600519.SH&refresh=true&provider=ths")
             assert raised.status_code == 502
             assert raised.json()["detail"] == "disk full"
+            # The failed write is logged with its context and traceback before the 502.
+            api_logger.exception.assert_called_once()
+            log_args, log_kwargs = api_logger.exception.call_args
+            assert log_args[0] == (
+                "sync_intraday_failed symbol={} provider={} operation=sync_intraday error={}"
+            )
+            assert log_kwargs == {}
+            assert log_args[1:] == ("600519.SH", "ths", sync.side_effect)
             sync.side_effect = None
 
             # `symbols` has a default for other actions; unset, include_stocks must be honoured.

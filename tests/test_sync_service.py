@@ -1,5 +1,6 @@
 import asyncio
 from datetime import UTC, date, datetime
+from unittest.mock import patch
 
 import httpx
 import pytest
@@ -416,13 +417,62 @@ async def test_sync_intraday_marks_job_finished_when_final_flush_fails(tmp_path)
 
     pq_store.save_intraday = failing_save
     try:
-        with pytest.raises(OSError):
-            await service.sync_intraday(symbols=["600519.SH"])
+        with patch("ashare_crawler.services.sync_service.logger") as svc_logger:
+            with pytest.raises(OSError):
+                await service.sync_intraday(symbols=["600519.SH"])
 
         job = db_store.query_jobs()[0]
         assert job["status"] == "failed"
         assert job["finished_at"] is not None
         assert "storage error" in job["message"]
+
+        # The failed write is logged with its context and traceback before the error propagates.
+        svc_logger.exception.assert_called_once()
+        log_args, _ = svc_logger.exception.call_args
+        assert log_args[0] == (
+            "sync_intraday_flush_failed operation=sync_intraday job_id={} "
+            "final=True targets={} bars={} error={}"
+        )
+        assert log_args[1:] == (job["job_id"], 1, 1, svc_logger.exception.call_args[0][4])
+        assert "disk full" in str(log_args[4])
+        svc_logger.warning.assert_not_called()
+    finally:
+        db_store.close()
+        await _aclose(service)
+
+
+@pytest.mark.asyncio
+async def test_sync_intraday_logs_intermediate_flush_failure(tmp_path):
+    writes = []
+
+    async def fetch(symbol: str) -> list[IntradayBar]:
+        return [_bar(symbol)]
+
+    pq_store, db_store, service, _ = _intraday_service(tmp_path, fetch)
+    original = pq_store.save_intraday
+
+    def flaky_save(bars):
+        writes.append(len(bars))
+        if len(writes) == 1:
+            raise OSError("disk full")
+        return original(bars)
+
+    pq_store.save_intraday = flaky_save
+    try:
+        with patch("ashare_crawler.services.sync_service.logger") as svc_logger:
+            res = await service.sync_intraday(symbols=["600519.SH"], flush_batch_size=1)
+
+        assert res["status"] == "completed"
+        svc_logger.exception.assert_not_called()
+        svc_logger.warning.assert_called_once()
+        log_args, _ = svc_logger.warning.call_args
+        assert log_args[0] == (
+            "sync_intraday_flush_failed operation=sync_intraday job_id={} "
+            "final=False targets={} bars={} error={}"
+        )
+        assert log_args[1] == res["job_id"]
+        assert log_args[2:] == (1, 1, svc_logger.warning.call_args[0][4])
+        assert "disk full" in str(log_args[4])
     finally:
         db_store.close()
         await _aclose(service)
