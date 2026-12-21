@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     ths_cookie: str | None = None
 
     scheduler_enabled: bool = True
+    post_market_intraday_enabled: bool = True
     daily_sync_cron: str = "30 15 * * mon-fri"
     weekly_sync_cron: str = "0 2 * * sat"
     monthly_sync_cron: str = "0 4 1 * *"

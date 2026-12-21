@@ -1,5 +1,6 @@
 import asyncio
 from datetime import UTC, date, datetime
+from unittest.mock import patch
 
 import httpx
 import pytest
@@ -7,11 +8,12 @@ import pytest
 from ashare_crawler.models.market import (
     AdjustType,
     HeatRank,
+    IntradayBar,
     KlineBar,
     KlinePeriod,
     RealtimeQuote,
 )
-from ashare_crawler.providers.base import BaseProvider, ProviderCapabilities
+from ashare_crawler.providers.base import AuthRequiredError, BaseProvider, ProviderCapabilities
 from ashare_crawler.providers.router import FailoverRouter
 from ashare_crawler.services.sync_service import SyncService
 from ashare_crawler.storage.duckdb_store import DuckDBStore
@@ -256,3 +258,331 @@ async def test_sync_klines_propagates_flusher_error_without_hanging(tmp_path, mo
                 )
     finally:
         db_store.close()
+
+
+@pytest.mark.asyncio
+async def test_sync_intraday_all_stocks_and_ths_boards(tmp_path):
+    from ashare_crawler.models.market import BoardType, ConceptBoard, IntradayBar, StockInfo
+
+    class _FakeIntradayProvider(BaseProvider):
+        name = "ths"
+        capabilities = ProviderCapabilities(intraday=True)
+
+        def __init__(self, client: httpx.AsyncClient) -> None:
+            super().__init__(client=client, rate_per_sec=100.0)
+            self.calls: list[str] = []
+
+        async def fetch_intraday(self, symbol: str) -> list[IntradayBar]:
+            self.calls.append(symbol)
+            return [
+                IntradayBar(
+                    symbol=symbol,
+                    trade_date=date(2026, 12, 21),
+                    trade_time="09:30",
+                    price=100.0,
+                    avg_price=100.0,
+                    prev_close=99.0,
+                    volume=1000.0,
+                    amount=100000.0,
+                    pct_change=1.01,
+                    source="ths",
+                )
+            ]
+
+    pq_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "ashare.duckdb", pq_store)
+    try:
+        db_store.upsert_stocks(
+            [
+                StockInfo(
+                    symbol="600519.SH",
+                    code="600519",
+                    name="贵州茅台",
+                    market="SH",
+                    source="eastmoney",
+                )
+            ]
+        )
+        db_store.upsert_boards(
+            [
+                ConceptBoard(
+                    board_code="ths_881155",
+                    board_name="银行",
+                    board_type=BoardType.INDUSTRY,
+                    source="ths",
+                ),
+                ConceptBoard(
+                    board_code="BK0475",
+                    board_name="银行(东财)",
+                    board_type=BoardType.INDUSTRY,
+                    source="eastmoney",
+                ),
+            ]
+        )
+        async with httpx.AsyncClient() as client:
+            provider = _FakeIntradayProvider(client=client)
+            router = FailoverRouter(providers={"ths": provider})
+            service = SyncService(
+                router=router,
+                parquet_store=pq_store,
+                duckdb_store=db_store,
+                max_concurrency=4,
+            )
+            res = await service.sync_intraday()
+
+        assert res["status"] == "completed"
+        assert res["targets_processed"] == 2
+        assert res["bars_written"] == 2
+        assert set(provider.calls) == {"600519.SH", "ths_881155"}
+        assert len(db_store.query_intraday("600519.SH")) == 1
+        assert len(db_store.query_intraday("ths_881155")) == 1
+    finally:
+        db_store.close()
+
+
+def _bar(symbol: str) -> IntradayBar:
+    return IntradayBar(
+        symbol=symbol,
+        trade_date=date(2026, 12, 21),
+        trade_time="09:30",
+        price=100.0,
+        source="ths",
+    )
+
+
+def _intraday_service(tmp_path, fetch):
+    class _Provider(BaseProvider):
+        name = "ths"
+        capabilities = ProviderCapabilities(intraday=True)
+
+        def __init__(self, client: httpx.AsyncClient) -> None:
+            super().__init__(client=client, rate_per_sec=1000.0)
+
+        async def fetch_intraday(self, symbol: str) -> list[IntradayBar]:
+            return await fetch(symbol)
+
+    pq_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "ashare.duckdb", pq_store)
+    client = httpx.AsyncClient()
+    router = FailoverRouter(providers={"ths": _Provider(client=client)})
+    service = SyncService(router=router, parquet_store=pq_store, duckdb_store=db_store)
+    return pq_store, db_store, service, client
+
+
+async def _aclose(service) -> None:
+    """Release the HTTP client behind the service's providers."""
+    for provider in service.router.providers.values():
+        await provider.client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_sync_intraday_flush_keeps_bars_when_write_fails(tmp_path):
+    writes = []
+
+    async def fetch(symbol: str) -> list[IntradayBar]:
+        return [_bar(symbol)]
+
+    pq_store, db_store, service, _ = _intraday_service(tmp_path, fetch)
+    original = pq_store.save_intraday
+
+    def flaky_save(bars):
+        writes.append(len(bars))
+        if len(writes) == 1:
+            raise OSError("disk full")
+        return original(bars)
+
+    pq_store.save_intraday = flaky_save
+    try:
+        res = await service.sync_intraday(symbols=["600519.SH"], flush_batch_size=1)
+
+        # The failed write did not drop the bar: it is retried by the final flush.
+        assert res["status"] == "completed"
+        assert res["bars_written"] == 1
+        assert len(db_store.query_intraday("600519.SH")) == 1
+        assert db_store.query_jobs()[0]["status"] == "completed"
+    finally:
+        db_store.close()
+        await _aclose(service)
+
+
+@pytest.mark.asyncio
+async def test_sync_intraday_marks_job_finished_when_final_flush_fails(tmp_path):
+    async def fetch(symbol: str) -> list[IntradayBar]:
+        return [_bar(symbol)]
+
+    pq_store, db_store, service, _ = _intraday_service(tmp_path, fetch)
+
+    def failing_save(bars):
+        raise OSError("disk full")
+
+    pq_store.save_intraday = failing_save
+    try:
+        with patch("ashare_crawler.services.sync_service.logger") as svc_logger:
+            with pytest.raises(OSError):
+                await service.sync_intraday(symbols=["600519.SH"])
+
+        job = db_store.query_jobs()[0]
+        assert job["status"] == "failed"
+        assert job["finished_at"] is not None
+        assert "storage error" in job["message"]
+
+        # The failed write is logged with its context and traceback before the error propagates.
+        svc_logger.exception.assert_called_once()
+        log_args, _ = svc_logger.exception.call_args
+        assert log_args[0] == (
+            "sync_intraday_flush_failed operation=sync_intraday job_id={} "
+            "final=True targets={} bars={} error={}"
+        )
+        assert log_args[1:] == (job["job_id"], 1, 1, svc_logger.exception.call_args[0][4])
+        assert "disk full" in str(log_args[4])
+        svc_logger.warning.assert_not_called()
+    finally:
+        db_store.close()
+        await _aclose(service)
+
+
+@pytest.mark.asyncio
+async def test_sync_intraday_logs_intermediate_flush_failure(tmp_path):
+    writes = []
+
+    async def fetch(symbol: str) -> list[IntradayBar]:
+        return [_bar(symbol)]
+
+    pq_store, db_store, service, _ = _intraday_service(tmp_path, fetch)
+    original = pq_store.save_intraday
+
+    def flaky_save(bars):
+        writes.append(len(bars))
+        if len(writes) == 1:
+            raise OSError("disk full")
+        return original(bars)
+
+    pq_store.save_intraday = flaky_save
+    try:
+        with patch("ashare_crawler.services.sync_service.logger") as svc_logger:
+            res = await service.sync_intraday(symbols=["600519.SH"], flush_batch_size=1)
+
+        assert res["status"] == "completed"
+        svc_logger.exception.assert_not_called()
+        svc_logger.warning.assert_called_once()
+        log_args, _ = svc_logger.warning.call_args
+        assert log_args[0] == (
+            "sync_intraday_flush_failed operation=sync_intraday job_id={} "
+            "final=False targets={} bars={} error={}"
+        )
+        assert log_args[1] == res["job_id"]
+        assert log_args[2:] == (1, 1, svc_logger.warning.call_args[0][4])
+        assert "disk full" in str(log_args[4])
+    finally:
+        db_store.close()
+        await _aclose(service)
+
+
+@pytest.mark.asyncio
+async def test_sync_intraday_does_not_drop_bars_appended_during_flush(tmp_path):
+    """Bars buffered while a flush is writing must survive that flush's buffer trim."""
+
+    async def fetch(symbol: str) -> list[IntradayBar]:
+        return [_bar(symbol)]
+
+    pq_store, db_store, service, _ = _intraday_service(tmp_path, fetch)
+    original = pq_store.save_intraday
+    first_write_started = asyncio.Event()
+
+    def slow_first_save(bars):
+        first_write_started.set()
+        return original(bars)
+
+    pq_store.save_intraday = slow_first_save
+    try:
+        # One symbol per flush, so the first flush starts while 600519 is still pending.
+        run = asyncio.create_task(
+            service.sync_intraday(symbols=["000001.SZ", "600519.SH"], flush_batch_size=1)
+        )
+        await asyncio.wait_for(first_write_started.wait(), timeout=5)
+        res = await asyncio.wait_for(run, timeout=5)
+
+        assert res["bars_written"] == 2
+        assert len(db_store.query_intraday("000001.SZ")) == 1
+        assert len(db_store.query_intraday("600519.SH")) == 1
+    finally:
+        db_store.close()
+        await _aclose(service)
+
+
+@pytest.mark.asyncio
+async def test_sync_intraday_stops_flushing_after_storage_error(tmp_path):
+    """A failed intermediate write must not be retried once per remaining symbol."""
+    writes = []
+
+    async def fetch(symbol: str) -> list[IntradayBar]:
+        return [_bar(symbol)]
+
+    pq_store, db_store, service, _ = _intraday_service(tmp_path, fetch)
+
+    def failing_save(bars):
+        writes.append(len(bars))
+        raise OSError("disk full")
+
+    pq_store.save_intraday = failing_save
+    try:
+        with pytest.raises(OSError):
+            await service.sync_intraday(
+                symbols=[f"{i:06d}.SH" for i in range(50)], flush_batch_size=1
+            )
+
+        # The first flush, then only the single retry by the final flush.
+        assert len(writes) == 2
+        job = db_store.query_jobs()[0]
+        assert job["status"] == "failed"
+        assert "storage error" in job["message"]
+    finally:
+        db_store.close()
+        await _aclose(service)
+
+
+@pytest.mark.asyncio
+async def test_sync_intraday_stops_early_when_provider_is_cooling_down(tmp_path):
+    calls: list[str] = []
+
+    async def fetch(symbol: str) -> list[IntradayBar]:
+        calls.append(symbol)
+        raise AuthRequiredError("THS blocked intraday request (403)")
+
+    _, db_store, service, _ = _intraday_service(tmp_path, fetch)
+    try:
+        res = await service.sync_intraday(symbols=[f"{i:06d}.SH" for i in range(50)])
+
+        # Once the breaker trips the remaining targets are skipped instead of retried,
+        # and reported as `skipped` rather than as failed requests.
+        assert len(calls) < 50
+        assert res["failed"] == len(calls)
+        assert res["skipped"] == 50 - len(calls)
+        assert res["status"] == "failed"
+        job = db_store.query_jobs()[0]
+        assert "aborted early" in job["message"]
+        assert "skipped=" in job["message"]
+    finally:
+        db_store.close()
+        await _aclose(service)
+
+
+@pytest.mark.asyncio
+async def test_sync_intraday_propagates_unexpected_storage_errors(tmp_path):
+    async def fetch(symbol: str) -> list[IntradayBar]:
+        return [_bar(symbol)]
+
+    pq_store, db_store, service, _ = _intraday_service(tmp_path, fetch)
+
+    def broken_save(bars):
+        raise TypeError("programming error in storage")
+
+    pq_store.save_intraday = broken_save
+    try:
+        # Unexpected (non-I/O) errors are not swallowed as a plain "failed" item.
+        with pytest.raises(TypeError):
+            await service.sync_intraday(symbols=["600519.SH"])
+        assert db_store.query_jobs()[0]["status"] == "running"
+    finally:
+        db_store.close()
+        await _aclose(service)

@@ -539,3 +539,107 @@ def test_duckdb_concurrent_queries_and_transactions_are_serialized(tmp_path):
         assert db_store._conn.execute("SELECT COUNT(*) FROM stock_latest_kline").fetchone() == (1,)
     finally:
         db_store.close()
+
+
+def test_parquet_and_duckdb_intraday_upsert_and_query(tmp_path):
+    from ashare_crawler.models.market import IntradayBar
+
+    pq_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "ashare.duckdb", pq_store)
+
+    try:
+        day1 = date(2026, 12, 18)
+        day2 = date(2026, 12, 21)
+        bars = [
+            IntradayBar(
+                symbol="600519.SH",
+                trade_date=day1,
+                trade_time="09:30",
+                price=1500.0,
+                avg_price=1500.0,
+                prev_close=1490.0,
+                volume=1000.0,
+                amount=1500000.0,
+                pct_change=0.67,
+                source="ths",
+            ),
+            IntradayBar(
+                symbol="600519.SH",
+                trade_date=day2,
+                trade_time="09:30",
+                price=1515.0,
+                avg_price=1515.0,
+                prev_close=1500.0,
+                volume=2000.0,
+                amount=3030000.0,
+                pct_change=1.0,
+                source="ths",
+            ),
+            IntradayBar(
+                symbol="600519.SH",
+                trade_date=day2,
+                trade_time="09:31",
+                price=1520.0,
+                avg_price=1517.5,
+                prev_close=1500.0,
+                volume=3000.0,
+                amount=4560000.0,
+                pct_change=1.33,
+                source="ths",
+            ),
+            IntradayBar(
+                symbol="ths_881155",
+                trade_date=day2,
+                trade_time="09:30",
+                price=1414.0,
+                prev_close=1400.0,
+                volume=10000.0,
+                amount=90000000.0,
+                pct_change=1.0,
+                source="ths",
+            ),
+        ]
+        pq_store.save_intraday(bars)
+        # Re-saving updated 09:31 bar should deduplicate idempotently
+        pq_store.save_intraday(
+            [
+                IntradayBar(
+                    symbol="600519.SH",
+                    trade_date=day2,
+                    trade_time="09:31",
+                    price=1525.0,
+                    avg_price=1520.0,
+                    prev_close=1500.0,
+                    volume=3500.0,
+                    amount=5337500.0,
+                    pct_change=1.67,
+                    source="ths",
+                )
+            ]
+        )
+        db_store.refresh_views()
+
+        assert pq_store.count_intraday_rows() == 4
+        assert db_store.get_storage_stats()["intraday_bar_count"] == 4
+
+        # Default query returns latest trading day for that symbol
+        latest = db_store.query_intraday("600519.SH")
+        assert len(latest) == 2
+        assert [b.trade_time for b in latest] == ["09:30", "09:31"]
+        assert latest[1].price == 1525.0
+
+        # Query specific historical date
+        hist = db_store.query_intraday("600519.SH", trade_date=day1)
+        assert len(hist) == 1
+        assert hist[0].trade_date == day1
+
+        # Query across date range
+        multi = db_store.query_intraday("600519.SH", start_date=day1, end_date=day2)
+        assert len(multi) == 3
+
+        # Board intraday query
+        board = db_store.query_intraday("ths_881155")
+        assert len(board) == 1
+        assert board[0].symbol == "ths_881155"
+    finally:
+        db_store.close()

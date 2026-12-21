@@ -7,8 +7,15 @@ from typing import Any
 
 import httpx
 
-from ashare_crawler.models.market import AdjustType, BoardType, ConceptBoard, KlineBar, KlinePeriod
-from ashare_crawler.models.symbol import is_board_code, normalize_board_code
+from ashare_crawler.models.market import (
+    AdjustType,
+    BoardType,
+    ConceptBoard,
+    IntradayBar,
+    KlineBar,
+    KlinePeriod,
+)
+from ashare_crawler.models.symbol import Symbol, is_board_code, normalize_board_code
 from ashare_crawler.providers.base import (
     AuthRequiredError,
     BaseProvider,
@@ -101,13 +108,118 @@ def _parse_ths_bars(
     return bars
 
 
+def _parse_ths_intraday(
+    payload: dict[str, Any],
+    data_key: str,
+    symbol: str,
+    source: str,
+) -> list[IntradayBar]:
+    """Parse a THS JSONP intraday payload (`v6/time` or `v4/time`).
+
+    Raises:
+        ProviderError: If the payload has no data object, or its trade date is not `YYYYMMDD`.
+    """
+    body = payload.get(data_key)
+    if not isinstance(body, dict):
+        # Fallback if THS returns a slightly different wrapper key
+        for val in payload.values():
+            if isinstance(val, dict) and "data" in val:
+                body = val
+                break
+    if not isinstance(body, dict):
+        raise ProviderError(f"THS intraday payload missing data object for {symbol}")
+
+    raw_date = str(body.get("date") or "").strip()
+    if not raw_date:
+        return []
+    try:
+        trade_dt = datetime.strptime(raw_date, "%Y%m%d").date()
+    except ValueError as exc:
+        raise ProviderError(f"THS intraday invalid trade date {raw_date!r} for {symbol}") from exc
+
+    pre_raw = body.get("pre")
+    prev_close: float | None = None
+    if pre_raw not in (None, ""):
+        try:
+            pre_val = float(pre_raw)
+            if pre_val > 0:
+                prev_close = pre_val
+        except (TypeError, ValueError):
+            prev_close = None
+
+    data_str = str(body.get("data") or "")
+    if not data_str:
+        return []
+
+    bars_by_time: dict[str, IntradayBar] = {}
+    for item in data_str.split(";"):
+        if not item:
+            continue
+        parts = item.split(",")
+        if len(parts) < 2:
+            continue
+        hhmm = parts[0].strip()
+        if len(hhmm) != 4 or not hhmm.isdigit():
+            continue
+        trade_time = f"{hhmm[:2]}:{hhmm[2:]}"
+        try:
+            price = float(parts[1])
+        except ValueError:
+            continue
+        if price <= 0:
+            continue
+
+        amount = 0.0
+        if len(parts) > 2 and parts[2].strip():
+            try:
+                amount = float(parts[2])
+            except ValueError:
+                amount = 0.0
+
+        avg_price: float | None = None
+        if len(parts) > 3 and parts[3].strip():
+            try:
+                avg_val = float(parts[3])
+                if avg_val > 0:
+                    avg_price = avg_val
+            except ValueError:
+                avg_price = None
+
+        volume = 0.0
+        if len(parts) > 4 and parts[4].strip():
+            try:
+                volume = float(parts[4])
+            except ValueError:
+                volume = 0.0
+
+        pct_change: float | None = None
+        if prev_close is not None and prev_close > 0:
+            pct_change = round((price - prev_close) / prev_close * 100.0, 2)
+
+        bars_by_time[trade_time] = IntradayBar(
+            symbol=symbol,
+            trade_date=trade_dt,
+            trade_time=trade_time,
+            price=price,
+            avg_price=avg_price,
+            prev_close=prev_close,
+            volume=volume,
+            amount=amount,
+            pct_change=pct_change,
+            source=source,
+        )
+
+    return [bars_by_time[t] for t in sorted(bars_by_time.keys())]
+
+
 class THSProvider(BaseProvider):
-    """Provider for Tonghuashun industry/concept boards and board K-lines."""
+    """Provider for Tonghuashun boards, board K-lines, and stock/board intraday data."""
 
     name = "ths"
     capabilities = ProviderCapabilities(
         boards=True,
         board_kline=True,
+        intraday=True,
     )
 
     def __init__(
@@ -325,3 +437,46 @@ class THSProvider(BaseProvider):
         if is_board_code(symbol):
             return await self.fetch_board_kline(symbol, period, start_date, end_date)
         raise UnsupportedProviderError(f"THS does not support stock K-line: {symbol}")
+
+    async def fetch_intraday(self, symbol: str) -> list[IntradayBar]:
+        """Fetch latest trading-day 1-minute intraday bars for a stock or THS board.
+
+        Raises:
+            UnsupportedProviderError: If ``symbol`` is an unsupported board code, an invalid
+                symbol, or a symbol whose market suffix disagrees with its 6-digit code.
+            AuthRequiredError: If THS blocks the request (401/403).
+            ProviderError: On timeout, transport failure, HTTP error, or invalid payload.
+        """
+        if is_board_code(symbol):
+            norm_symbol = normalize_board_code(symbol)
+            if not norm_symbol.startswith("ths_"):
+                raise UnsupportedProviderError(
+                    f"THS intraday only supports stock symbols or ths_* board codes, got: {symbol}"
+                )
+            clid = await self._resolve_ths_clid(norm_symbol[4:])
+            data_key = f"bk_{clid}"
+            url = f"https://d.10jqka.com.cn/v4/time/{data_key}/last.js"
+        else:
+            try:
+                sym = Symbol.from_any(symbol)
+                inferred = Symbol.infer_market(sym.code)
+            except ValueError as exc:
+                raise UnsupportedProviderError(f"Invalid symbol for THS intraday: {symbol}") from exc
+            # THS routes by the 6-digit code only, so a caller-supplied market suffix that
+            # disagrees with the code would store one security's bars under another symbol.
+            if sym.market != inferred:
+                raise UnsupportedProviderError(
+                    f"Symbol market suffix does not match code for THS intraday: {symbol}"
+                )
+            norm_symbol = sym.standard
+            data_key = f"hs_{sym.code}"
+            url = f"https://d.10jqka.com.cn/v6/time/{data_key}/last.js"
+
+        resp = await self._get(url)
+        if resp.status_code == 404:
+            return []
+        if resp.status_code in (401, 403):
+            raise AuthRequiredError(f"THS blocked intraday request ({resp.status_code})")
+        self._ensure_ok(resp, url)
+        payload = _parse_jsonp_payload(resp.text)
+        return _parse_ths_intraday(payload, data_key, norm_symbol, self.name)

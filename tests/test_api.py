@@ -1,7 +1,7 @@
 import re
 from datetime import date
 from importlib import import_module
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 import respx
@@ -384,5 +384,105 @@ def test_stocks_and_boards_pagination_api(tmp_path):
             assert len(with_heat["heat_ranks"]) == 1
             without_heat = client.get("/api/boards?board_type=industry&include_heat=false").json()
             assert without_heat["heat_ranks"] == []
+    finally:
+        container.duckdb_store.close()
+
+
+def test_intraday_api_query_and_trigger(tmp_path):
+    from ashare_crawler.models.market import IntradayBar
+
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        duckdb_path=tmp_path / "data" / "ashare.duckdb",
+        parquet_dir=tmp_path / "data" / "parquet",
+        scheduler_enabled=False,
+    )
+    container: AppContainer = build_container(settings)
+    container.parquet_store.save_intraday(
+        [
+            IntradayBar(
+                symbol="600519.SH",
+                trade_date=date(2026, 12, 21),
+                trade_time="09:30",
+                price=1515.0,
+                avg_price=1515.0,
+                prev_close=1500.0,
+                volume=20000.0,
+                amount=30300000.0,
+                pct_change=1.0,
+                source="ths",
+            )
+        ]
+    )
+    container.duckdb_store.refresh_views()
+
+    app = create_app(custom_container=container)
+    try:
+        with TestClient(app) as client:
+            resp = client.get("/api/intraday?symbol=600519.SH")
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["symbol"] == "600519.SH"
+            assert body["trade_date"] == "2026-12-21"
+            assert body["count"] == 1
+            assert body["items"][0]["trade_time"] == "09:30"
+            assert body["items"][0]["price"] == 1515.0
+
+            bad = client.get("/api/intraday?symbol=INVALID")
+            assert bad.status_code == 400
+
+            health = client.get("/api/health").json()
+            assert health["storage"]["intraday_bar_count"] == 1
+
+            providers = client.get("/api/providers/status").json()["providers"]
+            ths_entry = next(p for p in providers if p["name"] == "ths")
+            assert ths_entry["capabilities"]["intraday"] is True
+
+            # An upstream failure during refresh must surface as 502, not as a 200 with stale data.
+            sync = AsyncMock(
+                return_value={
+                    "job_id": "intraday-x",
+                    "status": "failed",
+                    "targets_processed": 1,
+                    "bars_written": 0,
+                    "completed": 0,
+                    "failed": 1,
+                }
+            )
+            container.sync_service.sync_intraday = sync
+            failed = client.get("/api/intraday?symbol=600519.SH&refresh=true")
+            assert failed.status_code == 502
+            assert failed.json()["detail"] == {"job_id": "intraday-x", "status": "failed"}
+
+            # An error raised by the sync (e.g. a failed Parquet write) is also a 502, not a 500.
+            sync.reset_mock()
+            sync.side_effect = OSError("disk full")
+            with patch("ashare_crawler.api.app.logger") as api_logger:
+                raised = client.get("/api/intraday?symbol=600519.SH&refresh=true&provider=ths")
+            assert raised.status_code == 502
+            assert raised.json()["detail"] == "disk full"
+            # The failed write is logged with its context and traceback before the 502.
+            api_logger.exception.assert_called_once()
+            log_args, log_kwargs = api_logger.exception.call_args
+            assert log_args[0] == (
+                "sync_intraday_failed symbol={} provider={} operation=sync_intraday error={}"
+            )
+            assert log_kwargs == {}
+            assert log_args[1:] == ("600519.SH", "ths", sync.side_effect)
+            sync.side_effect = None
+
+            # `symbols` has a default for other actions; unset, include_stocks must be honoured.
+            sync.reset_mock()
+            sync.return_value = {**sync.return_value, "status": "completed", "completed": 1, "failed": 0}
+            accepted = client.post("/api/sync/trigger", json={"action": "intraday", "include_stocks": False})
+            assert accepted.status_code == 200
+            sync.assert_awaited_once_with(
+                symbols=None,
+                board_codes=None,
+                include_stocks=False,
+                include_boards=True,
+                board_type=None,
+                preferred_provider=None,
+            )
     finally:
         container.duckdb_store.close()

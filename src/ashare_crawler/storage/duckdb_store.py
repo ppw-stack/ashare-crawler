@@ -15,6 +15,7 @@ from ashare_crawler.models.market import (
     BoardType,
     ConceptBoard,
     HeatRank,
+    IntradayBar,
     KlineBar,
     KlinePeriod,
     KlineWithMA,
@@ -181,6 +182,14 @@ class DuckDBStore:
                 )
                 if self._scalar_int("SELECT COUNT(*) FROM stock_latest_kline") == 0:
                     self._latest_kline_checked = False
+            if self.parquet_store.has_intraday():
+                intraday_glob = self.parquet_store.intraday_glob().replace("'", "''")
+                self._conn.execute(
+                    f"""
+                    CREATE OR REPLACE VIEW v_intraday AS
+                    SELECT * FROM read_parquet('{intraday_glob}')
+                    """
+                )
 
     def upsert_stocks(self, stocks: list[StockInfo]) -> int:
         if not stocks:
@@ -898,6 +907,72 @@ class DuckDBStore:
             )
         return results
 
+    def query_intraday(
+        self,
+        symbol: str,
+        trade_date: date | None = None,
+        start_date: date | None = None,
+        end_date: date | None = None,
+        limit: int = 2000,
+    ) -> list[IntradayBar]:
+        """Query stored 1-minute intraday bars for a stock or board symbol."""
+        eff_start = trade_date if trade_date is not None else start_date
+        eff_end = trade_date if trade_date is not None else end_date
+        all_files = self.parquet_store.intraday_files(start_date=eff_start, end_date=eff_end)
+        if not all_files:
+            return []
+
+        def _query_files(target_files: list[Path], row_limit: int) -> list[dict[str, Any]]:
+            files_sql = self._parquet_list_sql(target_files)
+            where_clauses = ["symbol = ?"]
+            params: list[Any] = [symbol]
+            if eff_start is not None:
+                where_clauses.append("trade_date >= ?")
+                params.append(eff_start)
+            if eff_end is not None:
+                where_clauses.append("trade_date <= ?")
+                params.append(eff_end)
+            params.append(row_limit)
+            sql = f"""
+                SELECT symbol, trade_date, trade_time, price, avg_price,
+                       prev_close, volume, amount, pct_change, source
+                FROM read_parquet({files_sql})
+                WHERE {' AND '.join(where_clauses)}
+                ORDER BY trade_date DESC, trade_time DESC
+                LIMIT ?
+            """
+            with self._lock:
+                cur = self._conn.execute(sql, params)
+                cols = [d[0] for d in cur.description]
+                return [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
+
+        if trade_date is None and start_date is None and end_date is None:
+            # Default to the most recent trading day that has data for this symbol.
+            rows: list[dict[str, Any]] = []
+            for part_file in reversed(all_files):
+                rows = _query_files([part_file], limit)
+                if rows:
+                    break
+        else:
+            rows = _query_files(all_files, limit)
+
+        rows.reverse()
+        return [
+            IntradayBar(
+                symbol=row["symbol"],
+                trade_date=row["trade_date"],
+                trade_time=row["trade_time"],
+                price=row["price"],
+                avg_price=row["avg_price"],
+                prev_close=row["prev_close"],
+                volume=row["volume"],
+                amount=row["amount"],
+                pct_change=row["pct_change"],
+                source=row["source"],
+            )
+            for row in rows
+        ]
+
     def _scalar_int(self, sql: str) -> int:
         with self._lock:
             row = self._conn.execute(sql).fetchone()
@@ -906,6 +981,7 @@ class DuckDBStore:
     def get_storage_stats(self) -> dict[str, Any]:
         """Return summary counts for UI dashboard."""
         kline_count = self.parquet_store.count_kline_rows()
+        intraday_count = self.parquet_store.count_intraday_rows()
         with self._lock:
             stock_count = self._scalar_int("SELECT COUNT(*) FROM stock_universe")
             snap_count = self._scalar_int("SELECT COUNT(*) FROM realtime_snapshots")
@@ -920,6 +996,7 @@ class DuckDBStore:
         return {
             "stock_count": stock_count,
             "kline_bar_count": kline_count,
+            "intraday_bar_count": intraday_count,
             "realtime_snapshot_count": snap_count,
             "board_count": board_count,
             "industry_board_count": industry_board_count,

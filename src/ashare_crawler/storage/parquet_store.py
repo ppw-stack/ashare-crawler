@@ -2,13 +2,14 @@
 
 import threading
 from collections import defaultdict
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from ashare_crawler.models.market import AdjFactor, AdjustType, KlineBar, KlinePeriod
+from ashare_crawler.models.market import AdjFactor, AdjustType, IntradayBar, KlineBar, KlinePeriod
 
 _KLINE_ROW_GROUP_SIZE = 50_000
 
@@ -38,6 +39,21 @@ _ADJ_SCHEMA = pa.schema(
         ("ex_date", pa.date32()),
         ("qfq_factor", pa.float64()),
         ("hfq_factor", pa.float64()),
+        ("source", pa.string()),
+    ]
+)
+
+_INTRADAY_SCHEMA = pa.schema(
+    [
+        ("symbol", pa.string()),
+        ("trade_date", pa.date32()),
+        ("trade_time", pa.string()),
+        ("price", pa.float64()),
+        ("avg_price", pa.float64()),
+        ("prev_close", pa.float64()),
+        ("volume", pa.float64()),
+        ("amount", pa.float64()),
+        ("pct_change", pa.float64()),
         ("source", pa.string()),
     ]
 )
@@ -84,18 +100,90 @@ class ParquetStore:
         self.parquet_dir = parquet_dir
         self.kline_dir = parquet_dir / "kline"
         self.adj_dir = parquet_dir / "adj_factor"
+        self.intraday_dir = parquet_dir / "intraday"
         self._lock = threading.RLock()
         self._row_count_cache: dict[str, tuple[int, int, int]] = {}
+        self._intraday_row_count_cache: dict[str, tuple[int, int, int]] = {}
         self.kline_dir.mkdir(parents=True, exist_ok=True)
         self.adj_dir.mkdir(parents=True, exist_ok=True)
+        self.intraday_dir.mkdir(parents=True, exist_ok=True)
 
     def has_klines(self) -> bool:
         """Return True if at least one K-line Parquet file exists."""
         return any(self.kline_dir.rglob("*.parquet"))
 
+    def has_intraday(self) -> bool:
+        """Return True if at least one intraday Parquet file exists."""
+        return any(self.intraday_dir.rglob("*.parquet"))
+
     def kline_glob(self) -> str:
         """Return glob pattern for DuckDB read_parquet with hive partitioning."""
         return str(self.kline_dir / "**" / "*.parquet")
+
+    def intraday_glob(self) -> str:
+        """Return glob pattern for DuckDB read_parquet over intraday partitions."""
+        return str(self.intraday_dir / "**" / "*.parquet")
+
+    def intraday_files(
+        self,
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> list[Path]:
+        """Return sorted intraday Parquet file paths matching the given date range."""
+        if not self.intraday_dir.exists():
+            return []
+
+        matched: list[tuple[date, Path]] = []
+        for d_dir in self.intraday_dir.glob("date=*"):
+            if not d_dir.is_dir():
+                continue
+            date_str = d_dir.name.removeprefix("date=")
+            try:
+                dt_val = date.fromisoformat(date_str)
+            except ValueError:
+                continue
+            if start_date is not None and dt_val < start_date:
+                continue
+            if end_date is not None and dt_val > end_date:
+                continue
+            part_file = d_dir / "data.parquet"
+            if part_file.is_file():
+                matched.append((dt_val, part_file))
+
+        matched.sort(key=lambda item: item[0])
+        return [p for _, p in matched]
+
+    def count_intraday_rows(self) -> int:
+        """Return total intraday row count using Parquet footer metadata with mtime+size cache."""
+        if not self.intraday_dir.exists():
+            return 0
+        total = 0
+        seen: set[str] = set()
+        for path in self.intraday_dir.rglob("*.parquet"):
+            if not path.is_file():
+                continue
+            key = str(path)
+            seen.add(key)
+            try:
+                st = path.stat()
+            except OSError:
+                continue
+            cached = self._intraday_row_count_cache.get(key)
+            if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+                total += cached[2]
+                continue
+            try:
+                num_rows = int(pq.read_metadata(path).num_rows)
+            except Exception:
+                continue
+            self._intraday_row_count_cache[key] = (st.st_mtime_ns, st.st_size, num_rows)
+            total += num_rows
+
+        if len(self._intraday_row_count_cache) > len(seen):
+            for stale_key in list(self._intraday_row_count_cache.keys()):
+                if stale_key not in seen:
+                    self._intraday_row_count_cache.pop(stale_key, None)
+        return total
 
     def kline_files(
         self,
@@ -296,3 +384,48 @@ class ParquetStore:
             table = pa.Table.from_pylist(rows, schema=_ADJ_SCHEMA)
             _atomic_write_table(table, part_path)
             return len(factors)
+
+    def save_intraday(self, bars: list[IntradayBar]) -> int:
+        """Upsert 1-minute intraday bars into per-day (`date=YYYY-MM-DD`) Parquet partitions."""
+        if not bars:
+            return 0
+
+        grouped: dict[date, list[IntradayBar]] = defaultdict(list)
+        for bar in bars:
+            grouped[bar.trade_date].append(bar)
+
+        with self._lock:
+            written = 0
+            for trade_dt, group in grouped.items():
+                part_path = self.intraday_dir / f"date={trade_dt.isoformat()}" / "data.parquet"
+                merged: dict[tuple[str, date, str], dict[str, Any]] = {}
+                if part_path.exists():
+                    existing_tbl = pq.read_table(part_path)
+                    for row in existing_tbl.to_pylist():
+                        key = (str(row["symbol"]), row["trade_date"], str(row["trade_time"]))
+                        merged[key] = row
+
+                for bar in group:
+                    key = (bar.symbol, bar.trade_date, bar.trade_time)
+                    merged[key] = {
+                        "symbol": bar.symbol,
+                        "trade_date": bar.trade_date,
+                        "trade_time": bar.trade_time,
+                        "price": bar.price,
+                        "avg_price": bar.avg_price,
+                        "prev_close": bar.prev_close,
+                        "volume": bar.volume,
+                        "amount": bar.amount,
+                        "pct_change": bar.pct_change,
+                        "source": bar.source,
+                    }
+                    written += 1
+
+                rows = sorted(
+                    merged.values(),
+                    key=lambda r: (str(r["symbol"]), r["trade_date"], str(r["trade_time"])),
+                )
+                table = pa.Table.from_pylist(rows, schema=_INTRADAY_SCHEMA)
+                _atomic_write_table(table, part_path, row_group_size=_KLINE_ROW_GROUP_SIZE)
+
+            return written
