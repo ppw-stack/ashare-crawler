@@ -13,7 +13,12 @@ from ashare_crawler.models.market import (
     KlinePeriod,
     RealtimeQuote,
 )
-from ashare_crawler.providers.base import AuthRequiredError, BaseProvider, ProviderCapabilities
+from ashare_crawler.providers.base import (
+    AuthRequiredError,
+    BaseProvider,
+    ProviderCapabilities,
+    ProviderError,
+)
 from ashare_crawler.providers.router import FailoverRouter
 from ashare_crawler.services.sync_service import SyncService
 from ashare_crawler.storage.duckdb_store import DuckDBStore
@@ -562,6 +567,34 @@ async def test_sync_intraday_stops_early_when_provider_is_cooling_down(tmp_path)
         job = db_store.query_jobs()[0]
         assert "aborted early" in job["message"]
         assert "skipped=" in job["message"]
+    finally:
+        db_store.close()
+        await _aclose(service)
+
+
+@pytest.mark.asyncio
+async def test_sync_intraday_waits_out_transient_cooldown_and_resumes(tmp_path):
+    calls: list[str] = []
+
+    async def fetch(symbol: str) -> list[IntradayBar]:
+        calls.append(symbol)
+        # First 3 requests fail with transient 502 to trip the circuit breaker;
+        # after the brief cooldown expires, subsequent requests succeed.
+        if len(calls) <= 3:
+            raise ProviderError("THS request failed (502)")
+        return [_bar(symbol)]
+
+    _, db_store, service, _ = _intraday_service(tmp_path, fetch)
+    service.router.cooldown_seconds = 0.05
+    service.router.max_cooldown_seconds = 0.05
+    service.max_concurrency = 1
+    try:
+        res = await service.sync_intraday(symbols=[f"{i:06d}.SH" for i in range(6)])
+        assert res["failed"] == 3
+        assert res["completed"] == 3
+        assert res["skipped"] == 0
+        assert res["status"] == "partial"
+        assert len(calls) == 6
     finally:
         db_store.close()
         await _aclose(service)

@@ -36,6 +36,7 @@ class ProviderHealth:
     consecutive_failures: int = 0
     breaker_trips: int = 0
     cooldown_until: float = 0.0
+    auth_blocked: bool = False
     last_error: str | None = None
     last_success_at: float | None = None
 
@@ -185,6 +186,7 @@ class FailoverRouter:
                 stat.consecutive_failures = 0
                 stat.breaker_trips = 0
                 stat.cooldown_until = 0.0
+                stat.auth_blocked = False
                 stat.last_error = None
                 stat.last_success_at = time.monotonic()
                 return result
@@ -196,6 +198,7 @@ class FailoverRouter:
             except AuthRequiredError as exc:
                 stat.failure_count += 1
                 stat.consecutive_failures += 1
+                stat.auth_blocked = True
                 stat.last_error = str(exc)
                 stat.cooldown_until = time.monotonic() + self.cooldown_seconds * 5
                 logger.warning(f"Provider {name} auth unavailable, cooling down: {exc}")

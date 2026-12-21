@@ -1,6 +1,7 @@
 import io
 import zipfile
 from datetime import date, timedelta
+from unittest.mock import patch
 
 import httpx
 import pytest
@@ -1411,3 +1412,108 @@ async def test_ths_fetch_intraday_stock_and_boards():
             # A market suffix that disagrees with the code must not be stored as-is.
             with pytest.raises(UnsupportedProviderError):
                 await ths.fetch_intraday("600519.SZ")
+
+
+@pytest.mark.asyncio
+async def test_ths_retries_transient_gateway_and_transport_errors():
+    payload = (
+        'quotebridge_v6_time_hs_600519_last({"hs_600519":{"date":"20261221","pre":"1500.00",'
+        '"data":"0930,1505.00,100000.0,1505.00,100"}})'
+    )
+    with respx.mock(assert_all_called=True) as mock:
+        route = mock.get("https://d.10jqka.com.cn/v6/time/hs_600519/last.js").mock(
+            side_effect=[
+                httpx.Response(502, text="Bad Gateway"),
+                httpx.ConnectError("reset by peer"),
+                httpx.Response(504, text="Gateway Timeout"),
+                httpx.Response(200, text=payload),
+            ]
+        )
+        auth_route = mock.get("https://d.10jqka.com.cn/v6/time/hs_000001/last.js").mock(
+            return_value=httpx.Response(403, text="Forbidden")
+        )
+        async with httpx.AsyncClient() as client:
+            ths = THSProvider(
+                client=client,
+                rate_per_sec=100.0,
+                max_retries=3,
+                retry_backoff=0.0,
+            )
+            bars = await ths.fetch_intraday("600519.SH")
+            assert len(bars) == 1
+            assert route.call_count == 4
+
+            # 403 must not be retried.
+            with pytest.raises(AuthRequiredError):
+                await ths.fetch_intraday("000001.SZ")
+            assert auth_route.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_ths_logs_each_retry_and_final_failure():
+    url = "https://d.10jqka.com.cn/v6/time/hs_600519/last.js"
+    with respx.mock(assert_all_called=True) as mock:
+        # Three attempts, all failing: one retry is logged, then the final failure.
+        route = mock.get(url).mock(
+            side_effect=[
+                httpx.Response(502, text="Bad Gateway"),
+                httpx.Response(502, text="Bad Gateway"),
+                httpx.Response(504, text="Gateway Timeout"),
+            ]
+        )
+        async with httpx.AsyncClient() as client:
+            ths = THSProvider(
+                client=client,
+                rate_per_sec=100.0,
+                max_retries=2,
+                retry_backoff=0.0,
+            )
+            with (
+                patch("ashare_crawler.providers.ths.logger") as ths_logger,
+                pytest.raises(ProviderError),
+            ):
+                await ths.fetch_intraday("600519.SH")
+            # Every attempt but the last is logged as a warning before it is retried; the
+            # final 5xx is logged with its traceback when it is handed back to the caller.
+            assert [c.args[0] for c in ths_logger.warning.call_args_list] == [
+                f"THS request got 502, retrying (retry 1/2, backoff=0.0s): {url}",
+                f"THS request got 502, retrying (retry 2/2, backoff=0.0s): {url}",
+            ]
+            ths_logger.exception.assert_called_once_with(
+                f"THS request got 504, retries exhausted (2): {url}"
+            )
+            assert route.call_count == 3
+
+
+@pytest.mark.asyncio
+async def test_ths_logs_retries_and_failure_for_transport_errors():
+    url = "https://d.10jqka.com.cn/v6/time/hs_600519/last.js"
+    with respx.mock(assert_all_called=True) as mock:
+        # A timeout is retried, then a transport error exhausts the retries.
+        route = mock.get(url).mock(
+            side_effect=[
+                httpx.ReadTimeout("timed out"),
+                httpx.ConnectError("reset by peer"),
+                httpx.ConnectError("reset by peer"),
+            ]
+        )
+        async with httpx.AsyncClient() as client:
+            ths = THSProvider(
+                client=client,
+                rate_per_sec=100.0,
+                max_retries=2,
+                retry_backoff=0.0,
+            )
+            with (
+                patch("ashare_crawler.providers.ths.logger") as ths_logger,
+                pytest.raises(ProviderError, match="reset by peer"),
+            ):
+                await ths.fetch_intraday("600519.SH")
+            assert [c.args[0] for c in ths_logger.warning.call_args_list] == [
+                f"THS request timeout, retrying (retry 1/2, backoff=0.0s): {url}",
+                f"THS transport error, retrying (retry 2/2, backoff=0.0s): {url}: ConnectError: reset by peer",
+            ]
+            ths_logger.exception.assert_called_once_with(
+                f"THS transport error, retries exhausted (2): {url}: ConnectError: reset by peer"
+            )
+            assert route.call_count == 3
