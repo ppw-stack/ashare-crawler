@@ -1,5 +1,6 @@
 """Tonghuashun (同花顺) industry & concept board and board K-line provider."""
 
+import asyncio
 import json
 import re
 from datetime import date, datetime
@@ -37,6 +38,9 @@ _CLID_HEADER_RE = re.compile(r"<h3>[^<]*<span>(88\d{4})</span></h3>", re.IGNOREC
 _JSONP_RE = re.compile(r"\((\{.*\})\)\s*$", re.DOTALL)
 
 _HTTP_TIMEOUT = 10.0
+_RETRYABLE_STATUS_CODES = frozenset({502, 503, 504})
+_DEFAULT_MAX_RETRIES = 3
+_DEFAULT_RETRY_BACKOFF = 0.5
 
 _THS_PERIOD_MAP: dict[KlinePeriod, str] = {
     KlinePeriod.DAILY: "01",
@@ -227,9 +231,13 @@ class THSProvider(BaseProvider):
         client: httpx.AsyncClient,
         cookie: str | None = None,
         rate_per_sec: float = 4.0,
+        max_retries: int = _DEFAULT_MAX_RETRIES,
+        retry_backoff: float = _DEFAULT_RETRY_BACKOFF,
     ) -> None:
         super().__init__(client=client, rate_per_sec=rate_per_sec)
         self.cookie = cookie
+        self.max_retries = max(0, max_retries)
+        self.retry_backoff = max(0.0, retry_backoff)
         self._clid_cache: dict[str, str] = {}
 
     def _headers(self) -> dict[str, str]:
@@ -245,18 +253,34 @@ class THSProvider(BaseProvider):
         return headers
 
     async def _get(self, url: str) -> httpx.Response:
-        """GET a THS URL with timeout, mapping transport failures to ProviderError.
+        """GET a THS URL with timeout and bounded retries on transient gateway/transport errors.
+
+        Retries only HTTP 502/503/504, timeouts, and transport failures (never 401/403/404).
 
         Raises:
-            ProviderError: On timeout or transport-level failure.
+            ProviderError: On timeout or transport-level failure after retries are exhausted.
         """
-        await self.limiter.acquire()
-        try:
-            return await self.client.get(url, headers=self._headers(), timeout=_HTTP_TIMEOUT)
-        except httpx.TimeoutException as exc:
-            raise ProviderError(f"THS request timeout: {url}") from exc
-        except httpx.TransportError as exc:
-            raise ProviderError(f"THS request failed: {url}: {exc}") from exc
+        for attempt in range(self.max_retries + 1):
+            await self.limiter.acquire()
+            try:
+                resp = await self.client.get(url, headers=self._headers(), timeout=_HTTP_TIMEOUT)
+            except httpx.TimeoutException as exc:
+                if attempt < self.max_retries:
+                    await asyncio.sleep(self.retry_backoff * (2**attempt))
+                    continue
+                raise ProviderError(f"THS request timeout: {url}") from exc
+            except httpx.TransportError as exc:
+                if attempt < self.max_retries:
+                    await asyncio.sleep(self.retry_backoff * (2**attempt))
+                    continue
+                raise ProviderError(f"THS request failed: {url}: {exc}") from exc
+
+            if resp.status_code in _RETRYABLE_STATUS_CODES and attempt < self.max_retries:
+                await asyncio.sleep(self.retry_backoff * (2**attempt))
+                continue
+            return resp
+
+        raise ProviderError(f"THS request failed: {url}")
 
     @staticmethod
     def _ensure_ok(resp: httpx.Response, url: str) -> None:

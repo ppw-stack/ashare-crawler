@@ -2,6 +2,7 @@
 
 import asyncio
 import inspect
+import time
 import uuid
 from datetime import date, timedelta
 from typing import Any
@@ -883,6 +884,7 @@ class SyncService:
 
         sem = asyncio.Semaphore(self.max_concurrency)
         flush_lock = asyncio.Lock()
+        cooldown_lock = asyncio.Lock()
         pending_bars: list[IntradayBar] = []
         pending_symbols = 0
         completed = 0
@@ -890,25 +892,63 @@ class SyncService:
         bars_written = 0
         errors: list[str] = []
         batch_limit = max(1, flush_batch_size)
-        # Set once no intraday provider is available any more (all in circuit-breaker
-        # cooldown, e.g. after THS answers 401/403). Remaining targets are then skipped
-        # without hitting upstream one by one.
+        # Set once no intraday provider is available any more (all auth-blocked, e.g.
+        # after THS answers 401/403, or transient cooldown waits are exhausted).
+        # Remaining targets are then skipped without hitting upstream one by one.
         fatal_error: Exception | None = None
+        cooldown_waits = 0
+        max_cooldown_waits = 5
         # Set once an intermediate Parquet write failed. Later flushes are skipped so a
         # persistent storage error does not rewrite the day partition once per symbol;
         # the buffered bars are retried once by the final flush.
         storage_error: Exception | None = None
         skipped = 0
 
-        def _abort_after() -> bool:
-            """Whether every provider supporting ``intraday`` is in circuit-breaker cooldown."""
-            candidates = [
+        def _intraday_candidates() -> list[str]:
+            return [
                 name
                 for name in self.router.priorities.get("intraday", [])
                 if name in self.router.providers
                 and getattr(self.router.providers[name].capabilities, "intraday", False)
             ]
+
+        def _all_cooling(candidates: list[str]) -> bool:
             return bool(candidates) and all(self.router.health[name].is_open for name in candidates)
+
+        def _all_auth_blocked(candidates: list[str]) -> bool:
+            return bool(candidates) and all(
+                self.router.health[name].is_open and self.router.health[name].auth_blocked
+                for name in candidates
+            )
+
+        async def _handle_cooldown(exc: Exception) -> None:
+            """Abort on auth blocks; otherwise wait out a bounded number of transient cooldowns."""
+            nonlocal fatal_error, cooldown_waits
+            candidates = _intraday_candidates()
+            if not _all_cooling(candidates):
+                return
+            if _all_auth_blocked(candidates):
+                fatal_error = exc
+                return
+            async with cooldown_lock:
+                if fatal_error is not None or not _all_cooling(candidates):
+                    return
+                if _all_auth_blocked(candidates) or cooldown_waits >= max_cooldown_waits:
+                    fatal_error = exc
+                    return
+                now = time.monotonic()
+                wait_sec = min(
+                    max(0.0, self.router.health[name].cooldown_until - now)
+                    for name in candidates
+                )
+                cooldown_waits += 1
+                if wait_sec > 0:
+                    logger.warning(
+                        f"All intraday providers in transient cooldown; "
+                        f"waiting {wait_sec:.1f}s before resuming "
+                        f"(wait {cooldown_waits}/{max_cooldown_waits})"
+                    )
+                    await asyncio.sleep(wait_sec)
 
         async def _flush(final: bool = False) -> None:
             """Merge buffered bars into Parquet; the buffer is cleared only after a successful write."""
@@ -972,8 +1012,7 @@ class SyncService:
                     failed += 1
                     errors.append(f"{target}: {exc}")
                     logger.warning(f"Failed intraday sync for {target}: {exc}")
-                    if _abort_after():
-                        fatal_error = exc
+                    await _handle_cooldown(exc)
                     return
 
             if bars:

@@ -1411,3 +1411,38 @@ async def test_ths_fetch_intraday_stock_and_boards():
             # A market suffix that disagrees with the code must not be stored as-is.
             with pytest.raises(UnsupportedProviderError):
                 await ths.fetch_intraday("600519.SZ")
+
+
+@pytest.mark.asyncio
+async def test_ths_retries_transient_gateway_and_transport_errors():
+    payload = (
+        'quotebridge_v6_time_hs_600519_last({"hs_600519":{"date":"20261221","pre":"1500.00",'
+        '"data":"0930,1505.00,100000.0,1505.00,100"}})'
+    )
+    with respx.mock(assert_all_called=True) as mock:
+        route = mock.get("https://d.10jqka.com.cn/v6/time/hs_600519/last.js").mock(
+            side_effect=[
+                httpx.Response(502, text="Bad Gateway"),
+                httpx.ConnectError("reset by peer"),
+                httpx.Response(504, text="Gateway Timeout"),
+                httpx.Response(200, text=payload),
+            ]
+        )
+        auth_route = mock.get("https://d.10jqka.com.cn/v6/time/hs_000001/last.js").mock(
+            return_value=httpx.Response(403, text="Forbidden")
+        )
+        async with httpx.AsyncClient() as client:
+            ths = THSProvider(
+                client=client,
+                rate_per_sec=100.0,
+                max_retries=3,
+                retry_backoff=0.0,
+            )
+            bars = await ths.fetch_intraday("600519.SH")
+            assert len(bars) == 1
+            assert route.call_count == 4
+
+            # 403 must not be retried.
+            with pytest.raises(AuthRequiredError):
+                await ths.fetch_intraday("000001.SZ")
+            assert auth_route.call_count == 1
