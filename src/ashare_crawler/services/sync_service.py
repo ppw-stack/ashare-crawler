@@ -805,15 +805,28 @@ class SyncService:
         Per-target upstream failures are counted as ``failed`` and do not stop the run,
         except when every provider supporting ``intraday`` is in circuit-breaker
         cooldown (for example after THS returns 401/403): the remaining targets are then
-        skipped and counted as failed instead of being retried one by one.
+        skipped and reported as ``skipped``, not counted as ``failed``. After the first failed
+        intermediate Parquet write, later intermediate flushes are skipped, so a persistent
+        storage error does not trigger one partition rewrite per remaining symbol. Fetching
+        continues and the bars stay buffered until the final flush retries them once.
 
         ``flush_batch_size`` is the number of symbols buffered in memory before their
         bars are merged into the day's Parquet partition. Each flush rewrites that
         partition, so a larger value means fewer rewrites but a larger buffer
         (roughly 1.2 KB per bar, about 241 bars per symbol).
 
+        Returns:
+            A job summary with a ``skipped`` count of targets that were never requested
+            because the run had already stopped.
+
         Raises:
             ValueError: If any provided symbol or board code is invalid.
+            ProviderError: If the final Parquet write fails because the storage layer
+                raised a provider error.
+            TimeoutError: If the final Parquet write fails because the storage write
+                timed out.
+            OSError: If the final Parquet write fails (for example disk full or a
+                permission error).
         """
         targets: list[str] = []
         seen: set[str] = set()
@@ -865,6 +878,7 @@ class SyncService:
                 "bars_written": 0,
                 "completed": 0,
                 "failed": 0,
+                "skipped": 0,
             }
 
         sem = asyncio.Semaphore(self.max_concurrency)
@@ -877,9 +891,14 @@ class SyncService:
         errors: list[str] = []
         batch_limit = max(1, flush_batch_size)
         # Set once no intraday provider is available any more (all in circuit-breaker
-        # cooldown, e.g. after THS answers 401/403). Remaining targets are then counted
-        # as failed without hitting upstream one by one.
+        # cooldown, e.g. after THS answers 401/403). Remaining targets are then skipped
+        # without hitting upstream one by one.
         fatal_error: Exception | None = None
+        # Set once an intermediate Parquet write failed. Later flushes are skipped so a
+        # persistent storage error does not rewrite the day partition once per symbol;
+        # the buffered bars are retried once by the final flush.
+        storage_error: Exception | None = None
+        skipped = 0
 
         def _abort_after() -> bool:
             """Whether every provider supporting ``intraday`` is in circuit-breaker cooldown."""
@@ -893,31 +912,36 @@ class SyncService:
 
         async def _flush(final: bool = False) -> None:
             """Merge buffered bars into Parquet; the buffer is cleared only after a successful write."""
-            nonlocal pending_bars, pending_symbols, bars_written
+            nonlocal pending_bars, pending_symbols, bars_written, storage_error
             async with flush_lock:
+                if not pending_bars or (storage_error is not None and not final):
+                    return
+                # Swap the buffer under the lock: bars appended while this write is in
+                # flight land in the new list and are not dropped by the trim below.
                 batch = pending_bars
                 batch_symbols = pending_symbols
-            if not batch:
-                return
+                pending_bars = []
+                pending_symbols = 0
             try:
                 written = await asyncio.to_thread(self.parquet_store.save_intraday, batch)
-            except _INTRADAY_SYNC_ERRORS:
+            except _INTRADAY_SYNC_ERRORS as exc:
+                async with flush_lock:
+                    # Put the unwritten bars back in front of anything buffered meanwhile.
+                    pending_bars = batch + pending_bars
+                    pending_symbols += batch_symbols
                 if final:
                     raise
-                # Keep the bars buffered; the final flush retries them and reports the
-                # job as a storage error if writing still fails.
+                storage_error = exc
                 return
             async with flush_lock:
-                # Bars appended while this write was running stay buffered for the next flush.
-                pending_bars = pending_bars[len(batch) :]
-                pending_symbols -= batch_symbols
                 bars_written += written
 
         async def _sync_one(target: str) -> None:
-            nonlocal completed, failed, pending_symbols, fatal_error
+            nonlocal completed, failed, skipped, pending_symbols, fatal_error
             async with sem:
                 if fatal_error is not None:
-                    failed += 1
+                    # Never requested, so it is not a request failure.
+                    skipped += 1
                     return
                 try:
                     bars = await self.router.execute(
@@ -967,14 +991,16 @@ class SyncService:
                 status="partial" if bars_written > 0 else "failed",
                 completed_items=completed,
                 failed_items=failed,
-                message=f"bars={bars_written}, ok={completed}, failed={failed} | storage error: {exc}",
+                message=f"bars={bars_written}, ok={completed}, failed={failed}, skipped={skipped} | storage error: {exc}",
                 finished=True,
             )
             raise
         self.duckdb_store.refresh_views()
 
+        # Skipped targets were never requested, so they decide neither the status nor
+        # the `failed` count; they are reported separately.
         status = "completed" if failed == 0 else ("partial" if completed > 0 else "failed")
-        msg = f"bars={bars_written}, ok={completed}, failed={failed}"
+        msg = f"bars={bars_written}, ok={completed}, failed={failed}, skipped={skipped}"
         if errors:
             msg += f" | {'; '.join(errors[:3])}"
         if fatal_error is not None:
@@ -994,4 +1020,5 @@ class SyncService:
             "bars_written": bars_written,
             "completed": completed,
             "failed": failed,
+            "skipped": skipped,
         }

@@ -23,6 +23,7 @@ from ashare_crawler.providers import (
     EastmoneyProvider,
     ExchangeProvider,
     FailoverRouter,
+    ProviderError,
     SinaProvider,
     TencentProvider,
     THSProvider,
@@ -262,12 +263,20 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         if refresh:
-            result = await _c().sync_service.sync_intraday(
-                symbols=[norm_symbol],
-                preferred_provider=provider,
-            )
+            # `sync_intraday` only raises for an invalid board code or a failed Parquet write;
+            # both are upstream/storage failures of this request, so they map to 502.
+            try:
+                result = await _c().sync_service.sync_intraday(
+                    symbols=[norm_symbol],
+                    preferred_provider=provider,
+                )
+            except (ProviderError, TimeoutError, OSError, ValueError) as exc:
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
             if result["status"] != "completed":
-                raise HTTPException(status_code=502, detail=result)
+                raise HTTPException(
+                    status_code=502,
+                    detail={"job_id": result["job_id"], "status": result["status"]},
+                )
 
         bars = await asyncio.to_thread(
             _c().duckdb_store.query_intraday,

@@ -452,7 +452,15 @@ def test_intraday_api_query_and_trigger(tmp_path):
             container.sync_service.sync_intraday = sync
             failed = client.get("/api/intraday?symbol=600519.SH&refresh=true")
             assert failed.status_code == 502
-            assert failed.json()["detail"]["status"] == "failed"
+            assert failed.json()["detail"] == {"job_id": "intraday-x", "status": "failed"}
+
+            # An error raised by the sync (e.g. a failed Parquet write) is also a 502, not a 500.
+            sync.reset_mock()
+            sync.side_effect = OSError("disk full")
+            raised = client.get("/api/intraday?symbol=600519.SH&refresh=true")
+            assert raised.status_code == 502
+            assert raised.json()["detail"] == "disk full"
+            sync.side_effect = None
 
             # `symbols` has a default for other actions; unset, include_stocks must be honoured.
             sync.reset_mock()

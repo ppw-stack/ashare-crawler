@@ -362,8 +362,16 @@ def _intraday_service(tmp_path, fetch):
 
     pq_store = ParquetStore(tmp_path / "parquet")
     db_store = DuckDBStore(tmp_path / "ashare.duckdb", pq_store)
-    router = FailoverRouter(providers={"ths": _Provider(client=httpx.AsyncClient())})
-    return pq_store, db_store, SyncService(router=router, parquet_store=pq_store, duckdb_store=db_store)
+    client = httpx.AsyncClient()
+    router = FailoverRouter(providers={"ths": _Provider(client=client)})
+    service = SyncService(router=router, parquet_store=pq_store, duckdb_store=db_store)
+    return pq_store, db_store, service, client
+
+
+async def _aclose(service) -> None:
+    """Release the HTTP client behind the service's providers."""
+    for provider in service.router.providers.values():
+        await provider.client.aclose()
 
 
 @pytest.mark.asyncio
@@ -373,7 +381,7 @@ async def test_sync_intraday_flush_keeps_bars_when_write_fails(tmp_path):
     async def fetch(symbol: str) -> list[IntradayBar]:
         return [_bar(symbol)]
 
-    pq_store, db_store, service = _intraday_service(tmp_path, fetch)
+    pq_store, db_store, service, _ = _intraday_service(tmp_path, fetch)
     original = pq_store.save_intraday
 
     def flaky_save(bars):
@@ -393,6 +401,7 @@ async def test_sync_intraday_flush_keeps_bars_when_write_fails(tmp_path):
         assert db_store.query_jobs()[0]["status"] == "completed"
     finally:
         db_store.close()
+        await _aclose(service)
 
 
 @pytest.mark.asyncio
@@ -400,7 +409,7 @@ async def test_sync_intraday_marks_job_finished_when_final_flush_fails(tmp_path)
     async def fetch(symbol: str) -> list[IntradayBar]:
         return [_bar(symbol)]
 
-    pq_store, db_store, service = _intraday_service(tmp_path, fetch)
+    pq_store, db_store, service, _ = _intraday_service(tmp_path, fetch)
 
     def failing_save(bars):
         raise OSError("disk full")
@@ -416,6 +425,70 @@ async def test_sync_intraday_marks_job_finished_when_final_flush_fails(tmp_path)
         assert "storage error" in job["message"]
     finally:
         db_store.close()
+        await _aclose(service)
+
+
+@pytest.mark.asyncio
+async def test_sync_intraday_does_not_drop_bars_appended_during_flush(tmp_path):
+    """Bars buffered while a flush is writing must survive that flush's buffer trim."""
+
+    async def fetch(symbol: str) -> list[IntradayBar]:
+        return [_bar(symbol)]
+
+    pq_store, db_store, service, _ = _intraday_service(tmp_path, fetch)
+    original = pq_store.save_intraday
+    first_write_started = asyncio.Event()
+
+    def slow_first_save(bars):
+        first_write_started.set()
+        return original(bars)
+
+    pq_store.save_intraday = slow_first_save
+    try:
+        # One symbol per flush, so the first flush starts while 600519 is still pending.
+        run = asyncio.create_task(
+            service.sync_intraday(symbols=["000001.SZ", "600519.SH"], flush_batch_size=1)
+        )
+        await asyncio.wait_for(first_write_started.wait(), timeout=5)
+        res = await asyncio.wait_for(run, timeout=5)
+
+        assert res["bars_written"] == 2
+        assert len(db_store.query_intraday("000001.SZ")) == 1
+        assert len(db_store.query_intraday("600519.SH")) == 1
+    finally:
+        db_store.close()
+        await _aclose(service)
+
+
+@pytest.mark.asyncio
+async def test_sync_intraday_stops_flushing_after_storage_error(tmp_path):
+    """A failed intermediate write must not be retried once per remaining symbol."""
+    writes = []
+
+    async def fetch(symbol: str) -> list[IntradayBar]:
+        return [_bar(symbol)]
+
+    pq_store, db_store, service, _ = _intraday_service(tmp_path, fetch)
+
+    def failing_save(bars):
+        writes.append(len(bars))
+        raise OSError("disk full")
+
+    pq_store.save_intraday = failing_save
+    try:
+        with pytest.raises(OSError):
+            await service.sync_intraday(
+                symbols=[f"{i:06d}.SH" for i in range(50)], flush_batch_size=1
+            )
+
+        # The first flush, then only the single retry by the final flush.
+        assert len(writes) == 2
+        job = db_store.query_jobs()[0]
+        assert job["status"] == "failed"
+        assert "storage error" in job["message"]
+    finally:
+        db_store.close()
+        await _aclose(service)
 
 
 @pytest.mark.asyncio
@@ -426,15 +499,22 @@ async def test_sync_intraday_stops_early_when_provider_is_cooling_down(tmp_path)
         calls.append(symbol)
         raise AuthRequiredError("THS blocked intraday request (403)")
 
-    _, _, service = _intraday_service(tmp_path, fetch)
-    res = await service.sync_intraday(symbols=[f"{i:06d}.SH" for i in range(50)])
+    _, db_store, service, _ = _intraday_service(tmp_path, fetch)
+    try:
+        res = await service.sync_intraday(symbols=[f"{i:06d}.SH" for i in range(50)])
 
-    # Once the breaker trips the remaining targets are skipped instead of retried.
-    assert len(calls) < 50
-    assert res["failed"] == 50
-    assert res["status"] == "failed"
-    assert "aborted early" in service.duckdb_store.query_jobs()[0]["message"]
-    service.duckdb_store.close()
+        # Once the breaker trips the remaining targets are skipped instead of retried,
+        # and reported as `skipped` rather than as failed requests.
+        assert len(calls) < 50
+        assert res["failed"] == len(calls)
+        assert res["skipped"] == 50 - len(calls)
+        assert res["status"] == "failed"
+        job = db_store.query_jobs()[0]
+        assert "aborted early" in job["message"]
+        assert "skipped=" in job["message"]
+    finally:
+        db_store.close()
+        await _aclose(service)
 
 
 @pytest.mark.asyncio
@@ -442,7 +522,7 @@ async def test_sync_intraday_propagates_unexpected_storage_errors(tmp_path):
     async def fetch(symbol: str) -> list[IntradayBar]:
         return [_bar(symbol)]
 
-    pq_store, db_store, service = _intraday_service(tmp_path, fetch)
+    pq_store, db_store, service, _ = _intraday_service(tmp_path, fetch)
 
     def broken_save(bars):
         raise TypeError("programming error in storage")
@@ -455,3 +535,4 @@ async def test_sync_intraday_propagates_unexpected_storage_errors(tmp_path):
         assert db_store.query_jobs()[0]["status"] == "running"
     finally:
         db_store.close()
+        await _aclose(service)
