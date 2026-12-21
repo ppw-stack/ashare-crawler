@@ -115,7 +115,7 @@
   <main id="view-scraping" class="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-5 space-y-5">
 
     <!-- Section 1: Storage KPI Strip -->
-    <section aria-label="存储引擎概览" class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+    <section aria-label="存储引擎概览" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
       <div class="bg-surface-container-lowest border border-outline-variant rounded-xl p-4 shadow-sm hover:border-outline transition-colors">
         <div class="flex items-center justify-between mb-1.5">
           <span class="text-[12px] font-semibold text-on-surface-variant">股票池数量</span>
@@ -138,6 +138,18 @@
           <span class="text-[12px] text-on-surface-variant">条</span>
         </div>
         <p class="text-[11px] text-on-surface-variant mt-1 font-mono truncate" id="stat-parquet-dir">Parquet 分区存储</p>
+      </div>
+
+      <div class="bg-surface-container-lowest border border-outline-variant rounded-xl p-4 shadow-sm hover:border-outline transition-colors">
+        <div class="flex items-center justify-between mb-1.5">
+          <span class="text-[12px] font-semibold text-on-surface-variant">Parquet 分时条数</span>
+          <span class="material-symbols-outlined text-primary-container">show_chart</span>
+        </div>
+        <div class="flex items-baseline gap-1.5">
+          <span class="font-mono text-[24px] font-semibold text-on-surface tabular-nums" id="stat-intraday">-</span>
+          <span class="text-[12px] text-on-surface-variant">条</span>
+        </div>
+        <p class="text-[11px] text-on-surface-variant mt-1">1 分钟分时 Parquet 分区</p>
       </div>
 
       <div class="bg-surface-container-lowest border border-outline-variant rounded-xl p-4 shadow-sm hover:border-outline transition-colors">
@@ -196,9 +208,11 @@
         <!-- Action Pills -->
         <div>
           <label class="block text-[11px] font-semibold text-on-surface-variant mb-1.5">任务类型</label>
-          <div class="grid grid-cols-2 sm:grid-cols-5 gap-1.5 bg-surface-container-low p-1 rounded-lg border border-outline-variant" id="sync-action-group">
+          <div class="grid grid-cols-2 sm:grid-cols-3 gap-1.5 bg-surface-container-low p-1 rounded-lg border border-outline-variant" id="sync-action-group">
             <button type="button" data-action="kline" onclick="selectSyncAction('kline')"
               class="sync-action-btn py-1.5 px-2 rounded-md text-[12px] font-semibold bg-surface-container-lowest text-primary shadow-sm transition-all">K线数据</button>
+            <button type="button" data-action="intraday" onclick="selectSyncAction('intraday')"
+              class="sync-action-btn py-1.5 px-2 rounded-md text-[12px] font-medium text-on-surface-variant hover:text-on-surface transition-all">分时数据</button>
             <button type="button" data-action="board_kline" onclick="selectSyncAction('board_kline')"
               class="sync-action-btn py-1.5 px-2 rounded-md text-[12px] font-medium text-on-surface-variant hover:text-on-surface transition-all">板块K线</button>
             <button type="button" data-action="stock_list" onclick="selectSyncAction('stock_list')"
@@ -463,7 +477,7 @@
               <button onclick="syncCurrentSymbolKline()" id="btn-sync-kline" type="button"
                 class="h-8 px-3 rounded-lg bg-primary-container hover:bg-primary text-on-primary text-[12px] font-medium flex items-center gap-1.5 active:scale-[0.98] transition shadow-sm">
                 <span class="material-symbols-outlined text-[15px]">sync</span>
-                <span>同步最新K线</span>
+                <span id="btn-sync-kline-label">同步最新K线</span>
               </button>
             </div>
           </div>
@@ -478,12 +492,25 @@
           <div class="flex flex-wrap items-center gap-2.5">
             <!-- Period Tabs -->
             <div class="inline-flex items-center bg-surface-container-low p-0.5 rounded-lg border border-outline-variant">
+              <button type="button" data-period="intraday" onclick="setKlinePeriod('intraday')" class="period-tab px-2.5 py-1 rounded text-[12px] font-medium text-on-surface-variant hover:text-on-surface">分时</button>
               <button type="button" data-period="1d" onclick="setKlinePeriod('1d')" class="period-tab px-2.5 py-1 rounded text-[12px] font-semibold bg-surface-container-lowest text-primary shadow-sm">日线</button>
               <button type="button" data-period="1w" onclick="setKlinePeriod('1w')" class="period-tab px-2.5 py-1 rounded text-[12px] font-medium text-on-surface-variant hover:text-on-surface">周线</button>
               <button type="button" data-period="1M" onclick="setKlinePeriod('1M')" class="period-tab px-2.5 py-1 rounded text-[12px] font-medium text-on-surface-variant hover:text-on-surface">月线</button>
             </div>
 
-            <!-- Adjust Pills (hidden for board indices) -->
+            <!-- Intraday Date Controls (shown only in intraday mode) -->
+            <div id="intraday-controls" class="hidden flex flex-wrap items-center gap-2">
+              <div class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-surface-container-low border border-outline-variant">
+                <span class="text-[11px] text-on-surface-variant">交易日</span>
+                <input id="intraday-date-picker" type="date" onchange="setIntradayDate(this.value)"
+                  class="bg-transparent font-mono text-[11px] text-on-surface focus:outline-none" />
+                <button type="button" onclick="setIntradayDate('')" title="切换为最新有数据的交易日"
+                  class="px-1.5 py-0.5 rounded text-[10px] font-medium text-primary hover:bg-primary-fixed/60 transition">最新</button>
+              </div>
+              <span id="intraday-date-badge" class="hidden font-mono text-[11px] text-on-surface-variant bg-surface-container-low px-2 py-1 rounded-md border border-outline-variant"></span>
+            </div>
+
+            <!-- Adjust Pills (hidden for board indices & intraday) -->
             <div id="kline-adjust-group" class="inline-flex items-center bg-surface-container-low p-0.5 rounded-lg border border-outline-variant">
               <button type="button" data-adjust="qfq" onclick="setKlineAdjust('qfq')" class="adjust-pill px-2.5 py-1 rounded text-[12px] font-semibold bg-surface-container-lowest text-primary shadow-sm">前复权 QFQ</button>
               <button type="button" data-adjust="hfq" onclick="setKlineAdjust('hfq')" class="adjust-pill px-2.5 py-1 rounded text-[12px] font-medium text-on-surface-variant hover:text-on-surface">后复权 HFQ</button>
@@ -492,7 +519,7 @@
             <span id="kline-board-badge" class="hidden inline-flex items-center px-2.5 py-1 rounded-lg bg-primary-fixed/50 text-primary text-[11px] font-medium border border-primary/20">板块指数 · 不复权</span>
 
             <!-- MA Toggles -->
-            <div class="flex items-center gap-1.5">
+            <div id="kline-ma-group" class="flex items-center gap-1.5">
               <button type="button" id="ma-toggle-5" onclick="toggleMA(5)"
                 class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-outline-variant bg-surface-container-low/70 font-mono text-[11px] font-medium text-on-surface transition">
                 <span class="w-2 h-2 rounded-full bg-[#2563eb]"></span>MA5
@@ -514,7 +541,7 @@
 
           <div class="flex items-center gap-2">
             <!-- Date Window Quick Zoom -->
-            <div class="inline-flex items-center bg-surface-container-low p-0.5 rounded-lg border border-outline-variant">
+            <div id="kline-window-group" class="inline-flex items-center bg-surface-container-low p-0.5 rounded-lg border border-outline-variant">
               <button type="button" data-window="3m" onclick="setChartWindow('3m')" class="window-pill px-2 py-1 rounded text-[11px] font-medium text-on-surface-variant hover:text-on-surface">近3月</button>
               <button type="button" data-window="6m" onclick="setChartWindow('6m')" class="window-pill px-2 py-1 rounded text-[11px] font-semibold bg-surface-container-lowest text-primary shadow-sm">近6月</button>
               <button type="button" data-window="1y" onclick="setChartWindow('1y')" class="window-pill px-2 py-1 rounded text-[11px] font-medium text-on-surface-variant hover:text-on-surface">近1年</button>
@@ -546,15 +573,15 @@
             <button type="button" onclick="syncCurrentSymbolKline()"
               class="mt-1 h-8 px-4 rounded-lg bg-primary-container hover:bg-primary text-on-primary text-[12px] font-medium flex items-center gap-1.5 shadow-sm transition">
               <span class="material-symbols-outlined text-[15px]">sync</span>
-              <span>立即同步该标的 K 线</span>
+              <span id="chart-empty-cta-label">立即同步该标的 K 线</span>
             </button>
           </div>
         </div>
 
-        <!-- Optional Collapsible OHLCV Raw Data Table -->
+        <!-- Optional Collapsible OHLCV / Intraday Raw Data Table -->
         <div id="kline-table-wrapper" class="hidden border-t border-outline-variant pt-3">
           <div class="overflow-x-auto max-h-72">
-            <table class="w-full text-[12px] text-right font-mono tabular-nums">
+            <table id="kline-data-table" class="w-full text-[12px] text-right font-mono tabular-nums">
               <thead class="text-[11px] text-on-surface-variant border-b border-outline-variant sticky top-0 bg-surface-container-low">
                 <tr>
                   <th onclick="toggleTableSort('kline', 'trade_date')" class="py-2 px-2 text-left font-sans cursor-pointer select-none hover:text-on-surface">日期<span data-sort="kline:trade_date" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
@@ -572,6 +599,22 @@
                 </tr>
               </thead>
               <tbody id="kline-tbody" class="divide-y divide-outline-variant/60"></tbody>
+            </table>
+            <table id="intraday-data-table" class="hidden w-full text-[12px] text-right font-mono tabular-nums">
+              <thead class="text-[11px] text-on-surface-variant border-b border-outline-variant sticky top-0 bg-surface-container-low">
+                <tr>
+                  <th onclick="toggleTableSort('intraday', 'trade_date')" class="py-2 px-2 text-left font-sans cursor-pointer select-none hover:text-on-surface">日期<span data-sort="intraday:trade_date" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
+                  <th onclick="toggleTableSort('intraday', 'trade_time')" class="py-2 px-2 text-left font-sans cursor-pointer select-none hover:text-on-surface">时间<span data-sort="intraday:trade_time" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
+                  <th onclick="toggleTableSort('intraday', 'price')" class="py-2 px-2 font-sans cursor-pointer select-none hover:text-on-surface">价格<span data-sort="intraday:price" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
+                  <th onclick="toggleTableSort('intraday', 'avg_price')" class="py-2 px-2 text-[#f59e0b] font-sans cursor-pointer select-none hover:text-on-surface">均价<span data-sort="intraday:avg_price" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
+                  <th onclick="toggleTableSort('intraday', 'pct_change')" class="py-2 px-2 font-sans cursor-pointer select-none hover:text-on-surface">涨跌幅%<span data-sort="intraday:pct_change" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
+                  <th onclick="toggleTableSort('intraday', 'volume')" class="py-2 px-2 font-sans cursor-pointer select-none hover:text-on-surface">成交量<span data-sort="intraday:volume" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
+                  <th onclick="toggleTableSort('intraday', 'amount')" class="py-2 px-2 font-sans cursor-pointer select-none hover:text-on-surface">成交额<span data-sort="intraday:amount" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
+                  <th onclick="toggleTableSort('intraday', 'prev_close')" class="py-2 px-2 font-sans cursor-pointer select-none hover:text-on-surface">昨收<span data-sort="intraday:prev_close" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
+                  <th onclick="toggleTableSort('intraday', 'source')" class="py-2 px-2 text-left font-sans cursor-pointer select-none hover:text-on-surface">来源<span data-sort="intraday:source" class="ml-0.5 text-[10px] opacity-40">⇅</span></th>
+                </tr>
+              </thead>
+              <tbody id="intraday-tbody" class="divide-y divide-outline-variant/60"></tbody>
             </table>
           </div>
         </div>
@@ -643,6 +686,7 @@
     const CAP_LABELS = {
       stock_list: '股票池',
       kline: 'K线',
+      intraday: '分时',
       realtime: '实时',
       adj_factor: '复权',
       boards: '板块',
@@ -687,13 +731,20 @@
       chartWindow: '6m',
       maVisible: { 5: true, 10: true, 20: true, 60: true },
       klineItems: [],
-      klineByDate: {}
+      klineByDate: {},
+      intradayDate: '',
+      intradayResolvedDate: null,
+      intradayItems: [],
+      intradayByTime: {}
     };
 
     // TradingView Lightweight Charts handles
     let tvChart = null;
     let candleSeries = null;
     let volumeSeries = null;
+    let intradayPriceSeries = null;
+    let intradayAvgSeries = null;
+    let intradayPrevCloseLine = null;
     const maSeriesMap = {};
     let chartResizeObserver = null;
 
@@ -719,7 +770,7 @@
       if (n >= 1e4) return (n / 1e4).toFixed(1) + '万';
       return n.toFixed(0);
     };
-    const isBoardSymbol = (sym) => /^(?:90\.)?BK\d{4,}$/i.test(String(sym || '').trim());
+    const isBoardSymbol = (sym) => /^(?:(?:90\.)?BK\d{4,}|(?:ths_|bk_)\d{6})$/i.test(String(sym || '').trim());
     const marketName = (sym, market) => {
       const m = (market || (sym.includes('.') ? sym.split('.')[1] : '')).toUpperCase();
       if (m === 'INDUSTRY') return '行业板块';
@@ -784,6 +835,8 @@
         const s = data.storage || {};
         document.getElementById('stat-stocks').textContent = fmtInt(s.stock_count ?? 0);
         document.getElementById('stat-klines').textContent = fmtInt(s.kline_bar_count ?? 0);
+        const intraEl = document.getElementById('stat-intraday');
+        if (intraEl) intraEl.textContent = fmtInt(s.intraday_bar_count ?? 0);
         document.getElementById('stat-boards').textContent = fmtInt(s.board_count ?? 0);
         const sub = document.getElementById('stat-boards-sub');
         if (sub) {
@@ -803,12 +856,14 @@
       providers: { col: null, dir: 'desc' },
       jobs: { col: 'created_at', dir: 'desc' },
       kline: { col: 'trade_date', dir: 'desc' },
+      intraday: { col: 'trade_time', dir: 'desc' },
       boards: { col: 'pct_change', dir: 'desc' },
       heat: { col: 'rank', dir: 'asc' },
     };
     const tableCache = {
       providers: [],
       kline: [],
+      intraday: [],
       boards: [],
       heat: [],
     };
@@ -859,6 +914,7 @@
       if (tableKey === 'providers') renderProvidersTable();
       else if (tableKey === 'jobs') renderJobsTable();
       else if (tableKey === 'kline') renderKlineTable(tableCache.kline);
+      else if (tableKey === 'intraday') renderIntradayTable(tableCache.intraday);
       else if (tableKey === 'boards') renderBoardsTable();
       else if (tableKey === 'heat') renderHeatTable();
     }
@@ -925,7 +981,7 @@
           ? 'sync-action-btn py-1.5 px-2 rounded-md text-[12px] font-semibold bg-surface-container-lowest text-primary shadow-sm transition-all'
           : 'sync-action-btn py-1.5 px-2 rounded-md text-[12px] font-medium text-on-surface-variant hover:text-on-surface transition-all';
       });
-      const needsSymbols = action === 'kline';
+      const needsSymbols = action === 'kline' || action === 'intraday';
       const needsKline = action === 'kline' || action === 'board_kline';
       const needsBoard = action === 'boards' || action === 'board_members' || action === 'board_kline';
       document.getElementById('field-symbols').classList.toggle('hidden', !needsSymbols);
@@ -969,7 +1025,6 @@
 
       const payload = {
         action: state.syncAction,
-        symbols: symbols.length ? symbols : ['600519.SH', '000001.SZ'],
         periods: periods.length ? periods : ['1d'],
         start_date: startDate,
         end_date: endDate,
@@ -980,6 +1035,14 @@
         provider,
         background
       };
+      if (state.syncAction === 'intraday') {
+        const hasExplicitSymbols = symbols.length && !(symbols.length === 1 && symbols[0].toUpperCase() === 'ALL');
+        if (hasExplicitSymbols) {
+          payload.symbols = symbols;
+        }
+      } else {
+        payload.symbols = symbols.length ? symbols : ['600519.SH', '000001.SZ'];
+      }
 
       btn.disabled = true;
       btn.classList.add('opacity-70', 'cursor-wait');
@@ -1187,8 +1250,34 @@
         });
       });
 
+      // Intraday price area & average price overlays (hidden in K-line mode)
+      intradayPriceSeries = tvChart.addAreaSeries({
+        lineColor: '#2563eb',
+        topColor: 'rgba(37, 99, 235, 0.18)',
+        bottomColor: 'rgba(37, 99, 235, 0.01)',
+        lineWidth: 2,
+        visible: false
+      });
+      intradayAvgSeries = tvChart.addLineSeries({
+        color: '#f59e0b',
+        lineWidth: 1.5,
+        priceLineVisible: false,
+        lastValueVisible: false,
+        crosshairMarkerVisible: false,
+        visible: false
+      });
+
       // Live crosshair legend
       tvChart.subscribeCrosshairMove(param => {
+        if (state.klinePeriod === 'intraday') {
+          if (!param || !param.time) {
+            renderIntradayLegend(state.intradayItems[state.intradayItems.length - 1]);
+            return;
+          }
+          const bar = state.intradayByTime[param.time];
+          if (bar) renderIntradayLegend(bar);
+          return;
+        }
         if (!param || !param.time) {
           renderLegendForBar(state.klineItems[state.klineItems.length - 1]);
           return;
@@ -1590,17 +1679,283 @@
       await loadKlineAndQuote();
     }
 
+    function intradayBarTimestamp(bar) {
+      const dateParts = String(bar.trade_date || '').split('-').map(Number);
+      const timeParts = String(bar.trade_time || '').split(':').map(Number);
+      if (dateParts.length < 3 || timeParts.length < 2) return null;
+      const [y, m, d] = dateParts;
+      const [hh, mm] = timeParts;
+      if (!y || !m || !d || Number.isNaN(hh) || Number.isNaN(mm)) return null;
+      return Math.floor(Date.UTC(y, m - 1, d, hh, mm, 0) / 1000);
+    }
+
+    function renderIntradayLegend(bar) {
+      const el = document.getElementById('chart-legend');
+      if (!bar) {
+        el.innerHTML = '<span class="text-on-surface-variant">暂无分时数据</span>';
+        return;
+      }
+      const chgCls = pctColorClass(bar.pct_change);
+      el.innerHTML = `
+        <span class="font-semibold text-on-surface">${escapeHtml(bar.trade_date)} ${escapeHtml(bar.trade_time)}</span>
+        <span>现价 <strong class="${chgCls}">${fmtNum(bar.price)}</strong></span>
+        ${bar.avg_price != null ? `<span>均价 <strong class="text-[#f59e0b]">${fmtNum(bar.avg_price)}</strong></span>` : ''}
+        <span class="font-semibold ${chgCls}">${fmtSignedPct(bar.pct_change)}</span>
+        <span class="text-on-surface-variant">量 ${fmtVolume(bar.volume)}</span>
+        ${bar.amount != null && Number(bar.amount) > 0 ? `<span class="text-on-surface-variant">额 ${fmtAmount(bar.amount)}</span>` : ''}
+        ${bar.prev_close != null ? `<span class="text-on-surface-variant">昨收 ${fmtNum(bar.prev_close)}</span>` : ''}
+      `;
+    }
+
+    function clearIntradayPrevCloseLine() {
+      if (intradayPrevCloseLine && intradayPriceSeries && typeof intradayPriceSeries.removePriceLine === 'function') {
+        try {
+          intradayPriceSeries.removePriceLine(intradayPrevCloseLine);
+        } catch (_) {}
+      }
+      intradayPrevCloseLine = null;
+    }
+
+    function updateIntradayChartSeries(items) {
+      if (!tvChart || !intradayPriceSeries || !intradayAvgSeries) return;
+
+      // Clear all existing series data before switching time scale to numeric timestamps
+      if (volumeSeries) volumeSeries.setData([]);
+      if (candleSeries) {
+        candleSeries.setData([]);
+        candleSeries.applyOptions({ visible: false });
+      }
+      [5, 10, 20, 60].forEach(p => {
+        if (maSeriesMap[p]) {
+          maSeriesMap[p].setData([]);
+          maSeriesMap[p].applyOptions({ visible: false });
+        }
+      });
+
+      intradayPriceSeries.applyOptions({ visible: true });
+      intradayAvgSeries.applyOptions({ visible: true });
+      tvChart.timeScale().applyOptions({
+        timeVisible: true,
+        secondsVisible: false,
+        rightOffset: 4,
+        barSpacing: 4
+      });
+
+      const enriched = [];
+      for (const b of items || []) {
+        const ts = intradayBarTimestamp(b);
+        if (ts !== null) enriched.push({ ts, bar: b });
+      }
+      enriched.sort((a, b) => a.ts - b.ts);
+      const dedup = [];
+      for (const entry of enriched) {
+        if (!dedup.length || dedup[dedup.length - 1].ts !== entry.ts) dedup.push(entry);
+      }
+
+      intradayPriceSeries.setData(dedup.map(({ ts, bar }) => ({
+        time: ts,
+        value: Number(bar.price)
+      })));
+
+      intradayAvgSeries.setData(
+        dedup
+          .filter(({ bar }) => bar.avg_price !== null && bar.avg_price !== undefined)
+          .map(({ ts, bar }) => ({
+            time: ts,
+            value: Number(bar.avg_price)
+          }))
+      );
+
+      volumeSeries.setData(dedup.map(({ ts, bar }, idx) => {
+        const curPrice = Number(bar.price);
+        const refPrice = idx > 0
+          ? Number(dedup[idx - 1].bar.price)
+          : (bar.prev_close != null ? Number(bar.prev_close) : curPrice);
+        return {
+          time: ts,
+          value: Number(bar.volume || 0),
+          color: curPrice >= refPrice ? 'rgba(220, 38, 38, 0.38)' : 'rgba(22, 163, 74, 0.38)'
+        };
+      }));
+
+      clearIntradayPrevCloseLine();
+      const refPrevClose = dedup.length
+        ? (dedup[dedup.length - 1].bar.prev_close ?? dedup[0].bar.prev_close)
+        : null;
+      if (refPrevClose !== null && refPrevClose !== undefined && !Number.isNaN(Number(refPrevClose))) {
+        intradayPrevCloseLine = intradayPriceSeries.createPriceLine({
+          price: Number(refPrevClose),
+          color: '#94a3b8',
+          lineWidth: 1,
+          lineStyle: LightweightCharts.LineStyle.Dashed,
+          axisLabelVisible: true,
+          title: '昨收'
+        });
+      }
+
+      if (dedup.length) {
+        tvChart.timeScale().fitContent();
+      }
+    }
+
+    function updateQuoteHeaderFromIntraday(rt, items) {
+      if (!items || !items.length) {
+        updateQuoteHeader(rt, null);
+        return;
+      }
+      const first = items[0];
+      const last = items[items.length - 1];
+      const prices = items.map(b => Number(b.price)).filter(n => !Number.isNaN(n));
+      const high = prices.length ? Math.max(...prices) : Number(last.price);
+      const low = prices.length ? Math.min(...prices) : Number(last.price);
+      const totalVol = items.reduce((acc, b) => acc + Number(b.volume || 0), 0);
+      const totalAmt = items.reduce((acc, b) => acc + Number(b.amount || 0), 0);
+      const prev = last.prev_close ?? first.prev_close ?? null;
+      const closeVal = Number(last.price);
+      const chgAmt = prev != null ? closeVal - Number(prev) : null;
+      const pct = last.pct_change != null
+        ? Number(last.pct_change)
+        : (prev != null && Number(prev) > 0 ? ((closeVal - Number(prev)) / Number(prev)) * 100 : null);
+
+      const summaryBar = {
+        open: Number(first.price),
+        high,
+        low,
+        close: closeVal,
+        volume: totalVol,
+        amount: totalAmt,
+        pct_change: pct,
+        change_amount: chgAmt,
+        source: last.source,
+        trade_date: `${last.trade_date} ${last.trade_time}`
+      };
+      updateQuoteHeader(rt, summaryBar);
+    }
+
+    function setIntradayDate(val) {
+      state.intradayDate = (val || '').trim();
+      const picker = document.getElementById('intraday-date-picker');
+      if (picker) picker.value = state.intradayDate;
+      if (state.klinePeriod === 'intraday') {
+        return loadKlineAndQuote();
+      }
+      return Promise.resolve();
+    }
+
+    function renderIntradayTable(items) {
+      tableCache.intraday = items || [];
+      const tbody = document.getElementById('intraday-tbody');
+      if (!tbody) return;
+      const sorted = sortRows(tableCache.intraday, 'intraday').slice(0, 500);
+      updateSortIcons('intraday');
+      if (!sorted.length) {
+        tbody.innerHTML = '<tr><td colspan="9" class="py-4 text-center text-on-surface-variant">暂无分时数据</td></tr>';
+        return;
+      }
+      tbody.innerHTML = sorted.map(b => `
+        <tr class="hover:bg-surface-container-low/50">
+          <td class="py-1.5 px-2 text-left text-on-surface">${escapeHtml(b.trade_date)}</td>
+          <td class="py-1.5 px-2 text-left font-semibold text-on-surface">${escapeHtml(b.trade_time)}</td>
+          <td class="py-1.5 px-2 font-semibold ${pctColorClass(b.pct_change)}">${fmtNum(b.price)}</td>
+          <td class="py-1.5 px-2 text-[#f59e0b]">${fmtNum(b.avg_price)}</td>
+          <td class="py-1.5 px-2 font-semibold ${pctColorClass(b.pct_change)}">${fmtSignedPct(b.pct_change)}</td>
+          <td class="py-1.5 px-2 text-on-surface-variant">${fmtVolume(b.volume)}</td>
+          <td class="py-1.5 px-2 text-on-surface-variant">${b.amount != null && Number(b.amount) > 0 ? fmtAmount(b.amount) : '-'}</td>
+          <td class="py-1.5 px-2 text-on-surface-variant">${fmtNum(b.prev_close)}</td>
+          <td class="py-1.5 px-2 text-left text-on-surface-variant font-sans">${PROVIDER_LABELS[b.source] || escapeHtml(b.source)}</td>
+        </tr>
+      `).join('');
+    }
+
+    async function loadIntradayData(sym, meta, rt) {
+      const params = new URLSearchParams({ symbol: sym });
+      if (state.intradayDate) params.set('trade_date', state.intradayDate);
+
+      try {
+        const res = await fetch(`/api/intraday?${params.toString()}`);
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          const detail = typeof err.detail === 'string' ? err.detail : JSON.stringify(err.detail || '');
+          state.intradayItems = [];
+          state.intradayByTime = {};
+          state.intradayResolvedDate = null;
+          updateIntradayChartSeries([]);
+          showChartEmpty('分时查询失败', detail || `HTTP ${res.status}`);
+          updateQuoteHeader(rt, null);
+          renderIntradayTable([]);
+          return;
+        }
+
+        const data = await res.json();
+        const items = data.items || [];
+        state.intradayItems = items;
+        state.intradayResolvedDate = data.trade_date || (items.length ? items[items.length - 1].trade_date : null);
+        state.intradayByTime = {};
+        items.forEach(b => {
+          const ts = intradayBarTimestamp(b);
+          if (ts !== null) state.intradayByTime[ts] = b;
+        });
+
+        const badge = document.getElementById('intraday-date-badge');
+        if (badge) {
+          if (state.intradayResolvedDate) {
+            badge.textContent = `数据日期 ${state.intradayResolvedDate} · ${items.length} 条`;
+            badge.classList.remove('hidden');
+          } else {
+            badge.classList.add('hidden');
+          }
+        }
+
+        if (!items.length) {
+          updateIntradayChartSeries([]);
+          showChartEmpty(
+            `暂无 ${meta.name || sym} 本地分时数据`,
+            state.intradayDate
+              ? `日期 ${state.intradayDate} 暂无分时数据，可点击“最新”查看最近交易日或点击下方按钮同步最新分时。`
+              : `标的 ${sym} 尚未入库分时数据，点击下方按钮立即拉取最新交易日 1 分钟分时。`
+          );
+          updateQuoteHeader(rt, null);
+          renderIntradayTable([]);
+          return;
+        }
+
+        hideChartEmpty();
+        updateIntradayChartSeries(items);
+        renderIntradayLegend(items[items.length - 1]);
+        updateQuoteHeaderFromIntraday(rt, items);
+        renderIntradayTable(items);
+      } catch (err) {
+        showChartEmpty('网络异常', err.message);
+      }
+    }
+
     async function loadKlineAndQuote() {
       const sym = state.currentSymbol;
       const period = state.klinePeriod;
+      const isIntraday = period === 'intraday';
       const isBoard = isBoardSymbol(sym);
       const adjust = isBoard ? 'none' : state.klineAdjust;
 
-      // Toggle adjust pills vs board badge
+      // Toggle K-line vs Intraday toolbar controls & detail tables
       const adjGroup = document.getElementById('kline-adjust-group');
       const boardBadge = document.getElementById('kline-board-badge');
-      if (adjGroup) adjGroup.classList.toggle('hidden', isBoard);
-      if (boardBadge) boardBadge.classList.toggle('hidden', !isBoard);
+      const maGroup = document.getElementById('kline-ma-group');
+      const winGroup = document.getElementById('kline-window-group');
+      const intraControls = document.getElementById('intraday-controls');
+      const klineTable = document.getElementById('kline-data-table');
+      const intraTable = document.getElementById('intraday-data-table');
+      const syncLabel = document.getElementById('btn-sync-kline-label');
+      const emptyCtaLabel = document.getElementById('chart-empty-cta-label');
+
+      if (adjGroup) adjGroup.classList.toggle('hidden', isIntraday || isBoard);
+      if (boardBadge) boardBadge.classList.toggle('hidden', isIntraday || !isBoard);
+      if (maGroup) maGroup.classList.toggle('hidden', isIntraday);
+      if (winGroup) winGroup.classList.toggle('hidden', isIntraday);
+      if (intraControls) intraControls.classList.toggle('hidden', !isIntraday);
+      if (klineTable) klineTable.classList.toggle('hidden', isIntraday);
+      if (intraTable) intraTable.classList.toggle('hidden', !isIntraday);
+      if (syncLabel) syncLabel.textContent = isIntraday ? '同步最新分时' : '同步最新K线';
+      if (emptyCtaLabel) emptyCtaLabel.textContent = isIntraday ? '立即同步该标的分时' : '立即同步该标的 K 线';
 
       // Update basic header immediately
       const meta = state.currentStockMeta || {};
@@ -1614,6 +1969,11 @@
         indEl.classList.remove('hidden');
       } else {
         indEl.classList.add('hidden');
+      }
+
+      if (isIntraday) {
+        await loadIntradayData(sym, meta, rt);
+        return;
       }
 
       try {
@@ -1700,6 +2060,24 @@
 
     function updateChartSeries(items) {
       if (!tvChart || !candleSeries) return;
+
+      // Clear intraday & volume series before switching time scale back to date strings
+      clearIntradayPrevCloseLine();
+      if (volumeSeries) volumeSeries.setData([]);
+      if (intradayPriceSeries) {
+        intradayPriceSeries.setData([]);
+        intradayPriceSeries.applyOptions({ visible: false });
+      }
+      if (intradayAvgSeries) {
+        intradayAvgSeries.setData([]);
+        intradayAvgSeries.applyOptions({ visible: false });
+      }
+      candleSeries.applyOptions({ visible: true });
+      tvChart.timeScale().applyOptions({
+        timeVisible: false,
+        rightOffset: 6,
+        barSpacing: 8
+      });
 
       // Ensure strictly ascending unique trade_date for Lightweight Charts
       const sorted = items.slice().sort((a, b) => (a.trade_date > b.trade_date ? 1 : -1));
@@ -1873,7 +2251,31 @@
     async function syncCurrentSymbolKline() {
       const btn = document.getElementById('btn-sync-kline');
       btn.disabled = true;
+      const isIntraday = state.klinePeriod === 'intraday';
       const isBoard = isBoardSymbol(state.currentSymbol);
+
+      if (isIntraday) {
+        showKlineToast(`正在同步 ${state.currentSymbol} 最新分时数据...`, 'info');
+        try {
+          const res = await fetch(`/api/intraday?symbol=${encodeURIComponent(state.currentSymbol)}&refresh=true`);
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            const detail = typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail || `HTTP ${res.status}`);
+            throw new Error(detail);
+          }
+          state.intradayDate = '';
+          const picker = document.getElementById('intraday-date-picker');
+          if (picker) picker.value = '';
+          showKlineToast(`分时同步完成 (共 ${data.count ?? 0} 条${data.trade_date ? ' · ' + data.trade_date : ''})`, 'success');
+          await loadKlineAndQuote();
+        } catch (err) {
+          showKlineToast(`分时同步失败: ${err.message}`, 'error');
+        } finally {
+          btn.disabled = false;
+        }
+        return;
+      }
+
       showKlineToast(
         isBoard
           ? `正在同步板块 ${state.currentSymbol} (${state.klinePeriod}) K 线...`
@@ -2129,7 +2531,9 @@
             }
           }
           if (isBoardSymbol(val)) {
-            const normBk = val.replace(/^90\./, '');
+            const normBk = /^(?:THS_|BK_)\d{6}$/i.test(val)
+              ? `ths_${val.slice(-6)}`
+              : val.replace(/^90\./, '');
             selectBoard(normBk, { symbol: normBk, name: normBk, market: 'BOARD', isBoard: true });
             return;
           }
