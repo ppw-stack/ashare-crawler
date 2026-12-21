@@ -311,6 +311,164 @@ if (testCase === 'sidebar_fallback') {
     console.error(err);
     process.exit(1);
   });
+} else if (testCase === 'intraday_display') {
+  sandbox.URLSearchParams = URLSearchParams;
+  sandbox.LightweightCharts = { LineStyle: { Dashed: 2 } };
+  const calls = [];
+  const makeSeries = (name) => ({
+    data: [],
+    visible: true,
+    priceLines: [],
+    setData(d) {
+      this.data = d;
+      calls.push({ series: name, op: 'setData', len: d.length, firstTimeType: d.length ? typeof d[0].time : null });
+    },
+    applyOptions(opts) {
+      if (opts && 'visible' in opts) this.visible = opts.visible;
+      calls.push({ series: name, op: 'applyOptions', opts });
+    },
+    createPriceLine(opts) {
+      const line = { ...opts };
+      this.priceLines.push(line);
+      return line;
+    },
+    removePriceLine(line) {
+      this.priceLines = this.priceLines.filter(l => l !== line);
+    }
+  });
+  const tsCalls = [];
+  const mockCandle = makeSeries('candle');
+  const mockVolume = makeSeries('volume');
+  const mockIntraPrice = makeSeries('intradayPrice');
+  const mockIntraAvg = makeSeries('intradayAvg');
+  const mockMa5 = makeSeries('ma5');
+  const mockChart = {
+    timeScale() {
+      return {
+        applyOptions(o) { tsCalls.push({ op: 'applyOptions', o }); },
+        fitContent() { tsCalls.push({ op: 'fitContent' }); },
+        setVisibleRange() {}
+      };
+    }
+  };
+
+  const fetchedUrls = [];
+  sandbox.fetch = async (url) => {
+    fetchedUrls.push(url);
+    const u = new URL('http://localhost' + url);
+    if (u.pathname === '/api/health') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          status: 'ok',
+          storage: { stock_count: 10, kline_bar_count: 100, intraday_bar_count: 240, board_count: 5 }
+        })
+      };
+    }
+    if (u.pathname === '/api/intraday') {
+      if (u.searchParams.get('trade_date') === '2026-12-18') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ symbol: u.searchParams.get('symbol'), trade_date: '2026-12-18', count: 0, items: [] })
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          symbol: u.searchParams.get('symbol'),
+          trade_date: '2026-12-21',
+          count: 2,
+          items: [
+            { symbol: '600519.SH', trade_date: '2026-12-21', trade_time: '09:30', price: 1510.0, avg_price: 1510.0, prev_close: 1500.0, volume: 12000, amount: 18120000, pct_change: 0.67, source: 'ths' },
+            { symbol: '600519.SH', trade_date: '2026-12-21', trade_time: '09:31', price: 1515.0, avg_price: 1512.5, prev_close: 1500.0, volume: 15000, amount: 22725000, pct_change: 1.0, source: 'ths' }
+          ]
+        })
+      };
+    }
+    throw new Error('unexpected url: ' + url);
+  };
+
+  (async () => {
+    sandbox.__mocks = {
+      chart: mockChart,
+      candle: mockCandle,
+      volume: mockVolume,
+      intraPrice: mockIntraPrice,
+      intraAvg: mockIntraAvg,
+      ma5: mockMa5,
+    };
+    vm.runInContext(`
+      tvChart = __mocks.chart;
+      candleSeries = __mocks.candle;
+      volumeSeries = __mocks.volume;
+      intradayPriceSeries = __mocks.intraPrice;
+      intradayAvgSeries = __mocks.intraAvg;
+      maSeriesMap[5] = __mocks.ma5;
+    `, ctx);
+
+    await vm.runInContext(`loadHealth()`, ctx);
+    const statIntraday = getEl('stat-intraday').textContent;
+
+    await vm.runInContext(`
+      (async () => {
+        state.currentSymbol = '600519.SH';
+        state.currentStockMeta = { symbol: '600519.SH', name: '贵州茅台', market: 'SH', industry: '白酒' };
+        state.klinePeriod = 'intraday';
+        await loadKlineAndQuote();
+      })()
+    `, ctx);
+
+    const loaded = {
+      priceCount: mockIntraPrice.data.length,
+      avgCount: mockIntraAvg.data.length,
+      volCount: mockVolume.data.length,
+      firstTs: mockIntraPrice.data[0]?.time,
+      secondTs: mockIntraPrice.data[1]?.time,
+      prevCloseLines: mockIntraPrice.priceLines.length,
+      prevClosePrice: mockIntraPrice.priceLines[0]?.price,
+      candleVisible: mockCandle.visible,
+      intraVisible: mockIntraPrice.visible,
+      quotePrice: getEl('quote-price').textContent,
+      quoteHigh: getEl('quote-high').textContent,
+      quoteLow: getEl('quote-low').textContent,
+      quotePrev: getEl('quote-prev').textContent,
+      legendHtml: getEl('chart-legend').innerHTML,
+      tableHtml: getEl('intraday-tbody').innerHTML,
+      dateBadge: getEl('intraday-date-badge').textContent,
+      syncLabel: getEl('btn-sync-kline-label').textContent,
+    };
+
+    // Test date filter returning empty state
+    await vm.runInContext(`setIntradayDate('2026-12-18')`, ctx);
+    const emptyState = {
+      title: getEl('chart-empty-title').textContent,
+      desc: getEl('chart-empty-desc').textContent,
+    };
+
+    // Test manual intraday sync refreshes and clears date filter
+    await vm.runInContext(`syncCurrentSymbolKline()`, ctx);
+    const afterSync = {
+      intradayDate: vm.runInContext('state.intradayDate', ctx),
+      toast: getEl('kline-action-toast').textContent,
+      fetchedUrls,
+    };
+
+    const boardChecks = vm.runInContext(`({
+      em: isBoardSymbol('BK0477'),
+      emPref: isBoardSymbol('90.BK0477'),
+      ths: isBoardSymbol('ths_881155'),
+      bk: isBoardSymbol('bk_881155'),
+      stock: isBoardSymbol('600519.SH'),
+    })`, ctx);
+
+    console.log(JSON.stringify({ statIntraday, loaded, emptyState, afterSync, boardChecks, calls }));
+  })().catch(err => {
+    console.error(err);
+    process.exit(1);
+  });
 } else {
   throw new Error('Unknown testCase: ' + testCase);
 }
@@ -450,3 +608,46 @@ def test_sidebar_non_append_failure_clears_stale_cache_and_totals():
         assert result["countText"] == "-"
         assert "加载失败: network down" in result["html"]
         assert result["footer"] == ""
+
+
+def test_intraday_chart_display_date_filter_and_sync():
+    """验证分时图表渲染、日期筛选、空状态提示、手动刷新及板块代码识别。"""
+    out = _run_ui_case("intraday_display")
+    assert out["statIntraday"] == "240"
+
+    loaded = out["loaded"]
+    assert loaded["priceCount"] == 2
+    assert loaded["avgCount"] == 2
+    assert loaded["volCount"] == 2
+    # 2026-12-21 09:30 and 09:31 UTC timestamps are 60 seconds apart
+    assert loaded["secondTs"] - loaded["firstTs"] == 60
+    assert loaded["prevCloseLines"] == 1
+    assert loaded["prevClosePrice"] == 1500.0
+    assert loaded["candleVisible"] is False
+    assert loaded["intraVisible"] is True
+    assert loaded["quotePrice"] == "¥1,515.00"
+    assert loaded["quoteHigh"] == "1,515.00"
+    assert loaded["quoteLow"] == "1,510.00"
+    assert loaded["quotePrev"] == "1,500.00"
+    assert "09:31" in loaded["legendHtml"]
+    assert "1,512.50" in loaded["legendHtml"]
+    assert "09:30" in loaded["tableHtml"]
+    assert "同花顺" in loaded["tableHtml"]
+    assert "2026-12-21" in loaded["dateBadge"]
+    assert loaded["syncLabel"] == "同步最新分时"
+
+    assert "暂无 贵州茅台 本地分时数据" in out["emptyState"]["title"]
+    assert "2026-12-18" in out["emptyState"]["desc"]
+
+    after_sync = out["afterSync"]
+    assert after_sync["intradayDate"] == ""
+    assert "分时同步完成" in after_sync["toast"]
+    assert "/api/intraday?symbol=600519.SH&refresh=true" in after_sync["fetchedUrls"]
+
+    assert out["boardChecks"] == {
+        "em": True,
+        "emPref": True,
+        "ths": True,
+        "bk": True,
+        "stock": False,
+    }
