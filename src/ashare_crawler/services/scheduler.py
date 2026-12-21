@@ -21,6 +21,7 @@ class SyncScheduler:
         weekly_cron_expr: str = "0 2 * * sat",
         monthly_cron_expr: str = "0 4 1 * *",
         enabled: bool = True,
+        post_market_intraday_enabled: bool = True,
     ) -> None:
         self.sync_service = sync_service
         self.duckdb_store = duckdb_store
@@ -28,6 +29,7 @@ class SyncScheduler:
         self.weekly_cron_expr = weekly_cron_expr
         self.monthly_cron_expr = monthly_cron_expr
         self.enabled = enabled
+        self.post_market_intraday_enabled = post_market_intraday_enabled
         self._scheduler = AsyncIOScheduler()
 
     def start(self) -> None:
@@ -103,6 +105,16 @@ class SyncScheduler:
             await self.sync_service.sync_board_members()
         except Exception as exc:
             logger.warning(f"Post-market board_members sync failed: {exc}")
+
+        # 6. Persist daily 1-minute intraday time-sharing data for stocks and THS boards
+        if self.post_market_intraday_enabled:
+            try:
+                await self.sync_service.sync_intraday(
+                    include_stocks=True,
+                    include_boards=True,
+                )
+            except Exception as exc:
+                logger.warning(f"Post-market intraday sync failed: {exc}")
 
     async def _sync_periodic_klines(self, period: KlinePeriod, label: str) -> None:
         stocks = self.duckdb_store.query_stocks(limit=10000)

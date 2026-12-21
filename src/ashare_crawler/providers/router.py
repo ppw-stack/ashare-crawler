@@ -69,6 +69,7 @@ class FailoverRouter:
         "boards": ["ths", "sina", "eastmoney"],
         "board_members": ["eastmoney", "sina"],
         "board_kline": ["ths", "eastmoney"],
+        "intraday": ["ths"],
         "heat_rank": ["xueqiu", "eastmoney"],
     }
 
@@ -114,6 +115,7 @@ class FailoverRouter:
                     "boards": p.capabilities.boards,
                     "board_members": p.capabilities.board_members,
                     "board_kline": p.capabilities.board_kline,
+                    "intraday": p.capabilities.intraday,
                     "heat_rank": p.capabilities.heat_rank,
                 },
             }

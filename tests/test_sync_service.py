@@ -256,3 +256,84 @@ async def test_sync_klines_propagates_flusher_error_without_hanging(tmp_path, mo
                 )
     finally:
         db_store.close()
+
+
+@pytest.mark.asyncio
+async def test_sync_intraday_all_stocks_and_ths_boards(tmp_path):
+    from ashare_crawler.models.market import BoardType, ConceptBoard, IntradayBar, StockInfo
+    from ashare_crawler.providers.base import BaseProvider, ProviderCapabilities
+
+    class _FakeIntradayProvider(BaseProvider):
+        name = "ths"
+        capabilities = ProviderCapabilities(intraday=True)
+
+        def __init__(self, client: httpx.AsyncClient) -> None:
+            super().__init__(client=client, rate_per_sec=100.0)
+            self.calls: list[str] = []
+
+        async def fetch_intraday(self, symbol: str) -> list[IntradayBar]:
+            self.calls.append(symbol)
+            return [
+                IntradayBar(
+                    symbol=symbol,
+                    trade_date=date(2026, 12, 21),
+                    trade_time="09:30",
+                    price=100.0,
+                    avg_price=100.0,
+                    prev_close=99.0,
+                    volume=1000.0,
+                    amount=100000.0,
+                    pct_change=1.01,
+                    source="ths",
+                )
+            ]
+
+    pq_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "ashare.duckdb", pq_store)
+    try:
+        db_store.upsert_stocks(
+            [
+                StockInfo(
+                    symbol="600519.SH",
+                    code="600519",
+                    name="贵州茅台",
+                    market="SH",
+                    source="eastmoney",
+                )
+            ]
+        )
+        db_store.upsert_boards(
+            [
+                ConceptBoard(
+                    board_code="ths_881155",
+                    board_name="银行",
+                    board_type=BoardType.INDUSTRY,
+                    source="ths",
+                ),
+                ConceptBoard(
+                    board_code="BK0475",
+                    board_name="银行(东财)",
+                    board_type=BoardType.INDUSTRY,
+                    source="eastmoney",
+                ),
+            ]
+        )
+        async with httpx.AsyncClient() as client:
+            provider = _FakeIntradayProvider(client=client)
+            router = FailoverRouter(providers={"ths": provider})
+            service = SyncService(
+                router=router,
+                parquet_store=pq_store,
+                duckdb_store=db_store,
+                max_concurrency=4,
+            )
+            res = await service.sync_intraday()
+
+        assert res["status"] == "completed"
+        assert res["targets_processed"] == 2
+        assert res["bars_written"] == 2
+        assert set(provider.calls) == {"600519.SH", "ths_881155"}
+        assert len(db_store.query_intraday("600519.SH")) == 1
+        assert len(db_store.query_intraday("ths_881155")) == 1
+    finally:
+        db_store.close()

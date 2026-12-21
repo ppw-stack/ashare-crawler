@@ -74,6 +74,21 @@ class KlineWithMA(KlineBar):
     ma_custom: dict[str, float | None] = Field(default_factory=dict)
 
 
+class IntradayBar(BaseModel):
+    """Normalized 1-minute intraday time-sharing bar for a stock or board."""
+
+    symbol: str
+    trade_date: date
+    trade_time: str
+    price: float
+    avg_price: float | None = None
+    prev_close: float | None = None
+    volume: float = 0.0
+    amount: float = 0.0
+    pct_change: float | None = None
+    source: str
+
+
 class RealtimeQuote(BaseModel):
     """Normalized real-time market snapshot."""
 

@@ -18,6 +18,7 @@ def _make_scheduler() -> tuple[SyncScheduler, MagicMock, MagicMock]:
     sync_service.sync_boards_and_heat = AsyncMock()
     sync_service.sync_board_klines = AsyncMock()
     sync_service.sync_board_members = AsyncMock()
+    sync_service.sync_intraday = AsyncMock()
 
     duckdb_store = MagicMock()
     duckdb_store.query_stocks.return_value = [
@@ -82,6 +83,19 @@ async def test_daily_sync_only_runs_daily_period() -> None:
         incremental=True,
     )
     sync_service.sync_board_members.assert_awaited_once()
+    sync_service.sync_intraday.assert_awaited_once_with(
+        include_stocks=True,
+        include_boards=True,
+    )
+
+
+@pytest.mark.asyncio
+async def test_daily_sync_skips_intraday_when_disabled() -> None:
+    scheduler, sync_service, _ = _make_scheduler()
+    scheduler.post_market_intraday_enabled = False
+    await scheduler._run_post_market_sync()
+
+    sync_service.sync_intraday.assert_not_awaited()
 
 
 @pytest.mark.asyncio

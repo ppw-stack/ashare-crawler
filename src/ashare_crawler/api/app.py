@@ -49,7 +49,10 @@ class AppContainer:
 
 
 class SyncTriggerRequest(BaseModel):
-    action: str = Field(..., pattern="^(stock_list|kline|realtime|boards|board_members|board_kline)$")
+    action: str = Field(
+        ...,
+        pattern="^(stock_list|kline|realtime|boards|board_members|board_kline|intraday)$",
+    )
     symbols: list[str] = Field(default_factory=lambda: ["600519.SH", "000001.SZ"])
     periods: list[KlinePeriod] = Field(default_factory=lambda: [KlinePeriod.DAILY])
     adjust: AdjustType | None = None
@@ -59,6 +62,8 @@ class SyncTriggerRequest(BaseModel):
     reverse_chronological: bool = False
     board_type: BoardType | None = None
     board_codes: list[str] | None = None
+    include_stocks: bool = True
+    include_boards: bool = True
     provider: str | None = None
     background: bool = False
 
@@ -119,6 +124,7 @@ def build_container(settings: Settings) -> AppContainer:
         weekly_cron_expr=settings.weekly_sync_cron,
         monthly_cron_expr=settings.monthly_sync_cron,
         enabled=settings.scheduler_enabled,
+        post_market_intraday_enabled=settings.post_market_intraday_enabled,
     )
     return AppContainer(
         settings=settings,
@@ -240,6 +246,50 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
             "items": [b.model_dump(mode="json") for b in bars],
         }
 
+    @api.get("/api/intraday")
+    async def get_intraday(
+        symbol: str = Query(..., description="Stock symbol (600519.SH) or THS board code (ths_881155)"),
+        trade_date: date | None = Query(default=None, description="Specific trading date (YYYY-MM-DD)"),
+        start: date | None = Query(default=None, description="Start date filter (YYYY-MM-DD)"),
+        end: date | None = Query(default=None, description="End date filter (YYYY-MM-DD)"),
+        refresh: bool = Query(default=False, description="Fetch latest intraday from upstream and persist"),
+        provider: str | None = Query(default=None),
+        limit: int = Query(default=2000, ge=1, le=20000),
+    ) -> dict[str, Any]:
+        try:
+            norm_symbol = normalize_kline_symbol(symbol)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        if refresh:
+            try:
+                await _c().sync_service.sync_intraday(
+                    symbols=[norm_symbol],
+                    preferred_provider=provider,
+                )
+            except Exception as exc:
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+        bars = await asyncio.to_thread(
+            _c().duckdb_store.query_intraday,
+            norm_symbol,
+            trade_date=trade_date,
+            start_date=start,
+            end_date=end,
+            limit=limit,
+        )
+        resolved_date = (
+            trade_date.isoformat()
+            if trade_date is not None
+            else (bars[-1].trade_date.isoformat() if bars else None)
+        )
+        return {
+            "symbol": norm_symbol,
+            "trade_date": resolved_date,
+            "count": len(bars),
+            "items": [b.model_dump(mode="json") for b in bars],
+        }
+
     @api.get("/api/quotes/realtime")
     async def get_realtime(
         symbols: str | None = Query(default=None, description="Comma-separated symbols"),
@@ -342,6 +392,20 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
                     start_date=req.start_date,
                     end_date=req.end_date,
                     incremental=req.incremental,
+                    preferred_provider=req.provider,
+                )
+            if req.action == "intraday":
+                symbols_arg = (
+                    req.symbols
+                    if "symbols" in req.model_fields_set
+                    else (None if req.board_codes else req.symbols)
+                )
+                return await svc.sync_intraday(
+                    symbols=symbols_arg,
+                    board_codes=req.board_codes,
+                    include_stocks=req.include_stocks,
+                    include_boards=req.include_boards,
+                    board_type=req.board_type,
                     preferred_provider=req.provider,
                 )
             if req.action == "realtime":

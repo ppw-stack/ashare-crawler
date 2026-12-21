@@ -12,6 +12,7 @@ from ashare_crawler.models.market import (
     ALL_ADJUST_TYPES,
     AdjustType,
     BoardType,
+    IntradayBar,
     KlineBar,
     KlinePeriod,
 )
@@ -779,6 +780,152 @@ class SyncService:
             "job_id": job_id,
             "status": status,
             "boards_processed": len(targets),
+            "bars_written": bars_written,
+            "completed": completed,
+            "failed": failed,
+        }
+
+    async def sync_intraday(
+        self,
+        symbols: list[str] | None = None,
+        board_codes: list[str] | None = None,
+        include_stocks: bool = True,
+        include_boards: bool = True,
+        board_type: BoardType | None = None,
+        preferred_provider: str | None = None,
+        flush_batch_size: int = 100,
+    ) -> dict[str, Any]:
+        """Sync latest trading-day 1-minute intraday bars for stocks and/or THS boards.
+
+        Raises:
+            ValueError: If any provided symbol or board code is invalid.
+        """
+        targets: list[str] = []
+        seen: set[str] = set()
+
+        def _add_target(raw: str) -> None:
+            norm = normalize_kline_symbol(raw)
+            if norm not in seen:
+                seen.add(norm)
+                targets.append(norm)
+
+        explicit_symbols = [s for s in (symbols or []) if s and s.upper() != "ALL"]
+        explicit_boards = [b for b in (board_codes or []) if b]
+
+        if explicit_symbols or explicit_boards:
+            for s in explicit_symbols:
+                _add_target(s)
+            for b in explicit_boards:
+                if not is_board_code(b):
+                    raise ValueError(f"Invalid board code: {b}")
+                _add_target(b)
+        else:
+            if include_stocks:
+                stocks = self.duckdb_store.query_stocks(limit=10000, include_latest=False)
+                for stock in stocks:
+                    _add_target(str(stock["symbol"]))
+            if include_boards:
+                boards = self.duckdb_store.query_boards(board_type=board_type, limit=2000)
+                for board in boards:
+                    code = str(board["board_code"])
+                    if code.lower().startswith("ths_") and is_board_code(code):
+                        _add_target(code)
+
+        job_id = f"intraday-{uuid.uuid4().hex[:8]}"
+        self.duckdb_store.create_job(job_id, "intraday", len(targets))
+
+        if not targets:
+            self.duckdb_store.update_job(
+                job_id,
+                status="completed",
+                completed_items=0,
+                failed_items=0,
+                message="no targets to sync",
+                finished=True,
+            )
+            return {
+                "job_id": job_id,
+                "status": "completed",
+                "targets_processed": 0,
+                "bars_written": 0,
+                "completed": 0,
+                "failed": 0,
+            }
+
+        sem = asyncio.Semaphore(self.max_concurrency)
+        flush_lock = asyncio.Lock()
+        pending_bars: list[IntradayBar] = []
+        pending_symbols = 0
+        completed = 0
+        failed = 0
+        bars_written = 0
+        errors: list[str] = []
+        batch_limit = max(1, flush_batch_size)
+
+        async def _flush(force: bool = False) -> None:
+            nonlocal pending_bars, pending_symbols, bars_written
+            async with flush_lock:
+                if not pending_bars:
+                    return
+                if not force and pending_symbols < batch_limit:
+                    return
+                batch = pending_bars
+                pending_bars = []
+                pending_symbols = 0
+            written = await asyncio.to_thread(self.parquet_store.save_intraday, batch)
+            bars_written += written
+
+        async def _sync_one(target: str) -> None:
+            nonlocal completed, failed, pending_symbols
+            async with sem:
+                try:
+                    bars = await self.router.execute(
+                        "intraday",
+                        lambda p: p.fetch_intraday(target),
+                        preferred_provider=preferred_provider,
+                        load_balance=(preferred_provider is None),
+                    )
+                    if bars:
+                        async with flush_lock:
+                            pending_bars.extend(bars)
+                            pending_symbols += 1
+                            should_flush = pending_symbols >= batch_limit
+                        if should_flush:
+                            await _flush(force=False)
+                    completed += 1
+                except Exception as exc:
+                    failed += 1
+                    errors.append(f"{target}: {exc}")
+                    logger.warning(f"Failed intraday sync for {target}: {exc}")
+
+                if (completed + failed) % 50 == 0:
+                    self.duckdb_store.update_job(
+                        job_id,
+                        completed_items=completed,
+                        failed_items=failed,
+                        message=f"progress: bars={bars_written}, ok={completed}, failed={failed}",
+                    )
+
+        await asyncio.gather(*(_sync_one(t) for t in targets))
+        await _flush(force=True)
+        self.duckdb_store.refresh_views()
+
+        status = "completed" if failed == 0 else ("partial" if completed > 0 else "failed")
+        msg = f"bars={bars_written}, ok={completed}, failed={failed}"
+        if errors:
+            msg += f" | {'; '.join(errors[:3])}"
+        self.duckdb_store.update_job(
+            job_id,
+            status=status,
+            completed_items=completed,
+            failed_items=failed,
+            message=msg,
+            finished=True,
+        )
+        return {
+            "job_id": job_id,
+            "status": status,
+            "targets_processed": len(targets),
             "bars_written": bars_written,
             "completed": completed,
             "failed": failed,

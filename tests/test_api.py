@@ -386,3 +386,56 @@ def test_stocks_and_boards_pagination_api(tmp_path):
             assert without_heat["heat_ranks"] == []
     finally:
         container.duckdb_store.close()
+
+
+def test_intraday_api_query_and_trigger(tmp_path):
+    from ashare_crawler.models.market import IntradayBar
+
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        duckdb_path=tmp_path / "data" / "ashare.duckdb",
+        parquet_dir=tmp_path / "data" / "parquet",
+        scheduler_enabled=False,
+    )
+    container: AppContainer = build_container(settings)
+    container.parquet_store.save_intraday(
+        [
+            IntradayBar(
+                symbol="600519.SH",
+                trade_date=date(2026, 12, 21),
+                trade_time="09:30",
+                price=1515.0,
+                avg_price=1515.0,
+                prev_close=1500.0,
+                volume=20000.0,
+                amount=30300000.0,
+                pct_change=1.0,
+                source="ths",
+            )
+        ]
+    )
+    container.duckdb_store.refresh_views()
+
+    app = create_app(custom_container=container)
+    try:
+        with TestClient(app) as client:
+            resp = client.get("/api/intraday?symbol=600519.SH")
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["symbol"] == "600519.SH"
+            assert body["trade_date"] == "2026-12-21"
+            assert body["count"] == 1
+            assert body["items"][0]["trade_time"] == "09:30"
+            assert body["items"][0]["price"] == 1515.0
+
+            bad = client.get("/api/intraday?symbol=INVALID")
+            assert bad.status_code == 400
+
+            health = client.get("/api/health").json()
+            assert health["storage"]["intraday_bar_count"] == 1
+
+            providers = client.get("/api/providers/status").json()["providers"]
+            ths_entry = next(p for p in providers if p["name"] == "ths")
+            assert ths_entry["capabilities"]["intraday"] is True
+    finally:
+        container.duckdb_store.close()

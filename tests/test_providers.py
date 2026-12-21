@@ -1329,3 +1329,81 @@ async def test_ths_http_transport_errors_map_to_provider_error():
                 await ths.fetch_board_kline(
                     "ths_881155", KlinePeriod.DAILY, date(2026, 1, 1), date(2026, 12, 19)
                 )
+
+
+@pytest.mark.asyncio
+async def test_ths_fetch_intraday_stock_and_boards():
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get("https://d.10jqka.com.cn/v6/time/hs_600519/last.js").mock(
+            return_value=httpx.Response(
+                200,
+                text=(
+                    'quotebridge_v6_time_hs_600519_last({"hs_600519":{"name":"贵州茅台",'
+                    '"pre":"1500.00","date":"20261221",'
+                    '"data":"0930,1515.00,30300000,1515.000,20000;0931,1530.00,61200000,1522.500,40000;"}})'
+                ),
+            )
+        )
+        mock.get("https://d.10jqka.com.cn/v4/time/bk_881155/last.js").mock(
+            return_value=httpx.Response(
+                200,
+                text=(
+                    'quotebridge_v4_time_bk_881155_last({"bk_881155":{"name":"银行",'
+                    '"pre":"1400.000","date":"20261221",'
+                    '"data":"0930,1414.000,150556100,9.134,16482337"}})'
+                ),
+            )
+        )
+        mock.get("https://q.10jqka.com.cn/gn/detail/code/309121/").mock(
+            return_value=httpx.Response(
+                200,
+                content='<input type="hidden" id="clid" value="886071"/>'.encode("gbk"),
+            )
+        )
+        mock.get("https://d.10jqka.com.cn/v4/time/bk_886071/last.js").mock(
+            return_value=httpx.Response(
+                200,
+                text=(
+                    'quotebridge_v4_time_bk_886071_last({"bk_886071":{"name":"低空经济",'
+                    '"pre":"1000.000","date":"20261221",'
+                    '"data":"0930,1010.000,50000000,,500000"}})'
+                ),
+            )
+        )
+        mock.get("https://d.10jqka.com.cn/v6/time/hs_000001/last.js").mock(
+            return_value=httpx.Response(403, text="blocked")
+        )
+
+        async with httpx.AsyncClient() as client:
+            ths = THSProvider(client=client, rate_per_sec=100.0)
+
+            stock_bars = await ths.fetch_intraday("600519.SH")
+            assert len(stock_bars) == 2
+            assert stock_bars[0].symbol == "600519.SH"
+            assert stock_bars[0].trade_date == date(2026, 12, 21)
+            assert stock_bars[0].trade_time == "09:30"
+            assert stock_bars[0].price == 1515.0
+            assert stock_bars[0].avg_price == 1515.0
+            assert stock_bars[0].prev_close == 1500.0
+            assert stock_bars[0].pct_change == 1.0
+            assert stock_bars[0].volume == 20000.0
+            assert stock_bars[0].amount == 30300000.0
+            assert stock_bars[1].trade_time == "09:31"
+            assert stock_bars[1].pct_change == 2.0
+
+            ind_bars = await ths.fetch_intraday("ths_881155")
+            assert len(ind_bars) == 1
+            assert ind_bars[0].symbol == "ths_881155"
+            assert ind_bars[0].pct_change == 1.0
+
+            gn_bars = await ths.fetch_intraday("ths_309121")
+            assert len(gn_bars) == 1
+            assert gn_bars[0].symbol == "ths_309121"
+            assert gn_bars[0].avg_price is None
+            assert gn_bars[0].pct_change == 1.0
+
+            with pytest.raises(UnsupportedProviderError):
+                await ths.fetch_intraday("BK0475")
+
+            with pytest.raises(AuthRequiredError):
+                await ths.fetch_intraday("000001.SZ")
