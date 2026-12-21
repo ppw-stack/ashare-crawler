@@ -586,3 +586,81 @@ async def test_sync_intraday_propagates_unexpected_storage_errors(tmp_path):
     finally:
         db_store.close()
         await _aclose(service)
+
+
+@pytest.mark.asyncio
+async def test_sync_board_members_prefers_sina_by_default(tmp_path):
+    """Board member sync prefers Sina boards unless Eastmoney is requested or Sina is broken."""
+    from ashare_crawler.models.market import BoardMember, BoardType, ConceptBoard
+
+    class _FakeMemberProvider(BaseProvider):
+        capabilities = ProviderCapabilities(board_members=True)
+
+        def __init__(self, name: str, client: httpx.AsyncClient) -> None:
+            self.name = name
+            super().__init__(client=client, rate_per_sec=1000.0)
+            self.calls: list[str] = []
+
+        async def fetch_board_members(self, board_code: str, board_type: BoardType) -> list[BoardMember]:
+            self.calls.append(board_code)
+            return [
+                BoardMember(
+                    board_code=board_code,
+                    board_type=board_type,
+                    symbol="600519.SH",
+                    stock_name="贵州茅台",
+                    source=self.name,
+                )
+            ]
+
+    pq_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "ashare.duckdb", pq_store)
+    try:
+        db_store.upsert_boards(
+            [
+                ConceptBoard(
+                    board_code="BK0475",
+                    board_name="银行",
+                    board_type=BoardType.INDUSTRY,
+                    source="eastmoney",
+                ),
+                ConceptBoard(
+                    board_code="sina_new_jrhy",
+                    board_name="金融行业",
+                    board_type=BoardType.INDUSTRY,
+                    source="sina",
+                ),
+            ]
+        )
+        async with httpx.AsyncClient() as client:
+            p_sina = _FakeMemberProvider("sina", client=client)
+            p_em = _FakeMemberProvider("eastmoney", client=client)
+            router = FailoverRouter(providers={"sina": p_sina, "eastmoney": p_em})
+            service = SyncService(
+                router=router,
+                parquet_store=pq_store,
+                duckdb_store=db_store,
+                max_concurrency=4,
+            )
+
+            # Default selects sina_* boards when Sina is healthy
+            res = await service.sync_board_members()
+            assert res["status"] == "completed"
+            assert p_sina.calls == ["sina_new_jrhy"]
+            assert p_em.calls == []
+
+            # Explicit preferred_provider="eastmoney" still selects BK* boards
+            res_em = await service.sync_board_members(preferred_provider="eastmoney")
+            assert res_em["status"] == "completed"
+            assert p_em.calls == ["BK0475"]
+
+            # Falls back to BK* when Sina circuit breaker is open
+            p_sina.calls.clear()
+            p_em.calls.clear()
+            router.health["sina"].cooldown_until = float("inf")
+            res_fb = await service.sync_board_members()
+            assert res_fb["status"] == "completed"
+            assert p_sina.calls == []
+            assert p_em.calls == ["BK0475"]
+    finally:
+        db_store.close()

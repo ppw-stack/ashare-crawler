@@ -560,13 +560,13 @@ class SyncService:
             elif preferred_provider == "sina":
                 targets = sina_targets
             else:
-                em_health = self.router.health.get("eastmoney")
-                if bk_targets and (em_health is None or not em_health.is_open):
-                    targets = bk_targets
-                elif sina_targets:
+                sina_health = self.router.health.get("sina")
+                if sina_targets and (sina_health is None or not sina_health.is_open):
                     targets = sina_targets
-                else:
+                elif bk_targets:
                     targets = bk_targets
+                else:
+                    targets = sina_targets
 
         job_id = f"bmem-{uuid.uuid4().hex[:8]}"
         self.duckdb_store.create_job(job_id, "board_members", len(targets))

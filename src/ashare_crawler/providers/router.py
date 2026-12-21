@@ -67,7 +67,7 @@ class FailoverRouter:
         "realtime": ["sina", "tencent", "eastmoney", "xueqiu", "exchange"],
         "adj_factor": ["eastmoney", "baostock"],
         "boards": ["ths", "sina", "eastmoney"],
-        "board_members": ["eastmoney", "sina"],
+        "board_members": ["sina", "eastmoney"],
         "board_kline": ["ths", "eastmoney"],
         "intraday": ["ths"],
         "heat_rank": ["xueqiu", "eastmoney"],
