@@ -546,6 +546,11 @@ class SyncService:
                 for code in board_codes
             ]
         else:
+            ths_targets = [
+                (b["board_code"], BoardType(b.get("board_type") or "concept"))
+                for b in boards
+                if str(b["board_code"]).lower().startswith("ths_")
+            ]
             bk_targets = [
                 (b["board_code"], BoardType(b.get("board_type") or "concept"))
                 for b in boards
@@ -561,19 +566,24 @@ class SyncService:
             elif preferred_provider == "sina":
                 targets = sina_targets
             else:
-                sina_health = self.router.health.get("sina")
-                if sina_targets and (sina_health is None or not sina_health.is_open):
-                    targets = sina_targets
-                elif bk_targets:
-                    targets = bk_targets
-                else:
-                    targets = sina_targets
+                if not ths_targets:
+                    await self.sync_boards_and_heat(
+                        board_type=board_type,
+                        preferred_provider=preferred_provider or "ths",
+                    )
+                    boards = self.duckdb_store.query_boards(board_type=board_type, limit=2000)
+                    ths_targets = [
+                        (b["board_code"], BoardType(b.get("board_type") or "concept"))
+                        for b in boards
+                        if str(b["board_code"]).lower().startswith("ths_")
+                    ]
+                targets = ths_targets
 
         job_id = f"bmem-{uuid.uuid4().hex[:8]}"
         self.duckdb_store.create_job(job_id, "board_members", len(targets))
 
         if not targets:
-            msg = "No supported boards (BK* or sina_*) found for member sync"
+            msg = "No supported boards (ths_*) found for member sync"
             self.duckdb_store.update_job(
                 job_id,
                 status="failed",
@@ -602,7 +612,9 @@ class SyncService:
             async with sem:
                 eff_provider = preferred_provider
                 if eff_provider is None:
-                    if code.startswith("BK"):
+                    if code.lower().startswith("ths_"):
+                        eff_provider = "ths"
+                    elif code.startswith("BK"):
                         eff_provider = "eastmoney"
                     elif code.startswith("sina_"):
                         eff_provider = "sina"
@@ -718,13 +730,35 @@ class SyncService:
                         ]
                     except (ProviderError, TimeoutError, OSError) as exc:
                         logger.warning("Failed to refresh THS boards before board_kline sync: {}", exc)
-                targets = ths_targets if ths_targets else bk_targets
+                targets = ths_targets
 
         tasks_spec: list[tuple[str, KlinePeriod]] = [
             (code, period) for code in targets for period in target_periods
         ]
         job_id = f"bkline-{uuid.uuid4().hex[:8]}"
         self.duckdb_store.create_job(job_id, "board_kline", len(tasks_spec))
+
+        # No targets means nothing was synced. Report it as failed instead of "completed":
+        # callers and the UI would otherwise read an empty run as a successful one.
+        if not tasks_spec:
+            msg = "No supported boards (ths_*) found for board kline sync"
+            self.duckdb_store.update_job(
+                job_id,
+                status="failed",
+                completed_items=0,
+                failed_items=0,
+                message=msg,
+                finished=True,
+            )
+            return {
+                "job_id": job_id,
+                "status": "failed",
+                "boards_processed": 0,
+                "bars_written": 0,
+                "completed": 0,
+                "failed": 0,
+                "message": msg,
+            }
 
         sem = asyncio.Semaphore(self.max_concurrency)
         completed = 0
