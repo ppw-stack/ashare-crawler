@@ -113,7 +113,7 @@ class SyncScheduler:
                     include_stocks=True,
                     include_boards=True,
                 )
-            except Exception as exc:
+            except (httpx.HTTPError, TimeoutError, OSError, ValueError) as exc:
                 logger.warning(f"Post-market intraday sync failed: {exc}")
 
     async def _sync_periodic_klines(self, period: KlinePeriod, label: str) -> None:

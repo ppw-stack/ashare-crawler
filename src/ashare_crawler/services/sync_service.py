@@ -27,6 +27,11 @@ from ashare_crawler.providers.router import FailoverRouter
 from ashare_crawler.storage.duckdb_store import DuckDBStore
 from ashare_crawler.storage.parquet_store import ParquetStore
 
+# Failures that are expected while syncing intraday bars (upstream errors, timeouts,
+# disk/Parquet write errors, invalid data). Anything else, such as a programming error
+# or cancellation, propagates instead of being hidden behind a "failed" item count.
+_INTRADAY_SYNC_ERRORS = (ProviderError, TimeoutError, OSError, ValueError)
+
 
 class SyncService:
     """Coordinates incremental and full stock data synchronization."""
@@ -793,9 +798,19 @@ class SyncService:
         include_boards: bool = True,
         board_type: BoardType | None = None,
         preferred_provider: str | None = None,
-        flush_batch_size: int = 100,
+        flush_batch_size: int = 1000,
     ) -> dict[str, Any]:
         """Sync latest trading-day 1-minute intraday bars for stocks and/or THS boards.
+
+        Per-target upstream failures are counted as ``failed`` and do not stop the run,
+        except when every provider supporting ``intraday`` is in circuit-breaker
+        cooldown (for example after THS returns 401/403): the remaining targets are then
+        skipped and counted as failed instead of being retried one by one.
+
+        ``flush_batch_size`` is the number of symbols buffered in memory before their
+        bars are merged into the day's Parquet partition. Each flush rewrites that
+        partition, so a larger value means fewer rewrites but a larger buffer
+        (roughly 1.2 KB per bar, about 241 bars per symbol).
 
         Raises:
             ValueError: If any provided symbol or board code is invalid.
@@ -861,23 +876,49 @@ class SyncService:
         bars_written = 0
         errors: list[str] = []
         batch_limit = max(1, flush_batch_size)
+        # Set once no intraday provider is available any more (all in circuit-breaker
+        # cooldown, e.g. after THS answers 401/403). Remaining targets are then counted
+        # as failed without hitting upstream one by one.
+        fatal_error: Exception | None = None
 
-        async def _flush(force: bool = False) -> None:
+        def _abort_after() -> bool:
+            """Whether every provider supporting ``intraday`` is in circuit-breaker cooldown."""
+            candidates = [
+                name
+                for name in self.router.priorities.get("intraday", [])
+                if name in self.router.providers
+                and getattr(self.router.providers[name].capabilities, "intraday", False)
+            ]
+            return bool(candidates) and all(self.router.health[name].is_open for name in candidates)
+
+        async def _flush(final: bool = False) -> None:
+            """Merge buffered bars into Parquet; the buffer is cleared only after a successful write."""
             nonlocal pending_bars, pending_symbols, bars_written
             async with flush_lock:
-                if not pending_bars:
-                    return
-                if not force and pending_symbols < batch_limit:
-                    return
                 batch = pending_bars
-                pending_bars = []
-                pending_symbols = 0
-            written = await asyncio.to_thread(self.parquet_store.save_intraday, batch)
-            bars_written += written
+                batch_symbols = pending_symbols
+            if not batch:
+                return
+            try:
+                written = await asyncio.to_thread(self.parquet_store.save_intraday, batch)
+            except _INTRADAY_SYNC_ERRORS:
+                if final:
+                    raise
+                # Keep the bars buffered; the final flush retries them and reports the
+                # job as a storage error if writing still fails.
+                return
+            async with flush_lock:
+                # Bars appended while this write was running stay buffered for the next flush.
+                pending_bars = pending_bars[len(batch) :]
+                pending_symbols -= batch_symbols
+                bars_written += written
 
         async def _sync_one(target: str) -> None:
-            nonlocal completed, failed, pending_symbols
+            nonlocal completed, failed, pending_symbols, fatal_error
             async with sem:
+                if fatal_error is not None:
+                    failed += 1
+                    return
                 try:
                     bars = await self.router.execute(
                         "intraday",
@@ -885,35 +926,59 @@ class SyncService:
                         preferred_provider=preferred_provider,
                         load_balance=(preferred_provider is None),
                     )
-                    if bars:
-                        async with flush_lock:
-                            pending_bars.extend(bars)
-                            pending_symbols += 1
-                            should_flush = pending_symbols >= batch_limit
-                        if should_flush:
-                            await _flush(force=False)
-                    completed += 1
-                except Exception as exc:
+                except _INTRADAY_SYNC_ERRORS as exc:
                     failed += 1
                     errors.append(f"{target}: {exc}")
                     logger.warning(f"Failed intraday sync for {target}: {exc}")
+                    if _abort_after():
+                        fatal_error = exc
+                    return
 
-                if (completed + failed) % 50 == 0:
-                    self.duckdb_store.update_job(
-                        job_id,
-                        completed_items=completed,
-                        failed_items=failed,
-                        message=f"progress: bars={bars_written}, ok={completed}, failed={failed}",
-                    )
+            if bars:
+                async with flush_lock:
+                    pending_bars.extend(bars)
+                    pending_symbols += 1
+                    should_flush = pending_symbols >= batch_limit
+                if should_flush:
+                    await _flush()
+            completed += 1
 
-        await asyncio.gather(*(_sync_one(t) for t in targets))
-        await _flush(force=True)
+            if (completed + failed) % 50 == 0:
+                self.duckdb_store.update_job(
+                    job_id,
+                    completed_items=completed,
+                    failed_items=failed,
+                    message=f"progress: bars={bars_written}, ok={completed}, failed={failed}",
+                )
+
+        try:
+            await asyncio.gather(*(_sync_one(t) for t in targets))
+            async with flush_lock:
+                leftover = bool(pending_bars)
+            if leftover:
+                # `final=True` lets a failed write raise instead of being retried again.
+                await _flush(final=True)
+        except _INTRADAY_SYNC_ERRORS as exc:
+            # A failed Parquet write must not leave the job stuck in `running`. Only symbols
+            # whose bars are actually stored count, so the job is `failed` unless an
+            # earlier flush already persisted part of the run.
+            self.duckdb_store.update_job(
+                job_id,
+                status="partial" if bars_written > 0 else "failed",
+                completed_items=completed,
+                failed_items=failed,
+                message=f"bars={bars_written}, ok={completed}, failed={failed} | storage error: {exc}",
+                finished=True,
+            )
+            raise
         self.duckdb_store.refresh_views()
 
         status = "completed" if failed == 0 else ("partial" if completed > 0 else "failed")
         msg = f"bars={bars_written}, ok={completed}, failed={failed}"
         if errors:
             msg += f" | {'; '.join(errors[:3])}"
+        if fatal_error is not None:
+            msg += f" | aborted early, no intraday provider available: {fatal_error}"
         self.duckdb_store.update_job(
             job_id,
             status=status,

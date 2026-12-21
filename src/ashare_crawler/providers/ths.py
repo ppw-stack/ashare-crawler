@@ -114,7 +114,11 @@ def _parse_ths_intraday(
     symbol: str,
     source: str,
 ) -> list[IntradayBar]:
-    """Parse a THS JSONP intraday payload (`v6/time` or `v4/time`)."""
+    """Parse a THS JSONP intraday payload (`v6/time` or `v4/time`).
+
+    Raises:
+        ProviderError: If the payload has no data object, or its trade date is not `YYYYMMDD`.
+    """
     body = payload.get(data_key)
     if not isinstance(body, dict):
         # Fallback if THS returns a slightly different wrapper key
@@ -438,7 +442,8 @@ class THSProvider(BaseProvider):
         """Fetch latest trading-day 1-minute intraday bars for a stock or THS board.
 
         Raises:
-            UnsupportedProviderError: If ``symbol`` is an unsupported board code or invalid symbol.
+            UnsupportedProviderError: If ``symbol`` is an unsupported board code, an invalid
+                symbol, or a symbol whose market suffix disagrees with its 6-digit code.
             AuthRequiredError: If THS blocks the request (401/403).
             ProviderError: On timeout, transport failure, HTTP error, or invalid payload.
         """
@@ -454,8 +459,15 @@ class THSProvider(BaseProvider):
         else:
             try:
                 sym = Symbol.from_any(symbol)
+                inferred = Symbol.infer_market(sym.code)
             except ValueError as exc:
                 raise UnsupportedProviderError(f"Invalid symbol for THS intraday: {symbol}") from exc
+            # THS routes by the 6-digit code only, so a caller-supplied market suffix that
+            # disagrees with the code would store one security's bars under another symbol.
+            if sym.market != inferred:
+                raise UnsupportedProviderError(
+                    f"Symbol market suffix does not match code for THS intraday: {symbol}"
+                )
             norm_symbol = sym.standard
             data_key = f"hs_{sym.code}"
             url = f"https://d.10jqka.com.cn/v6/time/{data_key}/last.js"

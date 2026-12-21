@@ -1407,3 +1407,7 @@ async def test_ths_fetch_intraday_stock_and_boards():
 
             with pytest.raises(AuthRequiredError):
                 await ths.fetch_intraday("000001.SZ")
+
+            # A market suffix that disagrees with the code must not be stored as-is.
+            with pytest.raises(UnsupportedProviderError):
+                await ths.fetch_intraday("600519.SZ")

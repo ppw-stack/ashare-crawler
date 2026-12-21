@@ -437,5 +437,35 @@ def test_intraday_api_query_and_trigger(tmp_path):
             providers = client.get("/api/providers/status").json()["providers"]
             ths_entry = next(p for p in providers if p["name"] == "ths")
             assert ths_entry["capabilities"]["intraday"] is True
+
+            # An upstream failure during refresh must surface as 502, not as a 200 with stale data.
+            sync = AsyncMock(
+                return_value={
+                    "job_id": "intraday-x",
+                    "status": "failed",
+                    "targets_processed": 1,
+                    "bars_written": 0,
+                    "completed": 0,
+                    "failed": 1,
+                }
+            )
+            container.sync_service.sync_intraday = sync
+            failed = client.get("/api/intraday?symbol=600519.SH&refresh=true")
+            assert failed.status_code == 502
+            assert failed.json()["detail"]["status"] == "failed"
+
+            # `symbols` has a default for other actions; unset, include_stocks must be honoured.
+            sync.reset_mock()
+            sync.return_value = {**sync.return_value, "status": "completed", "completed": 1, "failed": 0}
+            accepted = client.post("/api/sync/trigger", json={"action": "intraday", "include_stocks": False})
+            assert accepted.status_code == 200
+            sync.assert_awaited_once_with(
+                symbols=None,
+                board_codes=None,
+                include_stocks=False,
+                include_boards=True,
+                board_type=None,
+                preferred_provider=None,
+            )
     finally:
         container.duckdb_store.close()

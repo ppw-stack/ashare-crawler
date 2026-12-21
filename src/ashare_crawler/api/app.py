@@ -262,13 +262,12 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         if refresh:
-            try:
-                await _c().sync_service.sync_intraday(
-                    symbols=[norm_symbol],
-                    preferred_provider=provider,
-                )
-            except Exception as exc:
-                raise HTTPException(status_code=502, detail=str(exc)) from exc
+            result = await _c().sync_service.sync_intraday(
+                symbols=[norm_symbol],
+                preferred_provider=provider,
+            )
+            if result["status"] != "completed":
+                raise HTTPException(status_code=502, detail=result)
 
         bars = await asyncio.to_thread(
             _c().duckdb_store.query_intraday,
@@ -395,11 +394,9 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
                     preferred_provider=req.provider,
                 )
             if req.action == "intraday":
-                symbols_arg = (
-                    req.symbols
-                    if "symbols" in req.model_fields_set
-                    else (None if req.board_codes else req.symbols)
-                )
+                # `symbols` has a non-empty default for the kline/realtime actions; pass None
+                # unless the caller set it explicitly so include_stocks/include_boards apply.
+                symbols_arg = req.symbols if "symbols" in req.model_fields_set else None
                 return await svc.sync_intraday(
                     symbols=symbols_arg,
                     board_codes=req.board_codes,
