@@ -35,6 +35,8 @@ class Settings(BaseSettings):
     scheduler_enabled: bool = True
     post_market_intraday_enabled: bool = True
     daily_sync_cron: str = "30 15 * * mon-fri"
+    retry_failed_cron: str = "30 19 * * mon-fri"
+    retry_max_attempts: int = 3
     weekly_sync_cron: str = "0 2 * * sat"
     monthly_sync_cron: str = "0 4 1 * *"
 

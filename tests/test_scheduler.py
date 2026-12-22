@@ -19,6 +19,7 @@ def _make_scheduler() -> tuple[SyncScheduler, MagicMock, MagicMock]:
     sync_service.sync_board_klines = AsyncMock()
     sync_service.sync_board_members = AsyncMock()
     sync_service.sync_intraday = AsyncMock()
+    sync_service.retry_failed_items = AsyncMock()
 
     duckdb_store = MagicMock()
     duckdb_store.query_stocks.return_value = [
@@ -35,11 +36,17 @@ async def test_scheduler_registers_three_cron_jobs_with_expected_weekdays() -> N
     scheduler.start()
     try:
         jobs = {job.id: job for job in scheduler._scheduler.get_jobs()}
-        assert set(jobs) == {"post_market_sync", "weekly_kline_sync", "monthly_kline_sync"}
+        assert set(jobs) == {
+            "post_market_sync",
+            "retry_failed_sync",
+            "weekly_kline_sync",
+            "monthly_kline_sync",
+        }
 
         # Reference: Thursday 2026-12-17 16:00
         ref = datetime(2026, 12, 17, 16, 0, tzinfo=UTC)
         daily_next = jobs["post_market_sync"].trigger.get_next_fire_time(None, ref)
+        retry_next = jobs["retry_failed_sync"].trigger.get_next_fire_time(None, ref)
         weekly_next = jobs["weekly_kline_sync"].trigger.get_next_fire_time(None, ref)
         monthly_next = jobs["monthly_kline_sync"].trigger.get_next_fire_time(None, ref)
 
@@ -51,6 +58,9 @@ async def test_scheduler_registers_three_cron_jobs_with_expected_weekdays() -> N
             15,
             30,
         )
+        assert retry_next is not None
+        assert (retry_next.hour, retry_next.minute) == (19, 30)
+        assert retry_next.weekday() in range(0, 5)
         # Next daily after Friday 15:30 must be Monday (skipping Saturday/Sunday)
         daily_after_fri = jobs["post_market_sync"].trigger.get_next_fire_time(daily_next, daily_next)
         assert daily_after_fri is not None
@@ -96,6 +106,14 @@ async def test_daily_sync_skips_intraday_when_disabled() -> None:
     await scheduler._run_post_market_sync()
 
     sync_service.sync_intraday.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_retry_failed_sync_invokes_retry_failed_items() -> None:
+    scheduler, sync_service, _ = _make_scheduler()
+    await scheduler._run_retry_failed_sync()
+
+    sync_service.retry_failed_items.assert_awaited_once_with(max_attempts=3)
 
 
 @pytest.mark.asyncio

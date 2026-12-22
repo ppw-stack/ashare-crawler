@@ -18,6 +18,8 @@ class SyncScheduler:
         sync_service: SyncService,
         duckdb_store: DuckDBStore,
         cron_expr: str = "30 15 * * mon-fri",
+        retry_failed_cron_expr: str = "30 19 * * mon-fri",
+        retry_max_attempts: int = 3,
         weekly_cron_expr: str = "0 2 * * sat",
         monthly_cron_expr: str = "0 4 1 * *",
         enabled: bool = True,
@@ -26,6 +28,8 @@ class SyncScheduler:
         self.sync_service = sync_service
         self.duckdb_store = duckdb_store
         self.cron_expr = cron_expr
+        self.retry_failed_cron_expr = retry_failed_cron_expr
+        self.retry_max_attempts = max(1, retry_max_attempts)
         self.weekly_cron_expr = weekly_cron_expr
         self.monthly_cron_expr = monthly_cron_expr
         self.enabled = enabled
@@ -43,6 +47,12 @@ class SyncScheduler:
             replace_existing=True,
         )
         self._scheduler.add_job(
+            self._run_retry_failed_sync,
+            trigger=CronTrigger.from_crontab(self.retry_failed_cron_expr),
+            id="retry_failed_sync",
+            replace_existing=True,
+        )
+        self._scheduler.add_job(
             self._run_weekly_sync,
             trigger=CronTrigger.from_crontab(self.weekly_cron_expr),
             id="weekly_kline_sync",
@@ -57,7 +67,8 @@ class SyncScheduler:
         self._scheduler.start()
         logger.info(
             "Started sync scheduler with "
-            f"daily={self.cron_expr!r}, weekly={self.weekly_cron_expr!r}, monthly={self.monthly_cron_expr!r}"
+            f"daily={self.cron_expr!r}, retry_failed={self.retry_failed_cron_expr!r}, "
+            f"weekly={self.weekly_cron_expr!r}, monthly={self.monthly_cron_expr!r}"
         )
 
     def shutdown(self) -> None:
@@ -137,6 +148,12 @@ class SyncScheduler:
             )
         except (httpx.HTTPError, TimeoutError, OSError, ValueError) as exc:
             logger.warning(f"Scheduled {label} board kline incremental sync failed: {exc}")
+
+    async def _run_retry_failed_sync(self) -> None:
+        try:
+            await self.sync_service.retry_failed_items(max_attempts=self.retry_max_attempts)
+        except (httpx.HTTPError, TimeoutError, OSError, ValueError) as exc:
+            logger.warning(f"Scheduled retry_failed sync failed: {exc}")
 
     async def _run_weekly_sync(self) -> None:
         await self._sync_periodic_klines(KlinePeriod.WEEKLY, "weekly")

@@ -95,6 +95,17 @@ class DuckDBStore:
                     finished_at TIMESTAMP
                 );
 
+                CREATE TABLE IF NOT EXISTS sync_failures (
+                    job_type VARCHAR NOT NULL,
+                    target_key VARCHAR NOT NULL,
+                    period VARCHAR NOT NULL DEFAULT '',
+                    adjust VARCHAR NOT NULL DEFAULT '',
+                    last_error VARCHAR,
+                    retry_count INTEGER NOT NULL DEFAULT 0,
+                    last_failed_at TIMESTAMP NOT NULL,
+                    PRIMARY KEY (job_type, target_key, period, adjust)
+                );
+
                 CREATE TABLE IF NOT EXISTS realtime_snapshots (
                     symbol VARCHAR PRIMARY KEY,
                     name VARCHAR NOT NULL,
@@ -898,6 +909,78 @@ class DuckDBStore:
                 LIMIT ?
                 """,
                 [limit],
+            )
+            cols = [d[0] for d in cur.description]
+            return [dict(zip(cols, row, strict=True)) for row in cur.fetchall()]
+
+    def record_sync_failure(
+        self,
+        job_type: str,
+        target_key: str,
+        error: str,
+        period: str = "",
+        adjust: str = "",
+    ) -> None:
+        """Record a failed sync target; increments retry_count if already present."""
+        now = datetime.now()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO sync_failures (
+                    job_type, target_key, period, adjust, last_error, retry_count, last_failed_at
+                )
+                VALUES (?, ?, ?, ?, ?, 0, ?)
+                ON CONFLICT (job_type, target_key, period, adjust) DO UPDATE SET
+                    last_error = excluded.last_error,
+                    retry_count = sync_failures.retry_count + 1,
+                    last_failed_at = excluded.last_failed_at
+                """,
+                [job_type, target_key, period, adjust, error[:500], now],
+            )
+
+    def clear_sync_failure(
+        self,
+        job_type: str,
+        target_key: str,
+        period: str = "",
+        adjust: str = "",
+    ) -> None:
+        """Remove a target from the failure queue once a sync succeeds."""
+        with self._lock:
+            self._conn.execute(
+                """
+                DELETE FROM sync_failures
+                WHERE job_type = ? AND target_key = ? AND period = ? AND adjust = ?
+                """,
+                [job_type, target_key, period, adjust],
+            )
+
+    def query_sync_failures(
+        self,
+        max_retries: int | None = None,
+        job_type: str | None = None,
+        limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        """Query pending failed sync items ordered by oldest failure first."""
+        where: list[str] = ["1=1"]
+        params: list[Any] = []
+        if max_retries is not None:
+            where.append("retry_count < ?")
+            params.append(max_retries)
+        if job_type is not None:
+            where.append("job_type = ?")
+            params.append(job_type)
+        params.append(limit)
+        with self._lock:
+            cur = self._conn.execute(
+                f"""
+                SELECT job_type, target_key, period, adjust, last_error, retry_count, last_failed_at
+                FROM sync_failures
+                WHERE {' AND '.join(where)}
+                ORDER BY last_failed_at ASC, job_type ASC, target_key ASC
+                LIMIT ?
+                """,
+                params,
             )
             cols = [d[0] for d in cur.description]
             return [dict(zip(cols, row, strict=True)) for row in cur.fetchall()]

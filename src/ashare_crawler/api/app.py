@@ -52,7 +52,7 @@ class AppContainer:
 class SyncTriggerRequest(BaseModel):
     action: str = Field(
         ...,
-        pattern="^(stock_list|kline|realtime|boards|board_members|board_kline|intraday)$",
+        pattern="^(stock_list|kline|realtime|boards|board_members|board_kline|intraday|retry_failed)$",
     )
     symbols: list[str] = Field(default_factory=lambda: ["600519.SH", "000001.SZ"])
     periods: list[KlinePeriod] = Field(default_factory=lambda: [KlinePeriod.DAILY])
@@ -122,6 +122,8 @@ def build_container(settings: Settings) -> AppContainer:
         sync_service=sync_service,
         duckdb_store=duckdb_store,
         cron_expr=settings.daily_sync_cron,
+        retry_failed_cron_expr=settings.retry_failed_cron,
+        retry_max_attempts=settings.retry_max_attempts,
         weekly_cron_expr=settings.weekly_sync_cron,
         monthly_cron_expr=settings.monthly_sync_cron,
         enabled=settings.scheduler_enabled,
@@ -371,6 +373,19 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
     def list_jobs(limit: int = Query(default=30, ge=1, le=200)) -> dict[str, Any]:
         return {"items": _c().duckdb_store.query_jobs(limit=limit)}
 
+    @api.get("/api/sync/failures")
+    def list_sync_failures(
+        job_type: str | None = Query(default=None),
+        max_retries: int | None = Query(default=None, ge=1, le=100),
+        limit: int = Query(default=200, ge=1, le=2000),
+    ) -> dict[str, Any]:
+        items = _c().duckdb_store.query_sync_failures(
+            max_retries=max_retries,
+            job_type=job_type,
+            limit=limit,
+        )
+        return {"count": len(items), "items": items}
+
     @api.post("/api/sync/trigger")
     async def trigger_sync(req: SyncTriggerRequest, bg: BackgroundTasks) -> dict[str, Any]:
         svc = _c().sync_service
@@ -430,6 +445,11 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
                 return await svc.sync_board_members(
                     board_codes=req.board_codes,
                     board_type=req.board_type,
+                    preferred_provider=req.provider,
+                )
+            if req.action == "retry_failed":
+                return await svc.retry_failed_items(
+                    max_attempts=_c().settings.retry_max_attempts,
                     preferred_provider=req.provider,
                 )
             return await svc.sync_boards_and_heat(
