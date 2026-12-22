@@ -25,19 +25,44 @@ fi
 
 SSH_OPTS=(-i "$SSH_KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new)
 
-# Optional cookies for supplementary sources (Xueqiu / THS). When local
-# overrides are absent, values persisted in the remote app's .env are used.
-if [[ -z "${ASHARE_XUEQIU_COOKIE:-}" ]]; then
-  echo "INFO: Local ASHARE_XUEQIU_COOKIE is not set; using the remote .env value if configured."
-fi
-if [[ -z "${ASHARE_THS_COOKIE:-}" ]]; then
-  echo "INFO: Local ASHARE_THS_COOKIE is not set; using the remote .env value if configured."
-fi
-
 shell_quote() {
   local value=${1//\'/\'\\\'\'}
   printf "'%s'" "$value"
 }
+
+# Local overrides are passed as leading KEY=VALUE assignments on the remote
+# command line rather than argv so they do not appear in `ps`. A variable that
+# is unset locally is omitted so Compose uses the remote app's .env; a variable
+# set to an empty string is still passed so it overrides (clears) the value
+# persisted there.
+build_remote_command() {
+  printf 'cd %s &&' "$(shell_quote "$REMOTE_APP")"
+  printf ' ASHARE_PROD_PORT=%s' "$(shell_quote "$PROD_PORT")"
+  if [[ -n "${ASHARE_XUEQIU_COOKIE+x}" ]]; then
+    printf ' ASHARE_XUEQIU_COOKIE=%s' "$(shell_quote "$ASHARE_XUEQIU_COOKIE")"
+  fi
+  if [[ -n "${ASHARE_THS_COOKIE+x}" ]]; then
+    printf ' ASHARE_THS_COOKIE=%s' "$(shell_quote "$ASHARE_THS_COOKIE")"
+  fi
+  if [[ -n "${ASHARE_PROXY_URL+x}" ]]; then
+    printf ' ASHARE_PROXY_URL=%s' "$(shell_quote "$ASHARE_PROXY_URL")"
+  fi
+  printf ' docker compose -f docker-compose.prod.yml up -d --force-recreate\n'
+}
+
+# Being sourced (e.g. by tests) only defines the helpers above; it never deploys.
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+  return 0
+fi
+
+# Optional cookies for supplementary sources (Xueqiu / THS). When local
+# overrides are unset, values persisted in the remote app's .env are used.
+if [[ -z "${ASHARE_XUEQIU_COOKIE+x}" ]]; then
+  echo "INFO: Local ASHARE_XUEQIU_COOKIE is not set; using the remote .env value if configured."
+fi
+if [[ -z "${ASHARE_THS_COOKIE+x}" ]]; then
+  echo "INFO: Local ASHARE_THS_COOKIE is not set; using the remote .env value if configured."
+fi
 
 echo "==> [1/4] Preparing remote directories on ${HOST}..."
 ssh "${SSH_OPTS[@]}" "$HOST" "mkdir -p $(shell_quote "$REMOTE_APP") $(shell_quote "$REMOTE_DATA") $(shell_quote "$REMOTE_BACKUP")"
@@ -129,23 +154,8 @@ if [[ "$SEED_DATA" == "true" ]]; then
 fi
 
 echo "==> [3.75/4] Starting production container on ${HOST}..."
-# Pass local overrides via ssh stdin rather than argv so they do not appear in
-# `ps`. Unset values are omitted so Compose can use the remote app's .env.
-remote_env=("ASHARE_PROD_PORT=$(shell_quote "$PROD_PORT")")
-if [[ -n "${ASHARE_XUEQIU_COOKIE:-}" ]]; then
-  remote_env+=("ASHARE_XUEQIU_COOKIE=$(shell_quote "$ASHARE_XUEQIU_COOKIE")")
-fi
-if [[ -n "${ASHARE_THS_COOKIE:-}" ]]; then
-  remote_env+=("ASHARE_THS_COOKIE=$(shell_quote "$ASHARE_THS_COOKIE")")
-fi
-if [[ -n "${ASHARE_PROXY_URL:-}" ]]; then
-  remote_env+=("ASHARE_PROXY_URL=$(shell_quote "$ASHARE_PROXY_URL")")
-fi
-{
-  printf 'cd %s &&' "$(shell_quote "$REMOTE_APP")"
-  printf ' %s' "${remote_env[@]}"
-  printf ' docker compose -f docker-compose.prod.yml up -d --force-recreate\n'
-} | ssh "${SSH_OPTS[@]}" "$HOST" "bash -s"
+# See build_remote_command above for how local overrides are passed.
+build_remote_command | ssh "${SSH_OPTS[@]}" "$HOST" "bash -s"
 PROD_STOPPED=false
 
 HEALTH_HOST="${HOST#*@}"
