@@ -575,6 +575,144 @@ if (testCase === 'sidebar_fallback') {
     console.error(err);
     process.exit(1);
   });
+} else if (testCase === 'cyq_panel_view') {
+  (async () => {
+    const fetchedUrls = [];
+    sandbox.fetch = async (url) => {
+      fetchedUrls.push(String(url));
+      if (String(url).includes('end=2026-12-22')) {
+        return {
+          ok: true,
+          json: async () => ({
+            symbol: '600519.SH',
+            adjust: 'qfq',
+            count: 1,
+            data_quality: {
+              total_input_bars: 210,
+              valid_turnover_bars: 210,
+              missing_turnover_bars: 0,
+              turnover_coverage: 1.0,
+            },
+            items: [{
+              trade_date: '2026-12-22',
+              close: 1500.0,
+              benefit_part: 0.6123,
+              avg_cost: 1480.5,
+              cost_90_low: 1400.0,
+              cost_90_high: 1560.0,
+              concentration_90: 0.0541,
+              cost_70_low: 1440.0,
+              cost_70_high: 1520.0,
+              concentration_70: 0.027,
+            }],
+            distribution_date: '2026-12-22',
+            distribution: [
+              { price: 1450.0, percent: 0.4 },
+              { price: 1500.0, percent: 0.6 },
+            ],
+          }),
+        };
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          symbol: '600519.SH',
+          adjust: 'qfq',
+          count: 2,
+          data_quality: {
+            total_input_bars: 210,
+            valid_turnover_bars: 150,
+            missing_turnover_bars: 60,
+            turnover_coverage: 0.7143,
+          },
+          items: [
+            {
+              trade_date: '2026-12-22',
+              close: 1500.0,
+              benefit_part: 0.6123,
+              avg_cost: 1480.5,
+              cost_90_low: 1400.0,
+              cost_90_high: 1560.0,
+              concentration_90: 0.0541,
+              cost_70_low: 1440.0,
+              cost_70_high: 1520.0,
+              concentration_70: 0.027,
+            },
+            {
+              trade_date: '2026-12-23',
+              close: 1520.0,
+              benefit_part: 0.7525,
+              avg_cost: 1485.0,
+              cost_90_low: 1405.0,
+              cost_90_high: 1565.0,
+              concentration_90: 0.0539,
+              cost_70_low: 1445.0,
+              cost_70_high: 1525.0,
+              concentration_70: 0.0269,
+            },
+          ],
+          distribution_date: '2026-12-23',
+          distribution: [
+            { price: 1460.0, percent: 0.35 },
+            { price: 1520.0, percent: 0.65 },
+          ],
+        }),
+      };
+    };
+
+    vm.runInContext(`
+      state.currentSymbol = '600519.SH';
+      state.klinePeriod = '1d';
+      state.klineAdjust = 'qfq';
+    `, ctx);
+
+    await vm.runInContext(`toggleCyqPanel()`, ctx);
+    const afterOpen = {
+      panelHidden: getEl('cyq-panel').classList.contains('hidden'),
+      dateLabel: getEl('cyq-date-label').textContent,
+      benefit: getEl('cyq-benefit').textContent,
+      avgCost: getEl('cyq-avg-cost').textContent,
+      qualityHidden: getEl('cyq-quality-badge').classList.contains('hidden'),
+      qualityText: getEl('cyq-quality-badge').textContent,
+      distCount: vm.runInContext(`state.cyqDistribution.length`, ctx),
+    };
+
+    // Hover to previous day and wait for debounce
+    vm.runInContext(`scheduleCyqDistributionForDate('2026-12-22')`, ctx);
+    await new Promise(resolve => setTimeout(resolve, 200));
+    const afterHover = {
+      dateLabel: getEl('cyq-date-label').textContent,
+      benefit: getEl('cyq-benefit').textContent,
+      qualityHidden: getEl('cyq-quality-badge').classList.contains('hidden'),
+      distDate: vm.runInContext(`state.cyqDistributionDate`, ctx),
+    };
+
+    // Switch to board -> hides CYQ button and panel
+    vm.runInContext(`
+      state.currentSymbol = 'ths_881155';
+      syncCyqControlsVisibility();
+    `, ctx);
+    const boardVisibility = {
+      btnHidden: getEl('btn-toggle-cyq').classList.contains('hidden'),
+      panelHidden: getEl('cyq-panel').classList.contains('hidden'),
+    };
+
+    // Switch back to stock but intraday -> still hidden
+    vm.runInContext(`
+      state.currentSymbol = '600519.SH';
+      state.klinePeriod = 'intraday';
+      syncCyqControlsVisibility();
+    `, ctx);
+    const intradayVisibility = {
+      btnHidden: getEl('btn-toggle-cyq').classList.contains('hidden'),
+      panelHidden: getEl('cyq-panel').classList.contains('hidden'),
+    };
+
+    console.log(JSON.stringify({ fetchedUrls, afterOpen, afterHover, boardVisibility, intradayVisibility }));
+  })().catch(err => {
+    console.error(err);
+    process.exit(1);
+  });
 } else {
   throw new Error('Unknown testCase: ' + testCase);
 }
@@ -805,3 +943,28 @@ def test_board_members_section_replaces_boards_table_and_sidebar_fallback():
     assert 'class="w-full lg:w-[280px] shrink-0 lg:relative"' in html
     assert "lg:absolute lg:inset-0" in html
     assert "flex-1 min-h-0 divide-y divide-outline-variant/60 max-h-[320px] lg:max-h-none overflow-y-auto" in html
+
+
+def test_cyq_panel_toggle_visibility_and_hover():
+    """个股日线支持开关右侧筹码分布面板，展示指标与覆盖率提示，悬停联动并在板块/分时隐藏。"""
+    out = _run_ui_case("cyq_panel_view")
+
+    after_open = out["afterOpen"]
+    assert after_open["panelHidden"] is False
+    assert after_open["dateLabel"] == "2026-12-23"
+    assert after_open["benefit"] == "75.25%"
+    assert "1,485.00" in after_open["avgCost"]
+    assert after_open["qualityHidden"] is False
+    assert "71.4%" in after_open["qualityText"]
+    assert after_open["distCount"] == 2
+
+    after_hover = out["afterHover"]
+    assert after_hover["dateLabel"] == "2026-12-22"
+    assert after_hover["benefit"] == "61.23%"
+    assert after_hover["qualityHidden"] is True
+    assert after_hover["distDate"] == "2026-12-22"
+
+    assert out["boardVisibility"] == {"btnHidden": True, "panelHidden": True}
+    assert out["intradayVisibility"] == {"btnHidden": True, "panelHidden": True}
+    assert any("/api/cyq?symbol=600519.SH&adjust=qfq&limit=120" in u for u in out["fetchedUrls"])
+    assert any("end=2026-12-22&limit=1" in u for u in out["fetchedUrls"])

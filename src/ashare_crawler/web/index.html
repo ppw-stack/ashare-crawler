@@ -549,6 +549,11 @@
               <button type="button" data-window="1y" onclick="setChartWindow('1y')" class="window-pill px-2 py-1 rounded text-[11px] font-medium text-on-surface-variant hover:text-on-surface">近1年</button>
               <button type="button" data-window="all" onclick="setChartWindow('all')" class="window-pill px-2 py-1 rounded text-[11px] font-medium text-on-surface-variant hover:text-on-surface">全部</button>
             </div>
+            <button type="button" onclick="toggleCyqPanel()" id="btn-toggle-cyq"
+              class="h-7 px-2.5 rounded-lg border border-outline-variant bg-surface-container-lowest hover:bg-surface-container-low text-[11px] font-medium text-on-surface-variant flex items-center gap-1 transition">
+              <span class="material-symbols-outlined text-[14px]">bar_chart</span>
+              <span>筹码</span>
+            </button>
             <button type="button" onclick="toggleKlineTable()" id="btn-toggle-table"
               class="h-7 px-2.5 rounded-lg border border-outline-variant bg-surface-container-lowest hover:bg-surface-container-low text-[11px] font-medium text-on-surface-variant flex items-center gap-1 transition">
               <span class="material-symbols-outlined text-[14px]">table_rows</span>
@@ -557,27 +562,80 @@
           </div>
         </div>
 
-        <!-- Chart Container with Floating Legend & Empty State -->
-        <div class="relative w-full h-[440px] bg-surface-container-lowest rounded-lg border border-outline-variant/70 overflow-hidden">
-          <!-- Floating OHLCV + MA Crosshair Legend -->
-          <div id="chart-legend" class="pointer-events-none absolute top-2.5 left-3 z-20 max-w-[calc(100%-84px)] bg-surface-container-lowest/90 backdrop-blur-sm border border-outline-variant/80 rounded-lg px-3 py-1.5 shadow-sm flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] tabular-nums">
-            <span class="text-on-surface-variant">悬停 K 线查看 OHLCV 与均线数值</span>
+        <!-- Chart Container with Floating Legend, Empty State & Optional CYQ Side Panel -->
+        <div class="relative w-full h-[440px] bg-surface-container-lowest rounded-lg border border-outline-variant/70 overflow-hidden flex">
+          <div class="relative flex-1 min-w-0 h-full">
+            <!-- Floating OHLCV + MA Crosshair Legend -->
+            <div id="chart-legend" class="pointer-events-none absolute top-2.5 left-3 z-20 max-w-[calc(100%-84px)] bg-surface-container-lowest/90 backdrop-blur-sm border border-outline-variant/80 rounded-lg px-3 py-1.5 shadow-sm flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] tabular-nums">
+              <span class="text-on-surface-variant">悬停 K 线查看 OHLCV 与均线数值</span>
+            </div>
+
+            <!-- TradingView Lightweight Charts Mount Point -->
+            <div id="tv-chart-container" class="w-full h-full"></div>
+
+            <!-- Empty / Error State Overlay -->
+            <div id="chart-empty-overlay" class="hidden absolute inset-0 z-30 bg-surface-container-lowest/95 flex flex-col items-center justify-center gap-3 p-6 text-center">
+              <span class="material-symbols-outlined text-[36px] text-outline">candlestick_chart</span>
+              <div class="text-[14px] font-semibold text-on-surface" id="chart-empty-title">暂无本地 K 线数据</div>
+              <p class="text-[12px] text-on-surface-variant max-w-md" id="chart-empty-desc">当前标的与周期/复权组合尚未同步到本地 Parquet 存储。</p>
+              <button type="button" onclick="syncCurrentSymbolKline()"
+                class="mt-1 h-8 px-4 rounded-lg bg-primary-container hover:bg-primary text-on-primary text-[12px] font-medium flex items-center gap-1.5 shadow-sm transition">
+                <span class="material-symbols-outlined text-[15px]">sync</span>
+                <span id="chart-empty-cta-label">立即同步该标的 K 线</span>
+              </button>
+            </div>
           </div>
 
-          <!-- TradingView Lightweight Charts Mount Point -->
-          <div id="tv-chart-container" class="w-full h-full"></div>
-
-          <!-- Empty / Error State Overlay -->
-          <div id="chart-empty-overlay" class="hidden absolute inset-0 z-30 bg-surface-container-lowest/95 flex flex-col items-center justify-center gap-3 p-6 text-center">
-            <span class="material-symbols-outlined text-[36px] text-outline">candlestick_chart</span>
-            <div class="text-[14px] font-semibold text-on-surface" id="chart-empty-title">暂无本地 K 线数据</div>
-            <p class="text-[12px] text-on-surface-variant max-w-md" id="chart-empty-desc">当前标的与周期/复权组合尚未同步到本地 Parquet 存储。</p>
-            <button type="button" onclick="syncCurrentSymbolKline()"
-              class="mt-1 h-8 px-4 rounded-lg bg-primary-container hover:bg-primary text-on-primary text-[12px] font-medium flex items-center gap-1.5 shadow-sm transition">
-              <span class="material-symbols-outlined text-[15px]">sync</span>
-              <span id="chart-empty-cta-label">立即同步该标的 K 线</span>
-            </button>
-          </div>
+          <!-- Optional Right-Side CYQ Chip Distribution Panel (Individual Stocks, Daily K-Line) -->
+          <aside id="cyq-panel" class="hidden w-[256px] shrink-0 h-full border-l border-outline-variant/80 bg-surface-container-lowest flex flex-col">
+            <div class="px-3 py-1.5 border-b border-outline-variant/70 flex items-center justify-between gap-2 text-[11px]">
+              <span class="font-semibold text-on-surface">筹码分布</span>
+              <span id="cyq-date-label" class="font-mono text-on-surface-variant tabular-nums">--</span>
+            </div>
+            <div class="relative flex-1 min-h-0 bg-surface-container-lowest">
+              <canvas id="cyq-canvas" class="w-full h-full block"></canvas>
+              <div class="pointer-events-none absolute top-1.5 right-2 flex items-center gap-2 text-[10px] text-on-surface-variant bg-surface-container-lowest/85 px-1.5 py-0.5 rounded">
+                <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-xs bg-[#dc2626]/75"></span>获利</span>
+                <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-xs bg-[#2563eb]/70"></span>套牢</span>
+                <span class="inline-flex items-center gap-1"><span class="w-2.5 h-0.5 bg-[#f59e0b]"></span>均本</span>
+              </div>
+              <div id="cyq-empty" class="hidden absolute inset-0 flex items-center justify-center px-4 text-center text-[11px] text-on-surface-variant bg-surface-container-lowest/90">
+                暂无筹码数据
+              </div>
+            </div>
+            <div class="shrink-0 border-t border-outline-variant/80 bg-surface-container-low/40 px-3 py-2 text-[11px] font-mono tabular-nums space-y-1.5">
+              <div>
+                <div class="flex items-center justify-between">
+                  <span class="font-sans text-on-surface-variant">获利比例</span>
+                  <strong id="cyq-benefit" class="text-on-surface">-</strong>
+                </div>
+                <div class="mt-1 h-1.5 w-full rounded-full bg-surface-container-high overflow-hidden">
+                  <div id="cyq-benefit-bar" class="h-full bg-[#dc2626] transition-all" style="width: 0%"></div>
+                </div>
+              </div>
+              <div class="flex items-center justify-between">
+                <span class="font-sans text-on-surface-variant">平均成本</span>
+                <strong id="cyq-avg-cost" class="text-[#d97706]">-</strong>
+              </div>
+              <div class="flex items-center justify-between">
+                <span class="font-sans text-on-surface-variant">90%成本</span>
+                <span id="cyq-cost-90" class="text-on-surface">-</span>
+              </div>
+              <div class="flex items-center justify-between">
+                <span class="font-sans text-on-surface-variant">90%集中度</span>
+                <span id="cyq-conc-90" class="text-on-surface">-</span>
+              </div>
+              <div class="flex items-center justify-between">
+                <span class="font-sans text-on-surface-variant">70%成本</span>
+                <span id="cyq-cost-70" class="text-on-surface">-</span>
+              </div>
+              <div class="flex items-center justify-between">
+                <span class="font-sans text-on-surface-variant">70%集中度</span>
+                <span id="cyq-conc-70" class="text-on-surface">-</span>
+              </div>
+              <div id="cyq-quality-badge" class="hidden pt-1 border-t border-outline-variant/60 font-sans text-[10px] text-[#b45309]"></div>
+            </div>
+          </aside>
         </div>
 
         <!-- Optional Collapsible OHLCV / Intraday Raw Data Table -->
@@ -771,7 +829,17 @@
       intradayDate: '',
       intradayResolvedDate: null,
       intradayItems: [],
-      intradayByTime: {}
+      intradayByTime: {},
+      cyqVisible: false,
+      cyqItems: [],
+      cyqByDate: {},
+      cyqActiveSummary: null,
+      cyqDistribution: [],
+      cyqDistributionDate: null,
+      cyqQuality: null,
+      cyqDistCache: {},
+      cyqRequestSeq: 0,
+      cyqHoverTimer: null
     };
 
     // TradingView Lightweight Charts handles
@@ -1319,6 +1387,14 @@
         }
         if (!param || !param.time) {
           renderLegendForBar(state.klineItems[state.klineItems.length - 1]);
+          if (state.cyqVisible && isCyqSupported()) {
+            const latest = state.cyqItems[state.cyqItems.length - 1] || null;
+            if (latest) {
+              state.cyqActiveSummary = latest;
+              renderCyqSummary(latest, state.cyqQuality);
+              scheduleCyqDistributionForDate(latest.trade_date);
+            }
+          }
           return;
         }
         const dateKey = typeof param.time === 'string'
@@ -1326,6 +1402,20 @@
           : `${param.time.year}-${String(param.time.month).padStart(2, '0')}-${String(param.time.day).padStart(2, '0')}`;
         const bar = state.klineByDate[dateKey];
         if (bar) renderLegendForBar(bar);
+        if (state.cyqVisible && isCyqSupported() && dateKey) {
+          const cyqItem = state.cyqByDate[dateKey];
+          if (cyqItem) {
+            state.cyqActiveSummary = cyqItem;
+            renderCyqSummary(cyqItem, state.cyqQuality);
+          }
+          scheduleCyqDistributionForDate(dateKey);
+        }
+      });
+
+      tvChart.timeScale().subscribeVisibleLogicalRangeChange(() => {
+        if (state.cyqVisible && isCyqSupported()) {
+          renderCyqCanvas();
+        }
       });
 
       // Responsive ResizeObserver
@@ -1341,6 +1431,9 @@
       const container = document.getElementById('tv-chart-container');
       if (container && container.clientWidth > 0 && container.clientHeight > 0) {
         tvChart.applyOptions({ width: container.clientWidth, height: container.clientHeight });
+      }
+      if (state.cyqVisible && isCyqSupported()) {
+        renderCyqCanvas();
       }
     }
 
@@ -2014,6 +2107,7 @@
       if (intraTable) intraTable.classList.toggle('hidden', !isIntraday);
       if (syncLabel) syncLabel.textContent = isIntraday ? '同步最新分时' : '同步最新K线';
       if (emptyCtaLabel) emptyCtaLabel.textContent = isIntraday ? '立即同步该标的分时' : '立即同步该标的 K 线';
+      syncCyqControlsVisibility();
 
       // Update basic header immediately
       const meta = state.currentStockMeta || {};
@@ -2072,9 +2166,286 @@
         renderLegendForBar(lastBar);
         updateQuoteHeader(rt, lastBar);
         renderKlineTable(items);
+        if (state.cyqVisible && isCyqSupported()) {
+          await loadCyqData();
+        }
       } catch (err) {
         showChartEmpty('网络异常', err.message);
       }
+    }
+
+    function isCyqSupported() {
+      return Boolean(state.currentSymbol) && !isBoardSymbol(state.currentSymbol) && state.klinePeriod === '1d';
+    }
+
+    function syncCyqControlsVisibility() {
+      const supported = isCyqSupported();
+      const btn = document.getElementById('btn-toggle-cyq');
+      const panel = document.getElementById('cyq-panel');
+      if (btn) {
+        btn.classList.toggle('hidden', !supported);
+        const active = supported && state.cyqVisible;
+        btn.classList.toggle('border-primary', active);
+        btn.classList.toggle('text-primary', active);
+        btn.classList.toggle('bg-primary-fixed/40', active);
+      }
+      if (panel) {
+        panel.classList.toggle('hidden', !(supported && state.cyqVisible));
+      }
+      resizeTVChart();
+    }
+
+    async function toggleCyqPanel() {
+      if (!isCyqSupported()) return;
+      state.cyqVisible = !state.cyqVisible;
+      syncCyqControlsVisibility();
+      if (state.cyqVisible) {
+        await loadCyqData();
+      }
+    }
+
+    function clearCyqView(message = '暂无筹码数据') {
+      const emptyEl = document.getElementById('cyq-empty');
+      if (emptyEl) {
+        emptyEl.textContent = message;
+        emptyEl.classList.remove('hidden');
+      }
+      const dateEl = document.getElementById('cyq-date-label');
+      if (dateEl) dateEl.textContent = '--';
+      ['cyq-benefit', 'cyq-avg-cost', 'cyq-cost-90', 'cyq-conc-90', 'cyq-cost-70', 'cyq-conc-70'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = '-';
+      });
+      const barEl = document.getElementById('cyq-benefit-bar');
+      if (barEl) barEl.style.width = '0%';
+      const qualEl = document.getElementById('cyq-quality-badge');
+      if (qualEl) {
+        qualEl.textContent = '';
+        qualEl.classList.add('hidden');
+      }
+      const canvas = document.getElementById('cyq-canvas');
+      if (canvas && typeof canvas.getContext === 'function') {
+        const ctx = canvas.getContext('2d');
+        if (ctx) ctx.clearRect(0, 0, canvas.width || 0, canvas.height || 0);
+      }
+    }
+
+    function renderCyqSummary(summary, quality) {
+      const dateEl = document.getElementById('cyq-date-label');
+      const benefitEl = document.getElementById('cyq-benefit');
+      const benefitBarEl = document.getElementById('cyq-benefit-bar');
+      const avgEl = document.getElementById('cyq-avg-cost');
+      const c90El = document.getElementById('cyq-cost-90');
+      const conc90El = document.getElementById('cyq-conc-90');
+      const c70El = document.getElementById('cyq-cost-70');
+      const conc70El = document.getElementById('cyq-conc-70');
+      const qualEl = document.getElementById('cyq-quality-badge');
+
+      if (!summary) {
+        clearCyqView('暂无有效筹码数据（可能缺失换手率）');
+        return;
+      }
+
+      const benefitPct = Math.max(0, Math.min(100, Number(summary.benefit_part || 0) * 100));
+      if (dateEl) dateEl.textContent = summary.trade_date || '--';
+      if (benefitEl) benefitEl.textContent = `${benefitPct.toFixed(2)}%`;
+      if (benefitBarEl) benefitBarEl.style.width = `${benefitPct.toFixed(1)}%`;
+      if (avgEl) avgEl.textContent = fmtNum(summary.avg_cost);
+      if (c90El) c90El.textContent = `${fmtNum(summary.cost_90_low)} ~ ${fmtNum(summary.cost_90_high)}`;
+      if (conc90El) conc90El.textContent = `${(Number(summary.concentration_90 || 0) * 100).toFixed(2)}%`;
+      if (c70El) c70El.textContent = `${fmtNum(summary.cost_70_low)} ~ ${fmtNum(summary.cost_70_high)}`;
+      if (conc70El) conc70El.textContent = `${(Number(summary.concentration_70 || 0) * 100).toFixed(2)}%`;
+
+      if (qualEl) {
+        if (quality && typeof quality.turnover_coverage === 'number' && quality.turnover_coverage < 0.95) {
+          const covPct = (quality.turnover_coverage * 100).toFixed(1);
+          qualEl.textContent = `换手率覆盖 ${covPct}%（缺失 ${quality.missing_turnover_bars} 日），仅供参考`;
+          qualEl.classList.remove('hidden');
+        } else {
+          qualEl.textContent = '';
+          qualEl.classList.add('hidden');
+        }
+      }
+    }
+
+    function renderCyqCanvas() {
+      const canvas = document.getElementById('cyq-canvas');
+      const emptyEl = document.getElementById('cyq-empty');
+      if (!canvas) return;
+      const dist = state.cyqDistribution || [];
+      const summary = state.cyqActiveSummary;
+      if (!dist.length || !summary) {
+        if (emptyEl) emptyEl.classList.remove('hidden');
+        return;
+      }
+      if (emptyEl) emptyEl.classList.add('hidden');
+      if (typeof canvas.getContext !== 'function') return;
+
+      const width = canvas.clientWidth || 256;
+      const height = canvas.clientHeight || 220;
+      const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) ? window.devicePixelRatio : 1;
+      if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
+        canvas.width = Math.round(width * dpr);
+        canvas.height = Math.round(height * dpr);
+      }
+
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.save();
+      ctx.scale(dpr, dpr);
+      ctx.clearRect(0, 0, width, height);
+
+      const padTop = 20;
+      const padBottom = 10;
+      const padLeft = 8;
+      const padRight = 10;
+      const plotW = Math.max(10, width - padLeft - padRight);
+      const plotH = Math.max(10, height - padTop - padBottom);
+
+      const maxPct = dist.reduce((m, b) => Math.max(m, Number(b.percent || 0)), 0) || 1;
+      const minP = dist[0].price;
+      const maxP = dist[dist.length - 1].price;
+      const spanP = Math.max(maxP - minP, 1e-6);
+
+      const priceToY = (price) => {
+        if (candleSeries && typeof candleSeries.priceToCoordinate === 'function') {
+          const coord = candleSeries.priceToCoordinate(Number(price));
+          if (coord !== null && coord !== undefined && Number.isFinite(coord)) {
+            return coord;
+          }
+        }
+        return padTop + (1 - (Number(price) - minP) / spanP) * plotH;
+      };
+
+      const closePrice = Number(summary.close);
+      const barH = Math.max(1.5, Math.min(4, plotH / Math.max(dist.length, 20)));
+
+      for (const bin of dist) {
+        const y = priceToY(bin.price);
+        if (y < -4 || y > height + 4) continue;
+        const barW = Math.max(1, (Number(bin.percent || 0) / maxPct) * plotW);
+        ctx.fillStyle = Number(bin.price) <= closePrice
+          ? 'rgba(220, 38, 38, 0.72)'
+          : 'rgba(37, 99, 235, 0.62)';
+        ctx.fillRect(padLeft, y - barH / 2, barW, barH);
+      }
+
+      // Average cost dashed line
+      if (summary.avg_cost !== null && summary.avg_cost !== undefined) {
+        const avgY = priceToY(summary.avg_cost);
+        if (avgY >= 0 && avgY <= height) {
+          ctx.strokeStyle = '#f59e0b';
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.moveTo(padLeft, avgY);
+          ctx.lineTo(width - padRight, avgY);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+      }
+
+      ctx.restore();
+    }
+
+    async function loadCyqData() {
+      if (!isCyqSupported()) return;
+      const sym = state.currentSymbol;
+      const adjust = state.klineAdjust;
+      const seq = ++state.cyqRequestSeq;
+      if (state.cyqHoverTimer) {
+        clearTimeout(state.cyqHoverTimer);
+        state.cyqHoverTimer = null;
+      }
+
+      try {
+        const res = await fetch(
+          `/api/cyq?symbol=${encodeURIComponent(sym)}&adjust=${encodeURIComponent(adjust)}&limit=120&include_distribution=true`
+        );
+        if (seq !== state.cyqRequestSeq) return;
+        if (!res.ok) {
+          clearCyqView('筹码计算失败');
+          return;
+        }
+        const data = await res.json();
+        if (seq !== state.cyqRequestSeq) return;
+
+        const items = data.items || [];
+        state.cyqItems = items;
+        state.cyqByDate = {};
+        items.forEach(item => { state.cyqByDate[item.trade_date] = item; });
+        state.cyqQuality = data.data_quality || null;
+        state.cyqDistribution = data.distribution || [];
+        state.cyqDistributionDate = data.distribution_date || null;
+
+        if (!items.length) {
+          state.cyqActiveSummary = null;
+          renderCyqSummary(null, state.cyqQuality);
+          return;
+        }
+
+        const latest = items[items.length - 1];
+        state.cyqActiveSummary = latest;
+        if (data.distribution_date && data.distribution) {
+          state.cyqDistCache[`${sym}:${adjust}:${data.distribution_date}`] = {
+            summary: latest,
+            distribution: data.distribution,
+            quality: state.cyqQuality
+          };
+        }
+        renderCyqSummary(latest, state.cyqQuality);
+        renderCyqCanvas();
+      } catch (_) {
+        if (seq === state.cyqRequestSeq) {
+          clearCyqView('筹码加载异常');
+        }
+      }
+    }
+
+    function scheduleCyqDistributionForDate(dateKey) {
+      if (!dateKey || !isCyqSupported() || !state.cyqVisible) return;
+      const sym = state.currentSymbol;
+      const adjust = state.klineAdjust;
+      const cacheKey = `${sym}:${adjust}:${dateKey}`;
+
+      if (state.cyqDistCache[cacheKey]) {
+        const cached = state.cyqDistCache[cacheKey];
+        state.cyqActiveSummary = cached.summary;
+        state.cyqDistribution = cached.distribution;
+        state.cyqDistributionDate = dateKey;
+        renderCyqSummary(cached.summary, cached.quality);
+        renderCyqCanvas();
+        return;
+      }
+
+      if (state.cyqHoverTimer) clearTimeout(state.cyqHoverTimer);
+      const reqSeq = state.cyqRequestSeq;
+      state.cyqHoverTimer = setTimeout(async () => {
+        try {
+          const res = await fetch(
+            `/api/cyq?symbol=${encodeURIComponent(sym)}&adjust=${encodeURIComponent(adjust)}&end=${encodeURIComponent(dateKey)}&limit=1&include_distribution=true`
+          );
+          if (!res.ok || reqSeq !== state.cyqRequestSeq || !state.cyqVisible) return;
+          const data = await res.json();
+          if (reqSeq !== state.cyqRequestSeq || !state.cyqVisible) return;
+          const item = (data.items || [])[0] || null;
+          if (!item) return;
+          const entry = {
+            summary: item,
+            distribution: data.distribution || [],
+            quality: data.data_quality || state.cyqQuality
+          };
+          state.cyqDistCache[cacheKey] = entry;
+          state.cyqByDate[item.trade_date] = item;
+          state.cyqActiveSummary = entry.summary;
+          state.cyqDistribution = entry.distribution;
+          state.cyqDistributionDate = item.trade_date;
+          renderCyqSummary(entry.summary, entry.quality);
+          renderCyqCanvas();
+        } catch (_) {
+          // Ignore transient hover errors
+        }
+      }, 150);
     }
 
     function updateQuoteHeader(rt, lastBar) {
