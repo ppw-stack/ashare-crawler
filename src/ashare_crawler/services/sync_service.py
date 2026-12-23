@@ -3,6 +3,7 @@
 import asyncio
 import time
 import uuid
+from collections.abc import Mapping
 from datetime import date, timedelta
 from typing import Any
 
@@ -26,6 +27,12 @@ from ashare_crawler.models.symbol import (
 )
 from ashare_crawler.providers.base import BaseProvider, ProviderError
 from ashare_crawler.providers.router import FailoverRouter
+from ashare_crawler.services.cyq import (
+    DEFAULT_CYQ_BINS,
+    DEFAULT_CYQ_DECAY,
+    DEFAULT_CYQ_WINDOW,
+    calculate_cyq_records,
+)
 from ashare_crawler.storage.duckdb_store import DuckDBStore
 from ashare_crawler.storage.parquet_store import ParquetStore
 
@@ -141,6 +148,8 @@ class SyncService:
         skipped = 0
         failed = 0
         bars_written = 0
+        cyq_rows = 0
+        cyq_targets: dict[tuple[str, AdjustType], tuple[date, date]] = {}
         errors: list[str] = []
 
         pending_tasks: list[tuple[str, KlinePeriod, AdjustType, date]] = []
@@ -233,10 +242,19 @@ class SyncService:
                             )
                             bars_written += written
                             completed += len(successes)
-                            for sym, period, adj, _ in successes:
+                            for sym, period, adj, bars in successes:
                                 self.duckdb_store.clear_sync_failure(
                                     "kline", sym, period=period.value, adjust=adj.value
                                 )
+                                if period == KlinePeriod.DAILY and bars and not is_board_code(sym):
+                                    min_dt = min(b.trade_date for b in bars)
+                                    max_dt = max(b.trade_date for b in bars)
+                                    key = (sym, adj)
+                                    if key in cyq_targets:
+                                        prev_min, prev_max = cyq_targets[key]
+                                        cyq_targets[key] = (min(prev_min, min_dt), max(prev_max, max_dt))
+                                    else:
+                                        cyq_targets[key] = (min_dt, max_dt)
                         except (OSError, ValueError, RuntimeError) as exc:
                             failed += len(successes)
                             errors.append(f"batch save failed: {exc}")
@@ -368,8 +386,23 @@ class SyncService:
         if bars_written > 0:
             await asyncio.to_thread(self.duckdb_store.refresh_views)
 
+        if (
+            cyq_targets
+            and hasattr(self.duckdb_store, "upsert_stock_cyq")
+            and hasattr(self.duckdb_store, "query_klines_with_ma")
+        ):
+            try:
+                cyq_rows = await asyncio.to_thread(
+                    self._compute_and_store_cyq_for_targets,
+                    cyq_targets,
+                )
+            except (OSError, ValueError, RuntimeError, duckdb.Error) as exc:
+                logger.warning(f"Post-kline automatic CYQ calculation failed: {exc}")
+
         status = "completed" if failed == 0 else ("partial" if completed > 0 else "failed")
         msg = _format_summary()
+        if cyq_rows > 0:
+            msg += f", cyq={cyq_rows}"
         if errors:
             msg += f" | {'; '.join(errors[:3])}"
         self.duckdb_store.update_job(
@@ -384,10 +417,196 @@ class SyncService:
             "job_id": job_id,
             "status": status,
             "bars_written": bars_written,
+            "cyq_rows": cyq_rows,
             "completed": completed,
             "skipped": skipped,
             "failed": failed,
         }
+
+    def _load_bars_for_cyq(
+        self,
+        symbol: str,
+        adjust: AdjustType,
+        min_dt: date | None,
+        max_dt: date | None,
+        window: int,
+    ) -> list[KlineBar]:
+        """Load daily K-lines for CYQ calculation without truncating warmup bars at page limits."""
+        page_size = 5000
+        warmup_calendar_days = int(window * 1.8) + 45
+        warmup_start = (
+            min_dt - timedelta(days=warmup_calendar_days) if min_dt is not None else None
+        )
+        bars_by_date: dict[date, KlineBar] = {}
+        page_end = max_dt
+        while True:
+            page = self.duckdb_store.query_klines_with_ma(
+                symbol=symbol,
+                period=KlinePeriod.DAILY,
+                adjust=adjust,
+                start_date=warmup_start,
+                end_date=page_end,
+                ma_periods=[],
+                limit=page_size,
+            )
+            if not page:
+                break
+            for bar in page:
+                bars_by_date[bar.trade_date] = bar
+            if len(page) < page_size:
+                break
+            earliest = min(b.trade_date for b in page)
+            if warmup_start is not None and earliest <= warmup_start:
+                break
+            page_end = earliest - timedelta(days=1)
+
+        if min_dt is not None and window > 1:
+            preceding = sum(1 for dt in bars_by_date if dt < min_dt)
+            missing_warmup = (window - 1) - preceding
+            if missing_warmup > 0:
+                older_end = (
+                    min(bars_by_date) - timedelta(days=1)
+                    if bars_by_date
+                    else min_dt - timedelta(days=1)
+                )
+                extra = self.duckdb_store.query_klines_with_ma(
+                    symbol=symbol,
+                    period=KlinePeriod.DAILY,
+                    adjust=adjust,
+                    start_date=None,
+                    end_date=older_end,
+                    ma_periods=[],
+                    limit=missing_warmup,
+                )
+                for bar in extra:
+                    bars_by_date[bar.trade_date] = bar
+
+        return [bars_by_date[dt] for dt in sorted(bars_by_date)]
+
+    def _compute_and_store_cyq_for_targets(
+        self,
+        targets: Mapping[tuple[str, AdjustType], tuple[date | None, date | None]],
+        *,
+        window: int = DEFAULT_CYQ_WINDOW,
+        bins: int = DEFAULT_CYQ_BINS,
+        decay: float = DEFAULT_CYQ_DECAY,
+    ) -> int:
+        """Calculate and upsert CYQ records for the given (symbol, adjust) date ranges."""
+        total_written = 0
+        pending_records = []
+        flush_threshold = 500
+
+        for (sym, adj), (min_dt, max_dt) in targets.items():
+            bars = self._load_bars_for_cyq(
+                symbol=sym,
+                adjust=adj,
+                min_dt=min_dt,
+                max_dt=max_dt,
+                window=window,
+            )
+            if not bars:
+                continue
+            records = calculate_cyq_records(
+                bars,
+                symbol=sym,
+                adjust=adj,
+                start_date=min_dt,
+                end_date=max_dt,
+                window=window,
+                bins=bins,
+                decay=decay,
+            )
+            target_dates = {
+                b.trade_date
+                for b in bars
+                if (min_dt is None or b.trade_date >= min_dt)
+                and (max_dt is None or b.trade_date <= max_dt)
+            }
+            computed_dates = {r.summary.trade_date for r in records}
+            skipped_dates = sorted(target_dates - computed_dates)
+            if skipped_dates and hasattr(self.duckdb_store, "delete_stock_cyq_dates"):
+                self.duckdb_store.delete_stock_cyq_dates(sym, adj, skipped_dates)
+            if not records:
+                continue
+            pending_records.extend(records)
+            if len(pending_records) >= flush_threshold:
+                total_written += self.duckdb_store.upsert_stock_cyq(pending_records)
+                pending_records.clear()
+
+        if pending_records:
+            total_written += self.duckdb_store.upsert_stock_cyq(pending_records)
+        return total_written
+
+    async def sync_cyq(
+        self,
+        symbols: list[str] | None = None,
+        adjusts: list[AdjustType] | None = None,
+        start_date: date | None = None,
+        end_date: date | None = None,
+        window: int = DEFAULT_CYQ_WINDOW,
+        bins: int = DEFAULT_CYQ_BINS,
+        decay: float = DEFAULT_CYQ_DECAY,
+    ) -> dict[str, Any]:
+        """Batch-compute and persist CYQ records from locally stored daily K-lines.
+
+        Raises:
+            ValueError: If any symbol or CYQ parameter (``window``, ``bins``, ``decay``) is invalid.
+            Exception: Re-raises any computation or persistence failure after logging and
+                marking the sync job as failed.
+        """
+        if symbols:
+            target_symbols = [
+                Symbol.from_any(s).standard for s in symbols if not is_board_code(s)
+            ]
+        else:
+            target_symbols = [
+                s["symbol"]
+                for s in self.duckdb_store.query_stocks(limit=10000, include_latest=False)
+                if not is_board_code(s["symbol"])
+            ]
+
+        target_adjusts = list(adjusts) if adjusts else [AdjustType.QFQ]
+        targets: dict[tuple[str, AdjustType], tuple[date | None, date | None]] = {
+            (sym, adj): (start_date, end_date)
+            for sym in target_symbols
+            for adj in target_adjusts
+        }
+
+        job_id = f"cyq-{uuid.uuid4().hex[:8]}"
+        self.duckdb_store.create_job(job_id, "cyq", len(targets))
+        try:
+            written = await asyncio.to_thread(
+                self._compute_and_store_cyq_for_targets,
+                targets,
+                window=window,
+                bins=bins,
+                decay=decay,
+            )
+            self.duckdb_store.update_job(
+                job_id,
+                status="completed",
+                completed_items=len(targets),
+                message=f"cyq_rows={written}, targets={len(targets)}",
+                finished=True,
+            )
+            return {
+                "job_id": job_id,
+                "status": "completed",
+                "targets": len(targets),
+                "cyq_rows": written,
+            }
+        except Exception as exc:
+            logger.opt(exception=exc).error(
+                "cyq sync failed | job_id={} targets={}", job_id, len(targets)
+            )
+            self.duckdb_store.update_job(
+                job_id,
+                status="failed",
+                failed_items=len(targets),
+                message=str(exc),
+                finished=True,
+            )
+            raise
 
     async def backfill_daily_reverse(
         self,

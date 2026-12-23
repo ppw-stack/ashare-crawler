@@ -1,9 +1,10 @@
 """FastAPI application, lifespan wiring, and REST endpoints."""
 
 import asyncio
+import math
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,12 @@ from ashare_crawler.providers import (
     TencentProvider,
     THSProvider,
     XueqiuProvider,
+)
+from ashare_crawler.services.cyq import (
+    DEFAULT_CYQ_BINS,
+    DEFAULT_CYQ_DECAY,
+    DEFAULT_CYQ_WINDOW,
+    calculate_cyq,
 )
 from ashare_crawler.services.indicators import (
     INDICATOR_WARMUP_BARS,
@@ -56,7 +63,7 @@ class AppContainer:
 class SyncTriggerRequest(BaseModel):
     action: str = Field(
         ...,
-        pattern="^(stock_list|kline|realtime|boards|board_members|board_kline|intraday|retry_failed)$",
+        pattern="^(stock_list|kline|realtime|boards|board_members|board_kline|intraday|retry_failed|cyq)$",
     )
     symbols: list[str] = Field(default_factory=lambda: ["600519.SH", "000001.SZ"])
     periods: list[KlinePeriod] = Field(default_factory=lambda: [KlinePeriod.DAILY])
@@ -283,6 +290,131 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
             "items": items,
         }
 
+    @api.get("/api/cyq")
+    def get_cyq(
+        symbol: str = Query(..., description="Stock symbol (600519.SH or 600519)"),
+        adjust: AdjustType = Query(default=AdjustType.QFQ, description="Price adjustment type"),
+        start: date | None = Query(default=None, description="Start date filter (YYYY-MM-DD)"),
+        end: date | None = Query(default=None, description="End date filter (YYYY-MM-DD)"),
+        limit: int = Query(default=60, ge=1, le=500, description="Max number of daily CYQ records"),
+        window: int = Query(default=210, ge=30, le=1000, description="Lookback trading-day window"),
+        bins: int = Query(default=150, ge=50, le=500, description="Number of price buckets"),
+        decay: float = Query(default=1.0, ge=0.1, le=2.0, description="Historical chip decay factor"),
+        include_distribution: bool = Query(
+            default=True,
+            description="Include latest trading day price-bucket distribution histogram",
+        ),
+        recompute: bool = Query(
+            default=False,
+            description="Force on-the-fly calculation instead of reading stored CYQ from DuckDB",
+        ),
+    ) -> dict[str, Any]:
+        if is_board_code(symbol):
+            raise HTTPException(status_code=400, detail="CYQ calculation only supports individual stocks")
+        try:
+            norm_symbol = Symbol.from_any(symbol).standard
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        if start is not None and end is not None and start > end:
+            raise HTTPException(status_code=400, detail="start must be on or before end")
+
+        use_stored = (
+            not recompute
+            and window == DEFAULT_CYQ_WINDOW
+            and bins == DEFAULT_CYQ_BINS
+            and decay == DEFAULT_CYQ_DECAY
+        )
+        source_mode = "computed"
+        result = None
+        if use_stored:
+            stored_result = _c().duckdb_store.query_stock_cyq(
+                symbol=norm_symbol,
+                adjust=adjust,
+                start_date=start,
+                end_date=end,
+                limit=limit,
+                include_distribution=include_distribution,
+            )
+            if stored_result is not None and stored_result.items:
+                current_bars = _c().duckdb_store.query_klines_with_ma(
+                    symbol=norm_symbol,
+                    period=KlinePeriod.DAILY,
+                    adjust=adjust,
+                    start_date=start,
+                    end_date=end,
+                    ma_periods=[],
+                    limit=limit,
+                )
+                current_close_by_date = {
+                    b.trade_date: round(b.close, 4) for b in current_bars
+                }
+                is_consistent = (
+                    bool(current_bars)
+                    and stored_result.items[-1].trade_date == current_bars[-1].trade_date
+                    and all(
+                        item.trade_date in current_close_by_date
+                        and math.isclose(
+                            item.close,
+                            current_close_by_date[item.trade_date],
+                            rel_tol=0.0,
+                            abs_tol=1e-4,
+                        )
+                        for item in stored_result.items
+                    )
+                )
+                if is_consistent:
+                    result = stored_result
+                    source_mode = "database"
+                else:
+                    logger.warning(
+                        "stored_cyq_inconsistent fallback=computed operation=get_cyq "
+                        f"symbol={norm_symbol} adjust={adjust.value}"
+                    )
+
+        if result is None:
+            if start is not None:
+                warmup_start: date | None = start - timedelta(days=int(window * 1.8) + 45)
+                query_limit = 5000
+            else:
+                warmup_start = None
+                query_limit = limit + window - 1
+
+            bars = _c().duckdb_store.query_klines_with_ma(
+                symbol=norm_symbol,
+                period=KlinePeriod.DAILY,
+                adjust=adjust,
+                start_date=warmup_start,
+                end_date=end,
+                ma_periods=[],
+                limit=query_limit,
+            )
+            result = calculate_cyq(
+                bars,
+                start_date=start,
+                end_date=end,
+                limit=limit,
+                window=window,
+                bins=bins,
+                decay=decay,
+                include_distribution=include_distribution,
+            )
+        return {
+            "symbol": norm_symbol,
+            "adjust": adjust.value,
+            "source": source_mode,
+            "window": window,
+            "bins": bins,
+            "decay": decay,
+            "count": len(result.items),
+            "data_quality": result.data_quality.model_dump(mode="json"),
+            "items": [item.model_dump(mode="json") for item in result.items],
+            "distribution_date": (
+                result.distribution_date.isoformat() if result.distribution_date else None
+            ),
+            "distribution": [b.model_dump(mode="json") for b in result.distribution],
+        }
+
     @api.get("/api/intraday")
     async def get_intraday(
         symbol: str = Query(..., description="Stock symbol (600519.SH) or THS board code (ths_881155)"),
@@ -482,6 +614,19 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
                 return await svc.retry_failed_items(
                     max_attempts=max(1, _c().settings.retry_max_attempts),
                     preferred_provider=req.provider,
+                )
+            if req.action == "cyq":
+                symbols_arg = (
+                    req.symbols
+                    if ("symbols" in req.model_fields_set and req.symbols and req.symbols != ["ALL"])
+                    else None
+                )
+                requested_adjusts = [req.adjust] if req.adjust is not None else None
+                return await svc.sync_cyq(
+                    symbols=symbols_arg,
+                    adjusts=requested_adjusts,
+                    start_date=req.start_date,
+                    end_date=req.end_date,
                 )
             return await svc.sync_boards(
                 board_type=req.board_type,

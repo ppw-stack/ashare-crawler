@@ -52,99 +52,101 @@ def test_api_endpoints_and_kline_ma(tmp_path):
         scheduler_enabled=False,
     )
     container: AppContainer = build_container(settings)
-    container.parquet_store.save_klines(
-        [
-            KlineBar(
-                symbol="000001.SZ",
-                period=KlinePeriod.WEEKLY,
-                adjust=AdjustType.QFQ,
-                trade_date=date(2026, 12, 4),
-                open=11.0,
-                high=11.5,
-                low=10.8,
-                close=11.2,
-                source="eastmoney",
-            ),
-            KlineBar(
-                symbol="000001.SZ",
-                period=KlinePeriod.WEEKLY,
-                adjust=AdjustType.QFQ,
-                trade_date=date(2026, 12, 11),
-                open=11.2,
-                high=12.0,
-                low=11.1,
-                close=11.8,
-                source="eastmoney",
-            ),
-        ]
-    )
-    container.duckdb_store.refresh_views()
-    container.duckdb_store.upsert_boards(
-        [
-            ConceptBoard(
-                board_code="BK0477",
-                board_name="酿酒行业",
-                board_type=BoardType.INDUSTRY,
-                pct_change=2.1,
-                source="eastmoney",
-            ),
-            ConceptBoard(
-                board_code="BK0800",
-                board_name="人工智能",
-                board_type=BoardType.CONCEPT,
-                pct_change=3.5,
-                source="eastmoney",
-            ),
-        ]
-    )
-    container.duckdb_store.replace_board_members(
-        "BK0477",
-        [
-            BoardMember(
-                board_code="BK0477",
-                board_type=BoardType.INDUSTRY,
-                symbol="600519.SH",
-                stock_name="贵州茅台",
-                source="eastmoney",
-            )
-        ],
-    )
+    try:
+        container.parquet_store.save_klines(
+            [
+                KlineBar(
+                    symbol="000001.SZ",
+                    period=KlinePeriod.WEEKLY,
+                    adjust=AdjustType.QFQ,
+                    trade_date=date(2026, 12, 4),
+                    open=11.0,
+                    high=11.5,
+                    low=10.8,
+                    close=11.2,
+                    source="eastmoney",
+                ),
+                KlineBar(
+                    symbol="000001.SZ",
+                    period=KlinePeriod.WEEKLY,
+                    adjust=AdjustType.QFQ,
+                    trade_date=date(2026, 12, 11),
+                    open=11.2,
+                    high=12.0,
+                    low=11.1,
+                    close=11.8,
+                    source="eastmoney",
+                ),
+            ]
+        )
+        container.duckdb_store.refresh_views()
+        container.duckdb_store.upsert_boards(
+            [
+                ConceptBoard(
+                    board_code="BK0477",
+                    board_name="酿酒行业",
+                    board_type=BoardType.INDUSTRY,
+                    pct_change=2.1,
+                    source="eastmoney",
+                ),
+                ConceptBoard(
+                    board_code="BK0800",
+                    board_name="人工智能",
+                    board_type=BoardType.CONCEPT,
+                    pct_change=3.5,
+                    source="eastmoney",
+                ),
+            ]
+        )
+        container.duckdb_store.replace_board_members(
+            "BK0477",
+            [
+                BoardMember(
+                    board_code="BK0477",
+                    board_type=BoardType.INDUSTRY,
+                    symbol="600519.SH",
+                    stock_name="贵州茅台",
+                    source="eastmoney",
+                )
+            ],
+        )
 
-    app = create_app(custom_container=container)
-    with TestClient(app) as client:
-        r_health = client.get("/api/health")
-        assert r_health.status_code == 200
-        assert r_health.json()["storage"]["kline_bar_count"] == 2
+        app = create_app(custom_container=container)
+        with TestClient(app) as client:
+            r_health = client.get("/api/health")
+            assert r_health.status_code == 200
+            assert r_health.json()["storage"]["kline_bar_count"] == 2
 
-        r_prov = client.get("/api/providers/status")
-        assert r_prov.status_code == 200
-        names = {p["name"] for p in r_prov.json()["providers"]}
-        assert names == {"eastmoney", "tencent", "xueqiu", "ths", "baostock", "exchange"}
+            r_prov = client.get("/api/providers/status")
+            assert r_prov.status_code == 200
+            names = {p["name"] for p in r_prov.json()["providers"]}
+            assert names == {"eastmoney", "tencent", "xueqiu", "ths", "baostock", "exchange"}
 
-        r_kline = client.get("/api/kline?symbol=000001.SZ&period=1w&adjust=qfq&ma=2,5")
-        assert r_kline.status_code == 200
-        data = r_kline.json()
-        assert data["count"] == 2
-        assert data["items"][1]["ma_custom"]["ma2"] == 11.5
+            r_kline = client.get("/api/kline?symbol=000001.SZ&period=1w&adjust=qfq&ma=2,5")
+            assert r_kline.status_code == 200
+            data = r_kline.json()
+            assert data["count"] == 2
+            assert data["items"][1]["ma_custom"]["ma2"] == 11.5
 
-        r_home = client.get("/")
-        assert r_home.status_code == 200
-        assert "股票多平台数据爬取与管理平台" in r_home.text
+            r_home = client.get("/")
+            assert r_home.status_code == 200
+            assert "股票多平台数据爬取与管理平台" in r_home.text
 
-        r_ind = client.get("/api/boards?board_type=industry")
-        assert r_ind.status_code == 200
-        assert r_ind.json()["count"] == 1
-        assert r_ind.json()["boards"][0]["board_code"] == "BK0477"
+            r_ind = client.get("/api/boards?board_type=industry")
+            assert r_ind.status_code == 200
+            assert r_ind.json()["count"] == 1
+            assert r_ind.json()["boards"][0]["board_code"] == "BK0477"
 
-        r_mem = client.get("/api/boards/BK0477/members")
-        assert r_mem.status_code == 200
-        assert r_mem.json()["items"][0]["symbol"] == "600519.SH"
+            r_mem = client.get("/api/boards/BK0477/members")
+            assert r_mem.status_code == 200
+            assert r_mem.json()["items"][0]["symbol"] == "600519.SH"
 
-        r_sb = client.get("/api/stocks/600519.SH/boards")
-        assert r_sb.status_code == 200
-        assert r_sb.json()["items"][0]["board_name"] == "酿酒行业"
+            r_sb = client.get("/api/stocks/600519.SH/boards")
+            assert r_sb.status_code == 200
+            assert r_sb.json()["items"][0]["board_name"] == "酿酒行业"
 
-    container.duckdb_store.close()
+    finally:
+        container.duckdb_store.close()
 
 
 def test_sync_kline_all_three_adjusts_and_board_kline(tmp_path):
@@ -156,102 +158,104 @@ def test_sync_kline_all_three_adjusts_and_board_kline(tmp_path):
         scheduler_enabled=False,
     )
     container: AppContainer = build_container(settings)
-    container.duckdb_store.upsert_boards(
-        [
-            ConceptBoard(
-                board_code="BK0477",
-                board_name="酿酒行业",
-                board_type=BoardType.INDUSTRY,
-                pct_change=2.1,
-                source="eastmoney",
-            ),
-        ]
-    )
+    try:
+        container.duckdb_store.upsert_boards(
+            [
+                ConceptBoard(
+                    board_code="BK0477",
+                    board_name="酿酒行业",
+                    board_type=BoardType.INDUSTRY,
+                    pct_change=2.1,
+                    source="eastmoney",
+                ),
+            ]
+        )
 
-    with respx.mock(assert_all_called=True) as mock:
-        # Stock K-line: must be called for all 3 adjust types (fqt=1, 2, 0)
-        for fqt, close_px in (("1", "1510.0"), ("2", "9800.0"), ("0", "1515.0")):
+        with respx.mock(assert_all_called=True) as mock:
+            # Stock K-line: must be called for all 3 adjust types (fqt=1, 2, 0)
+            for fqt, close_px in (("1", "1510.0"), ("2", "9800.0"), ("0", "1515.0")):
+                mock.get(
+                    "https://push2his.eastmoney.com/api/qt/stock/kline/get",
+                    params__contains={"secid": "1.600519", "fqt": fqt, "klt": "101"},
+                ).mock(
+                    return_value=httpx.Response(
+                        200,
+                        json={
+                            "data": {
+                                "klines": [
+                                    f"2026-12-15,1500.0,{close_px},{close_px},1495.0,10000,15000000.0,1.5,0.7,10.0,0.5"
+                                ]
+                            }
+                        },
+                    )
+                )
+
+            # Board K-line: called with secid=90.BK0477 and fqt=0
             mock.get(
                 "https://push2his.eastmoney.com/api/qt/stock/kline/get",
-                params__contains={"secid": "1.600519", "fqt": fqt, "klt": "101"},
+                params__contains={"secid": "90.BK0477", "fqt": "0", "klt": "101"},
             ).mock(
                 return_value=httpx.Response(
                     200,
                     json={
                         "data": {
                             "klines": [
-                                f"2026-12-15,1500.0,{close_px},{close_px},1495.0,10000,15000000.0,1.5,0.7,10.0,0.5"
+                                "2026-12-14,1200.0,1220.0,1230.0,1195.0,500000,800000000.0,2.92,1.67,20.0,1.2",
+                                "2026-12-15,1222.0,1245.0,1250.0,1218.0,560000,910000000.0,2.62,2.05,25.0,1.4",
                             ]
                         }
                     },
                 )
             )
 
-        # Board K-line: called with secid=90.BK0477 and fqt=0
-        mock.get(
-            "https://push2his.eastmoney.com/api/qt/stock/kline/get",
-            params__contains={"secid": "90.BK0477", "fqt": "0", "klt": "101"},
-        ).mock(
-            return_value=httpx.Response(
-                200,
-                json={
-                    "data": {
-                        "klines": [
-                            "2026-12-14,1200.0,1220.0,1230.0,1195.0,500000,800000000.0,2.92,1.67,20.0,1.2",
-                            "2026-12-15,1222.0,1245.0,1250.0,1218.0,560000,910000000.0,2.62,2.05,25.0,1.4",
-                        ]
-                    }
-                },
-            )
-        )
+            app = create_app(custom_container=container)
+            with TestClient(app) as client:
+                r_sync = client.post(
+                    "/api/sync/trigger",
+                    json={
+                        "action": "kline",
+                        "symbols": ["600519.SH"],
+                        "periods": ["1d"],
+                        "provider": "eastmoney",
+                    },
+                )
+                assert r_sync.status_code == 200
+                body = r_sync.json()
+                assert body["completed"] == 3
+                assert body["bars_written"] == 3
 
-        app = create_app(custom_container=container)
-        with TestClient(app) as client:
-            r_sync = client.post(
-                "/api/sync/trigger",
-                json={
-                    "action": "kline",
-                    "symbols": ["600519.SH"],
-                    "periods": ["1d"],
-                    "provider": "eastmoney",
-                },
-            )
-            assert r_sync.status_code == 200
-            body = r_sync.json()
-            assert body["completed"] == 3
-            assert body["bars_written"] == 3
+                # All 3 adjust types should be queryable immediately
+                for adj, expected_close in (("qfq", 1510.0), ("hfq", 9800.0), ("none", 1515.0)):
+                    r_q = client.get(f"/api/kline?symbol=600519.SH&period=1d&adjust={adj}")
+                    assert r_q.status_code == 200
+                    assert r_q.json()["count"] == 1
+                    assert r_q.json()["items"][0]["close"] == expected_close
 
-            # All 3 adjust types should be queryable immediately
-            for adj, expected_close in (("qfq", 1510.0), ("hfq", 9800.0), ("none", 1515.0)):
-                r_q = client.get(f"/api/kline?symbol=600519.SH&period=1d&adjust={adj}")
-                assert r_q.status_code == 200
-                assert r_q.json()["count"] == 1
-                assert r_q.json()["items"][0]["close"] == expected_close
+                # Sync board K-line
+                r_bsync = client.post(
+                    "/api/sync/trigger",
+                    json={
+                        "action": "board_kline",
+                        "board_type": "industry",
+                        "periods": ["1d"],
+                        "provider": "eastmoney",
+                    },
+                )
+                assert r_bsync.status_code == 200
+                assert r_bsync.json()["bars_written"] == 2
 
-            # Sync board K-line
-            r_bsync = client.post(
-                "/api/sync/trigger",
-                json={
-                    "action": "board_kline",
-                    "board_type": "industry",
-                    "periods": ["1d"],
-                    "provider": "eastmoney",
-                },
-            )
-            assert r_bsync.status_code == 200
-            assert r_bsync.json()["bars_written"] == 2
+                # Query board K-line (even if adjust=qfq is passed, resolves to none)
+                r_bk = client.get("/api/kline?symbol=BK0477&period=1d&adjust=qfq&ma=2")
+                assert r_bk.status_code == 200
+                bk_data = r_bk.json()
+                assert bk_data["symbol"] == "BK0477"
+                assert bk_data["adjust"] == "none"
+                assert bk_data["count"] == 2
+                assert bk_data["items"][1]["close"] == 1245.0
+                assert bk_data["items"][1]["ma_custom"]["ma2"] == 1232.5
 
-            # Query board K-line (even if adjust=qfq is passed, resolves to none)
-            r_bk = client.get("/api/kline?symbol=BK0477&period=1d&adjust=qfq&ma=2")
-            assert r_bk.status_code == 200
-            bk_data = r_bk.json()
-            assert bk_data["symbol"] == "BK0477"
-            assert bk_data["adjust"] == "none"
-            assert bk_data["count"] == 2
-            assert bk_data["items"][1]["close"] == 1245.0
-            assert bk_data["items"][1]["ma_custom"]["ma2"] == 1232.5
-
-    container.duckdb_store.close()
+    finally:
+        container.duckdb_store.close()
 
 
 def test_static_assets_are_served_locally(tmp_path):
@@ -493,6 +497,311 @@ def test_intraday_api_query_and_trigger(tmp_path):
                 max_attempts=container.settings.retry_max_attempts,
                 preferred_provider=None,
             )
+    finally:
+        container.duckdb_store.close()
+
+
+def test_cyq_api_endpoint_and_validation(tmp_path):
+    from datetime import timedelta
+
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        duckdb_path=tmp_path / "data" / "ashare.duckdb",
+        parquet_dir=tmp_path / "data" / "parquet",
+        scheduler_enabled=False,
+    )
+    container = build_container(settings)
+    try:
+        bars = [
+            KlineBar(
+                symbol="600519.SH",
+                period=KlinePeriod.DAILY,
+                adjust=AdjustType.QFQ,
+                trade_date=date(2026, 6, 1) + timedelta(days=i),
+                open=100.0 + i * 0.5,
+                high=101.0 + i * 0.5,
+                low=99.0 + i * 0.5,
+                close=100.5 + i * 0.5,
+                volume=50000.0,
+                amount=5000000.0,
+                turnover_rate=3.5 if i % 10 != 0 else None,
+                source="tencent",
+            )
+            for i in range(45)
+        ]
+        container.parquet_store.save_klines(bars)
+        container.duckdb_store.refresh_views()
+
+        app = create_app(custom_container=container)
+        with TestClient(app) as client:
+            resp = client.get("/api/cyq?symbol=600519&limit=10&window=30")
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["symbol"] == "600519.SH"
+            assert body["adjust"] == "qfq"
+            assert body["count"] == 10
+            assert len(body["items"]) == 10
+            assert body["distribution_date"] == body["items"][-1]["trade_date"]
+            assert len(body["distribution"]) > 0
+            assert body["data_quality"]["total_input_bars"] == 39
+            assert body["data_quality"]["missing_turnover_bars"] > 0
+            assert 0.0 < body["data_quality"]["turnover_coverage"] < 1.0
+
+            # Date range filter with warmup
+            start_d = (date(2026, 6, 1) + timedelta(days=35)).isoformat()
+            end_d = (date(2026, 6, 1) + timedelta(days=40)).isoformat()
+            range_resp = client.get(
+                f"/api/cyq?symbol=600519.SH&start={start_d}&end={end_d}&include_distribution=false"
+            )
+            assert range_resp.status_code == 200
+            range_body = range_resp.json()
+            assert range_body["count"] == 6
+            assert range_body["distribution"] == []
+            assert range_body["distribution_date"] is None
+
+            # Unknown stock returns empty result cleanly
+            empty_resp = client.get("/api/cyq?symbol=000001.SZ")
+            assert empty_resp.status_code == 200
+            assert empty_resp.json()["count"] == 0
+
+            # Validation errors
+            assert client.get("/api/cyq?symbol=BK0477").status_code == 400
+            assert client.get("/api/cyq?symbol=ths_881155").status_code == 400
+            assert client.get("/api/cyq?symbol=invalid").status_code == 400
+            assert (
+                client.get("/api/cyq?symbol=600519.SH&start=2026-07-10&end=2026-07-01").status_code
+                == 400
+            )
+
+            # Trigger batch CYQ persistence from existing local daily K-lines
+            trig = client.post(
+                "/api/sync/trigger",
+                json={"action": "cyq", "symbols": ["600519.SH"], "adjust": "qfq", "background": False},
+            )
+            assert trig.status_code == 200
+            trig_body = trig.json()
+            assert trig_body["status"] == "completed"
+            assert trig_body["cyq_rows"] > 0
+
+            # Default GET /api/cyq now reads from DuckDB; recompute=true forces on-the-fly calculation
+            stored_resp = client.get("/api/cyq?symbol=600519.SH&limit=10")
+            assert stored_resp.status_code == 200
+            stored_body = stored_resp.json()
+            assert stored_body["source"] == "database"
+            assert stored_body["count"] == 10
+            assert len(stored_body["distribution"]) > 0
+
+            recomp_resp = client.get("/api/cyq?symbol=600519.SH&limit=10&recompute=true")
+            assert recomp_resp.status_code == 200
+            assert recomp_resp.json()["source"] == "computed"
+
+            # Health endpoint reports persisted CYQ row count
+            health = client.get("/api/health").json()
+            assert health["storage"]["cyq_row_count"] == trig_body["cyq_rows"]
+    finally:
+        container.duckdb_store.close()
+
+
+async def test_sync_klines_automatically_computes_and_stores_cyq(tmp_path):
+    from datetime import timedelta
+
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        duckdb_path=tmp_path / "data" / "ashare.duckdb",
+        parquet_dir=tmp_path / "data" / "parquet",
+        scheduler_enabled=False,
+    )
+    container = build_container(settings)
+    sample_bars = [
+        KlineBar(
+            symbol="600519.SH",
+            period=KlinePeriod.DAILY,
+            adjust=AdjustType.QFQ,
+            trade_date=date(2026, 8, 1) + timedelta(days=i),
+            open=120.0 + i,
+            high=121.0 + i,
+            low=119.0 + i,
+            close=120.5 + i,
+            volume=10000.0,
+            amount=1200000.0,
+            turnover_rate=3.0,
+            source="tencent",
+        )
+        for i in range(10)
+    ]
+
+    container.router.execute = AsyncMock(return_value=sample_bars)
+    try:
+        res = await container.sync_service.sync_klines(
+            symbols=["600519.SH"],
+            periods=[KlinePeriod.DAILY],
+            adjusts=[AdjustType.QFQ],
+            incremental=False,
+        )
+        assert res["status"] == "completed"
+        assert res["bars_written"] == 10
+        assert res["cyq_rows"] == 10
+
+        stored = container.duckdb_store.query_stock_cyq("600519.SH", AdjustType.QFQ, limit=20)
+        assert stored is not None
+        assert len(stored.items) == 10
+        assert stored.distribution_date == sample_bars[-1].trade_date
+        assert len(stored.distribution) > 0
+    finally:
+        container.duckdb_store.close()
+
+
+async def test_cyq_stale_close_fallback_and_skipped_day_cleanup(tmp_path):
+    from datetime import timedelta
+
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        duckdb_path=tmp_path / "data" / "ashare.duckdb",
+        parquet_dir=tmp_path / "data" / "parquet",
+        scheduler_enabled=False,
+    )
+    container = build_container(settings)
+    try:
+        bars = [
+            KlineBar(
+                symbol="600519.SH",
+                period=KlinePeriod.DAILY,
+                adjust=AdjustType.QFQ,
+                trade_date=date(2026, 6, 1) + timedelta(days=i),
+                open=100.0 + i,
+                high=101.0 + i,
+                low=99.0 + i,
+                close=100.5 + i,
+                volume=50000.0,
+                amount=5000000.0,
+                turnover_rate=3.0,
+                source="tencent",
+            )
+            for i in range(10)
+        ]
+        container.parquet_store.save_klines(bars)
+        container.duckdb_store.refresh_views()
+        await container.sync_service.sync_cyq(symbols=["600519.SH"], adjusts=[AdjustType.QFQ])
+
+        app = create_app(custom_container=container)
+        with TestClient(app) as client:
+            # Initially served from DuckDB
+            res1 = client.get("/api/cyq?symbol=600519.SH&limit=10").json()
+            assert res1["source"] == "database"
+            assert res1["items"][-1]["close"] == 109.5
+
+            # Rewrite K-lines with adjusted prices without updating stock_cyq
+            rewritten = [
+                bar.model_copy(
+                    update={
+                        "open": bar.open * 0.5,
+                        "high": bar.high * 0.5,
+                        "low": bar.low * 0.5,
+                        "close": bar.close * 0.5,
+                    }
+                )
+                for bar in bars
+            ]
+            container.parquet_store.save_klines(rewritten)
+            container.duckdb_store.refresh_views()
+
+            # Endpoint detects close mismatch and recomputes on-the-fly
+            res2 = client.get("/api/cyq?symbol=600519.SH&limit=10").json()
+            assert res2["source"] == "computed"
+            assert res2["items"][-1]["close"] == 54.75
+
+            # Overwrite bars with missing turnover_rate and recompute CYQ -> stale DB rows are deleted
+            no_tr_bars = [bar.model_copy(update={"turnover_rate": None}) for bar in rewritten]
+            container.parquet_store.save_klines(no_tr_bars)
+            container.duckdb_store.refresh_views()
+            await container.sync_service.sync_cyq(symbols=["600519.SH"], adjusts=[AdjustType.QFQ])
+
+            assert container.duckdb_store.query_stock_cyq("600519.SH", AdjustType.QFQ, limit=20) is None
+    finally:
+        container.duckdb_store.close()
+
+
+async def test_sync_cyq_paginates_full_range_and_logs_failures(tmp_path):
+    from datetime import timedelta
+
+    import pytest
+    from loguru import logger
+
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        duckdb_path=tmp_path / "data" / "ashare.duckdb",
+        parquet_dir=tmp_path / "data" / "parquet",
+        scheduler_enabled=False,
+    )
+    container = build_container(settings)
+    try:
+        # Simulate >5000 bars across two pages to verify _load_bars_for_cyq does not truncate
+        total_bars = 5005
+        start_d = date(2005, 1, 1)
+        all_bars = [
+            KlineBar(
+                symbol="600519.SH",
+                period=KlinePeriod.DAILY,
+                adjust=AdjustType.QFQ,
+                trade_date=start_d + timedelta(days=i),
+                open=10.0,
+                high=11.0,
+                low=9.5,
+                close=10.5,
+                volume=1000.0,
+                amount=10000.0,
+                turnover_rate=2.0,
+                source="tencent",
+            )
+            for i in range(total_bars)
+        ]
+
+        def fake_query(
+            symbol,
+            period=KlinePeriod.DAILY,
+            adjust=AdjustType.QFQ,
+            start_date=None,
+            end_date=None,
+            ma_periods=None,
+            limit=500,
+        ):
+            filtered = [
+                b
+                for b in all_bars
+                if (start_date is None or b.trade_date >= start_date)
+                and (end_date is None or b.trade_date <= end_date)
+            ]
+            return filtered[-limit:]
+
+        container.duckdb_store.query_klines_with_ma = fake_query  # type: ignore[method-assign]
+        loaded = container.sync_service._load_bars_for_cyq(
+            symbol="600519.SH",
+            adjust=AdjustType.QFQ,
+            min_dt=None,
+            max_dt=None,
+            window=210,
+        )
+        assert len(loaded) == total_bars
+        assert loaded[0].trade_date == all_bars[0].trade_date
+        assert loaded[-1].trade_date == all_bars[-1].trade_date
+
+        # Verify sync_cyq logs structured context + exception and marks job failed on error
+        captured_logs: list[str] = []
+        sink_id = logger.add(captured_logs.append, level="ERROR")
+        try:
+            with pytest.raises(ValueError, match="window"):
+                await container.sync_service.sync_cyq(
+                    symbols=["600519.SH"],
+                    adjusts=[AdjustType.QFQ],
+                    window=0,
+                )
+        finally:
+            logger.remove(sink_id)
+
+        assert any("cyq sync failed | job_id=" in msg and "targets=1" in msg for msg in captured_logs)
+        jobs = container.duckdb_store.query_jobs(limit=5)
+        assert jobs[0]["job_type"] == "cyq"
+        assert jobs[0]["status"] == "failed"
     finally:
         container.duckdb_store.close()
 
