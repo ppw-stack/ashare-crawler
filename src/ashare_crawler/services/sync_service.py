@@ -464,6 +464,15 @@ class SyncService:
         board_type: BoardType | None = None,
         preferred_provider: str | None = None,
     ) -> dict[str, object]:
+        """Sync the industry and concept board list and record the job status.
+
+        Args:
+            board_type: Restrict the sync to one board type, or None for all types.
+            preferred_provider: Force a specific data provider, or None to load balance.
+
+        Returns:
+            Job id plus counts of boards stored, split by industry and concept.
+        """
         job_id = f"boards-{uuid.uuid4().hex[:8]}"
         self.duckdb_store.create_job(job_id, "boards", 1)
         board_count = 0
