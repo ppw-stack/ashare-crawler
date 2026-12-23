@@ -613,7 +613,7 @@ async def test_retry_failed_items_records_clears_and_caps_retries(tmp_path):
 class _FakeBoardKlineProvider(BaseProvider):
     """THS stand-in whose `boards` fetch can be made to fail.
 
-    When ``boards_fail`` is set, the inline `sync_boards_and_heat` refresh cannot
+    When ``boards_fail`` is set, the inline `sync_boards` refresh cannot
     produce any `ths_*` board, which is the state that used to be reported as a
     successful board K-line run.
     """
