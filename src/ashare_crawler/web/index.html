@@ -1997,6 +1997,8 @@
       }
       if (listEl) listEl.scrollTop = prevScrollTop;
       if (isBoardSymbol(symbol)) {
+        // Entering a board view always exits the "返回板块列表" state, so its members list is reachable again.
+        state.boardsListOpen = false;
         state.activeBoardCode = symbol;
         state.activeBoardName = state.currentStockMeta?.name || symbol;
         state.activeBoardType = state.currentStockMeta?.boardType || null;

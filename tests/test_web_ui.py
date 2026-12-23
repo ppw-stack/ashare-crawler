@@ -584,7 +584,15 @@ if (testCase === 'sidebar_fallback') {
       backListHidden: getEl('btn-back-to-boards-list').classList.contains('hidden'),
     };
 
-    console.log(JSON.stringify({ sidebarHtml, conceptVisibility, afterSelectBoard, afterSearch, afterSelectMember, afterBackToStock, afterSelectBoardOnStockTab, afterReturnToBoardsList }));
+    // Selecting a board again leaves the boards-list state and reopens the members list
+    await vm.runInContext(`selectBoard('ths_300013', { symbol: 'ths_300013', name: '大飞机', market: 'CONCEPT', isBoard: true, boardType: 'concept' })`, ctx);
+    const afterReselectBoard = {
+      boardsHidden: getEl('boards-card').classList.contains('hidden'),
+      membersHidden: getEl('board-members-card').classList.contains('hidden'),
+      backListHidden: getEl('btn-back-to-boards-list').classList.contains('hidden'),
+    };
+
+    console.log(JSON.stringify({ sidebarHtml, conceptVisibility, afterSelectBoard, afterSearch, afterSelectMember, afterBackToStock, afterSelectBoardOnStockTab, afterReturnToBoardsList, afterReselectBoard }));
   })().catch(err => {
     console.error(err);
     process.exit(1);
@@ -959,6 +967,12 @@ def test_board_members_section_replaces_boards_table_and_sidebar_fallback():
         "boardsHidden": False,
         "membersHidden": True,
         "backListHidden": True,
+    }
+    # Selecting a board afterwards must not stay stuck in the boards-list state
+    assert out["afterReselectBoard"] == {
+        "boardsHidden": True,
+        "membersHidden": False,
+        "backListHidden": False,
     }
 
     # Sidebar container uses absolute inset-0 inside lg:relative wrapper to align with main column height
