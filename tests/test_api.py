@@ -504,3 +504,75 @@ def test_intraday_api_query_and_trigger(tmp_path):
             )
     finally:
         container.duckdb_store.close()
+
+
+def test_cyq_api_endpoint_and_validation(tmp_path):
+    from datetime import timedelta
+
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        duckdb_path=tmp_path / "data" / "ashare.duckdb",
+        parquet_dir=tmp_path / "data" / "parquet",
+        scheduler_enabled=False,
+    )
+    container = build_container(settings)
+    bars = [
+        KlineBar(
+            symbol="600519.SH",
+            period=KlinePeriod.DAILY,
+            adjust=AdjustType.QFQ,
+            trade_date=date(2026, 6, 1) + timedelta(days=i),
+            open=100.0 + i * 0.5,
+            high=101.0 + i * 0.5,
+            low=99.0 + i * 0.5,
+            close=100.5 + i * 0.5,
+            volume=50000.0,
+            amount=5000000.0,
+            turnover_rate=3.5 if i % 10 != 0 else None,
+            source="tencent",
+        )
+        for i in range(45)
+    ]
+    container.parquet_store.save_klines(bars)
+    container.duckdb_store.refresh_views()
+
+    app = create_app(custom_container=container)
+    with TestClient(app) as client:
+        resp = client.get("/api/cyq?symbol=600519&limit=10&window=30")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["symbol"] == "600519.SH"
+        assert body["adjust"] == "qfq"
+        assert body["count"] == 10
+        assert len(body["items"]) == 10
+        assert body["distribution_date"] == body["items"][-1]["trade_date"]
+        assert len(body["distribution"]) > 0
+        assert body["data_quality"]["total_input_bars"] == 39
+        assert body["data_quality"]["missing_turnover_bars"] > 0
+        assert 0.0 < body["data_quality"]["turnover_coverage"] < 1.0
+
+        # Date range filter with warmup
+        start_d = (date(2026, 6, 1) + timedelta(days=35)).isoformat()
+        end_d = (date(2026, 6, 1) + timedelta(days=40)).isoformat()
+        range_resp = client.get(
+            f"/api/cyq?symbol=600519.SH&start={start_d}&end={end_d}&include_distribution=false"
+        )
+        assert range_resp.status_code == 200
+        range_body = range_resp.json()
+        assert range_body["count"] == 6
+        assert range_body["distribution"] == []
+        assert range_body["distribution_date"] is None
+
+        # Unknown stock returns empty result cleanly
+        empty_resp = client.get("/api/cyq?symbol=000001.SZ")
+        assert empty_resp.status_code == 200
+        assert empty_resp.json()["count"] == 0
+
+        # Validation errors
+        assert client.get("/api/cyq?symbol=BK0477").status_code == 400
+        assert client.get("/api/cyq?symbol=ths_881155").status_code == 400
+        assert client.get("/api/cyq?symbol=invalid").status_code == 400
+        assert (
+            client.get("/api/cyq?symbol=600519.SH&start=2026-07-10&end=2026-07-01").status_code
+            == 400
+        )

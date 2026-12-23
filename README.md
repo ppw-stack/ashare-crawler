@@ -76,3 +76,25 @@
   - `GET /api/jobs`：`retry_failed` 类型任务的状态（`completed` / `partial` / `failed`），消息形如 `retried=…, ok=…, failed=…`，并列出各子任务 ID。
   - 日志：`retry_failed job started` / `retry_failed job finished` 记录每次重试的开始与结束；被跳过的分组记为 warning；子任务抛出异常时记录完整堆栈。
 - 回滚：回退镜像即可移除定时重试任务。`sync_failures` 表会保留在 DuckDB 中，旧版本代码不读取该表，不影响运行。
+
+## 个股筹码分布（本地计算）
+
+基于本地已落盘的日 K 线（`OHLC` + `turnover_rate`）按东方财富同款三角分布 + 换手率指数衰减模型实时计算，不发起外部网络请求。
+
+### 查询：`GET /api/cyq`
+
+| 参数 | 必填 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `symbol` | 是 | - | 股票代码（如 `600519.SH` 或 `600519`），不支持板块代码 |
+| `adjust` | 否 | `qfq` | 复权方式：`qfq`（推荐）、`hfq`、`none` |
+| `start` / `end` | 否 | - | 输出日期区间（`YYYY-MM-DD`），含端点 |
+| `limit` | 否 | `60` | 返回最近交易日数，取值 1–500 |
+| `window` | 否 | `210` | 筹码回溯窗口交易日数，取值 30–1000 |
+| `bins` | 否 | `150` | 价格分桶数量，取值 50–500 |
+| `decay` | 否 | `1.0` | 历史筹码衰减系数，取值 0.1–2.0 |
+| `include_distribution` | 否 | `true` | 是否返回最新交易日的分价位筹码峰分布 |
+
+返回字段：
+- `items`：每日筹码指标（`trade_date`、`close`、`benefit_part` 获利比例、`avg_cost` 平均成本、`cost_90_low`/`cost_90_high`/`concentration_90`、`cost_70_low`/`cost_70_high`/`concentration_70`）。
+- `distribution_date`、`distribution`：最新交易日的分价位筹码占比列表（`price`、`percent`），可用于直接绘制筹码峰。
+- `data_quality`：输入日 K 的换手率覆盖统计（`total_input_bars`、`valid_turnover_bars`、`missing_turnover_bars`、`turnover_coverage`），便于识别换手率缺失导致的计算偏差。

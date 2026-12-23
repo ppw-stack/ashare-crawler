@@ -163,3 +163,43 @@ class HeatRank(BaseModel):
     score: float | None = None
     pct_change: float | None = None
     source: str
+
+
+class CyqBin(BaseModel):
+    """Single price bucket in a chip distribution histogram."""
+
+    price: float
+    percent: float
+
+
+class CyqSummary(BaseModel):
+    """Daily chip distribution (CYQ) summary metrics for a stock."""
+
+    trade_date: date
+    close: float
+    benefit_part: float
+    avg_cost: float
+    cost_90_low: float
+    cost_90_high: float
+    concentration_90: float
+    cost_70_low: float
+    cost_70_high: float
+    concentration_70: float
+
+
+class CyqDataQuality(BaseModel):
+    """Input data completeness metrics for local CYQ calculation."""
+
+    total_input_bars: int
+    valid_turnover_bars: int
+    missing_turnover_bars: int
+    turnover_coverage: float
+
+
+class CyqResult(BaseModel):
+    """Full local chip distribution calculation output."""
+
+    items: list[CyqSummary] = Field(default_factory=list)
+    distribution_date: date | None = None
+    distribution: list[CyqBin] = Field(default_factory=list)
+    data_quality: CyqDataQuality

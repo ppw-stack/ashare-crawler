@@ -3,7 +3,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +29,7 @@ from ashare_crawler.providers import (
     THSProvider,
     XueqiuProvider,
 )
+from ashare_crawler.services.cyq import calculate_cyq
 from ashare_crawler.services.scheduler import SyncScheduler
 from ashare_crawler.services.sync_service import SyncService
 from ashare_crawler.storage.duckdb_store import DuckDBStore
@@ -247,6 +248,72 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
             "ma_periods": ma_periods,
             "count": len(bars),
             "items": [b.model_dump(mode="json") for b in bars],
+        }
+
+    @api.get("/api/cyq")
+    def get_cyq(
+        symbol: str = Query(..., description="Stock symbol (600519.SH or 600519)"),
+        adjust: AdjustType = Query(default=AdjustType.QFQ, description="Price adjustment type"),
+        start: date | None = Query(default=None, description="Start date filter (YYYY-MM-DD)"),
+        end: date | None = Query(default=None, description="End date filter (YYYY-MM-DD)"),
+        limit: int = Query(default=60, ge=1, le=500, description="Max number of daily CYQ records"),
+        window: int = Query(default=210, ge=30, le=1000, description="Lookback trading-day window"),
+        bins: int = Query(default=150, ge=50, le=500, description="Number of price buckets"),
+        decay: float = Query(default=1.0, ge=0.1, le=2.0, description="Historical chip decay factor"),
+        include_distribution: bool = Query(
+            default=True,
+            description="Include latest trading day price-bucket distribution histogram",
+        ),
+    ) -> dict[str, Any]:
+        if is_board_code(symbol):
+            raise HTTPException(status_code=400, detail="CYQ calculation only supports individual stocks")
+        try:
+            norm_symbol = Symbol.from_any(symbol).standard
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        if start is not None and end is not None and start > end:
+            raise HTTPException(status_code=400, detail="start must be on or before end")
+
+        if start is not None:
+            warmup_start: date | None = start - timedelta(days=int(window * 1.8) + 45)
+            query_limit = 5000
+        else:
+            warmup_start = None
+            query_limit = limit + window - 1
+
+        bars = _c().duckdb_store.query_klines_with_ma(
+            symbol=norm_symbol,
+            period=KlinePeriod.DAILY,
+            adjust=adjust,
+            start_date=warmup_start,
+            end_date=end,
+            ma_periods=[],
+            limit=query_limit,
+        )
+        result = calculate_cyq(
+            bars,
+            start_date=start,
+            end_date=end,
+            limit=limit,
+            window=window,
+            bins=bins,
+            decay=decay,
+            include_distribution=include_distribution,
+        )
+        return {
+            "symbol": norm_symbol,
+            "adjust": adjust.value,
+            "window": window,
+            "bins": bins,
+            "decay": decay,
+            "count": len(result.items),
+            "data_quality": result.data_quality.model_dump(mode="json"),
+            "items": [item.model_dump(mode="json") for item in result.items],
+            "distribution_date": (
+                result.distribution_date.isoformat() if result.distribution_date else None
+            ),
+            "distribution": [b.model_dump(mode="json") for b in result.distribution],
         }
 
     @api.get("/api/intraday")
