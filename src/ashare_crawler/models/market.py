@@ -139,8 +139,6 @@ class ConceptBoard(BaseModel):
     stock_count: int | None = None
     up_count: int | None = None
     down_count: int | None = None
-    turnover_rate: float | None = None
-    total_mv: float | None = None
     source: str
 
 
@@ -151,15 +149,4 @@ class BoardMember(BaseModel):
     board_type: BoardType
     symbol: str
     stock_name: str = ""
-    source: str
-
-
-class HeatRank(BaseModel):
-    """Stock popularity / attention rank from social platforms."""
-
-    rank: int
-    symbol: str
-    name: str
-    score: float | None = None
-    pct_change: float | None = None
     source: str

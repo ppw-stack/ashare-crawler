@@ -63,15 +63,14 @@ class FailoverRouter:
     """Routes requests across prioritized providers with automatic failover."""
 
     DEFAULT_PRIORITIES: dict[str, list[str]] = {
-        "stock_list": ["eastmoney", "sina", "exchange", "baostock"],
-        "kline": ["tencent", "sina", "eastmoney", "baostock", "exchange"],
-        "realtime": ["sina", "tencent", "eastmoney", "xueqiu", "exchange"],
+        "stock_list": ["exchange"],
+        "kline": ["eastmoney"],
+        "realtime": ["eastmoney", "tencent", "xueqiu"],
         "adj_factor": ["eastmoney", "baostock"],
         "boards": ["ths"],
         "board_members": ["ths"],
         "board_kline": ["ths"],
         "intraday": ["ths"],
-        "heat_rank": ["xueqiu", "eastmoney"],
     }
 
     LOAD_BALANCE_POOLS: dict[str, list[str]] = {
@@ -117,7 +116,6 @@ class FailoverRouter:
                     "board_members": p.capabilities.board_members,
                     "board_kline": p.capabilities.board_kline,
                     "intraday": p.capabilities.intraday,
-                    "heat_rank": p.capabilities.heat_rank,
                 },
             }
             for name, p in self.providers.items()

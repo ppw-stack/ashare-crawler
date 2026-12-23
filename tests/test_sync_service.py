@@ -1,5 +1,5 @@
 import asyncio
-from datetime import UTC, date, datetime
+from datetime import date
 from unittest.mock import AsyncMock, patch
 
 import duckdb
@@ -10,11 +10,9 @@ from ashare_crawler.models.market import (
     AdjustType,
     BoardType,
     ConceptBoard,
-    HeatRank,
     IntradayBar,
     KlineBar,
     KlinePeriod,
-    RealtimeQuote,
 )
 from ashare_crawler.providers.base import (
     AuthRequiredError,
@@ -39,132 +37,6 @@ class _FakeRouter:
         if isinstance(result, Exception):
             raise result
         return result
-
-
-class _FakeStore:
-    def __init__(self, stocks=None):
-        self.stocks = stocks or []
-        self.heat_ranks = []
-
-    def create_job(self, job_id, job_type, total_items):
-        self.job = (job_id, job_type, total_items)
-
-    def update_job(self, job_id, **kwargs):
-        self.job_update = kwargs
-
-    def upsert_boards(self, boards):
-        return len(boards)
-
-    def query_stocks(self, limit=50):
-        return self.stocks[:limit]
-
-    def replace_heat_ranks(self, ranks):
-        self.heat_ranks = ranks
-        return len(ranks)
-
-
-@pytest.mark.asyncio
-async def test_sync_heat_rank_enriches_missing_name_and_pct_change():
-    rank = HeatRank(
-        rank=1,
-        symbol="000158.SZ",
-        name="",
-        score=2.0,
-        pct_change=None,
-        source="eastmoney",
-    )
-    quote = RealtimeQuote(
-        symbol="000158.SZ",
-        name="实时名称",
-        price=10.0,
-        pct_change=3.5,
-        quote_time=datetime.now(UTC),
-        source="sina",
-    )
-    store = _FakeStore(stocks=[{"symbol": "000158.SZ", "name": "本地名称"}])
-    router = _FakeRouter(
-        {
-            "boards": [],
-            "heat_rank": [rank],
-            "realtime": [quote],
-        }
-    )
-    service = SyncService(router=router, parquet_store=None, duckdb_store=store)
-
-    result = await service.sync_boards_and_heat()
-
-    assert result["heat_ranks"] == 1
-    assert store.heat_ranks[0].name == "实时名称"
-    assert store.heat_ranks[0].pct_change == 3.5
-    assert router.calls == [
-        ("boards", None, True),
-        ("heat_rank", None, True),
-        ("realtime", None, True),
-    ]
-
-
-@pytest.mark.asyncio
-async def test_sync_heat_rank_keeps_original_when_enrichment_fails():
-    rank = HeatRank(
-        rank=1,
-        symbol="000158.SZ",
-        name="",
-        score=2.0,
-        pct_change=None,
-        source="eastmoney",
-    )
-    store = _FakeStore(stocks=[{"symbol": "000158.SZ", "name": "本地名称"}])
-    router = _FakeRouter(
-        {
-            "boards": [],
-            "heat_rank": [rank],
-            "realtime": RuntimeError("realtime unavailable"),
-        }
-    )
-    service = SyncService(router=router, parquet_store=None, duckdb_store=store)
-
-    result = await service.sync_boards_and_heat()
-
-    assert result["heat_ranks"] == 1
-    assert store.heat_ranks[0].name == "本地名称"
-    assert store.heat_ranks[0].pct_change is None
-
-
-@pytest.mark.asyncio
-async def test_sync_heat_rank_respects_preferred_provider():
-    rank = HeatRank(
-        rank=1,
-        symbol="000158.SZ",
-        name="",
-        score=2.0,
-        pct_change=None,
-        source="eastmoney",
-    )
-    quote = RealtimeQuote(
-        symbol="000158.SZ",
-        name="实时名称",
-        price=10.0,
-        pct_change=3.5,
-        quote_time=datetime.now(UTC),
-        source="eastmoney",
-    )
-    store = _FakeStore()
-    router = _FakeRouter(
-        {
-            "boards": [],
-            "heat_rank": [rank],
-            "realtime": [quote],
-        }
-    )
-    service = SyncService(router=router, parquet_store=None, duckdb_store=store)
-
-    await service.sync_boards_and_heat(preferred_provider="eastmoney")
-
-    assert router.calls == [
-        ("boards", "eastmoney", False),
-        ("heat_rank", "eastmoney", False),
-        ("realtime", "eastmoney", False),
-    ]
 
 
 class _CountingKlineProvider(BaseProvider):
@@ -204,7 +76,7 @@ async def test_sync_klines_pipeline_skips_up_to_date_and_respects_default_adjust
 
         async with httpx.AsyncClient() as client:
             provider = _CountingKlineProvider(client=client)
-            router = FailoverRouter(providers={"tencent": provider})
+            router = FailoverRouter(providers={"eastmoney": provider})
             service = SyncService(
                 router=router,
                 parquet_store=pq_store,
@@ -244,7 +116,7 @@ async def test_sync_klines_propagates_flusher_error_without_hanging(tmp_path, mo
         monkeypatch.setattr(db_store, "update_job", failing_update_job)
         async with httpx.AsyncClient() as client:
             provider = _CountingKlineProvider(client=client)
-            router = FailoverRouter(providers={"tencent": provider})
+            router = FailoverRouter(providers={"eastmoney": provider})
             service = SyncService(
                 router=router,
                 parquet_store=pq_store,
@@ -664,19 +536,12 @@ async def test_sync_board_members_uses_ths_only_by_default(tmp_path):
                     board_type=BoardType.INDUSTRY,
                     source="eastmoney",
                 ),
-                ConceptBoard(
-                    board_code="sina_new_jrhy",
-                    board_name="金融行业",
-                    board_type=BoardType.INDUSTRY,
-                    source="sina",
-                ),
             ]
         )
         async with httpx.AsyncClient() as client:
             p_ths = _FakeMemberProvider("ths", client=client)
-            p_sina = _FakeMemberProvider("sina", client=client)
             p_em = _FakeMemberProvider("eastmoney", client=client)
-            router = FailoverRouter(providers={"ths": p_ths, "sina": p_sina, "eastmoney": p_em})
+            router = FailoverRouter(providers={"ths": p_ths, "eastmoney": p_em})
             service = SyncService(
                 router=router,
                 parquet_store=pq_store,
@@ -688,18 +553,12 @@ async def test_sync_board_members_uses_ths_only_by_default(tmp_path):
             res = await service.sync_board_members()
             assert res["status"] == "completed"
             assert p_ths.calls == ["ths_881155"]
-            assert p_sina.calls == []
             assert p_em.calls == []
 
             # Explicit preferred_provider="eastmoney" still selects BK* boards
             res_em = await service.sync_board_members(preferred_provider="eastmoney")
             assert res_em["status"] == "completed"
             assert p_em.calls == ["BK0475"]
-
-            # Explicit preferred_provider="sina" still selects sina_* boards
-            res_sina = await service.sync_board_members(preferred_provider="sina")
-            assert res_sina["status"] == "completed"
-            assert p_sina.calls == ["sina_new_jrhy"]
     finally:
         db_store.close()
 
@@ -754,7 +613,7 @@ async def test_retry_failed_items_records_clears_and_caps_retries(tmp_path):
 class _FakeBoardKlineProvider(BaseProvider):
     """THS stand-in whose `boards` fetch can be made to fail.
 
-    When ``boards_fail`` is set, the inline `sync_boards_and_heat` refresh cannot
+    When ``boards_fail`` is set, the inline `sync_boards` refresh cannot
     produce any `ths_*` board, which is the state that used to be reported as a
     successful board K-line run.
     """

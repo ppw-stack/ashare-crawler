@@ -13,7 +13,6 @@ from ashare_crawler.models.market import (
     BoardMember,
     BoardType,
     ConceptBoard,
-    HeatRank,
     IntradayBar,
     KlineBar,
     KlinePeriod,
@@ -50,7 +49,6 @@ class ProviderCapabilities:
     board_members: bool = False
     board_kline: bool = False
     intraday: bool = False
-    heat_rank: bool = False
 
 
 class TokenBucketRateLimiter:
@@ -129,5 +127,45 @@ class BaseProvider:
     async def fetch_intraday(self, symbol: str) -> list[IntradayBar]:
         raise NotImplementedError(f"{self.name} does not support fetch_intraday")
 
-    async def fetch_heat_rank(self, limit: int = 30) -> list[HeatRank]:
-        raise NotImplementedError(f"{self.name} does not support fetch_heat_rank")
+
+def resample_daily_bars(bars: list[KlineBar], period: KlinePeriod) -> list[KlineBar]:
+    """Aggregate daily bars into weekly or monthly bars when a source only serves daily."""
+    if period == KlinePeriod.DAILY or not bars:
+        return bars
+
+    buckets: dict[tuple[int, int], list[KlineBar]] = {}
+    for bar in sorted(bars, key=lambda b: b.trade_date):
+        if period == KlinePeriod.WEEKLY:
+            iso = bar.trade_date.isocalendar()
+            key = (iso.year, iso.week)
+        else:
+            key = (bar.trade_date.year, bar.trade_date.month)
+        buckets.setdefault(key, []).append(bar)
+
+    result: list[KlineBar] = []
+    prev_close: float | None = None
+    for _, group in sorted(buckets.items()):
+        first, last = group[0], group[-1]
+        high_val = max(b.high for b in group)
+        low_val = min(b.low for b in group)
+        pct_change = round((last.close - prev_close) / prev_close * 100, 2) if prev_close else None
+        change_amt = round(last.close - prev_close, 4) if prev_close else None
+        result.append(
+            KlineBar(
+                symbol=last.symbol,
+                period=period,
+                adjust=last.adjust,
+                trade_date=last.trade_date,
+                open=first.open,
+                high=high_val,
+                low=low_val,
+                close=last.close,
+                volume=sum(b.volume for b in group),
+                amount=sum(b.amount for b in group),
+                pct_change=pct_change,
+                change_amount=change_amt,
+                source=last.source,
+            )
+        )
+        prev_close = last.close
+    return result
