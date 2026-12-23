@@ -932,8 +932,8 @@ def test_board_members_section_replaces_boards_table_and_sidebar_fallback():
         "backBoardHidden": False,
     }
 
-    # Switching back to stock tab restores boards card
-    assert out["afterBackToStock"] == {"boardsHidden": False, "membersHidden": True}
+    # Switching back to stock tab keeps industry/concept boards card hidden
+    assert out["afterBackToStock"] == {"boardsHidden": True, "membersHidden": True}
 
     # Sidebar container uses absolute inset-0 inside lg:relative wrapper to align with main column height
     try:

@@ -543,12 +543,12 @@
               </button>
             </div>
 
-            <!-- Sub-chart Indicator Selector -->
-            <div id="kline-sub-group" class="inline-flex items-center bg-surface-container-low p-0.5 rounded-lg border border-outline-variant">
-              <button type="button" data-sub="volume" onclick="setSubIndicator('volume')" class="sub-pill px-2 py-1 rounded text-[11px] font-semibold bg-surface-container-lowest text-primary shadow-sm">成交量</button>
-              <button type="button" data-sub="macd" onclick="setSubIndicator('macd')" class="sub-pill px-2 py-1 rounded text-[11px] font-medium text-on-surface-variant hover:text-on-surface">MACD</button>
-              <button type="button" data-sub="kdj" onclick="setSubIndicator('kdj')" class="sub-pill px-2 py-1 rounded text-[11px] font-medium text-on-surface-variant hover:text-on-surface">KDJ</button>
-              <button type="button" data-sub="rsi" onclick="setSubIndicator('rsi')" class="sub-pill px-2 py-1 rounded text-[11px] font-medium text-on-surface-variant hover:text-on-surface">RSI</button>
+            <!-- Sub-chart Indicator Multi-Selector -->
+            <div id="kline-sub-group" class="inline-flex items-center gap-0.5 bg-surface-container-low p-0.5 rounded-lg border border-outline-variant" title="支持同时开启多个副图指标">
+              <button type="button" data-sub="volume" onclick="toggleSubIndicator('volume')" class="sub-pill px-2 py-1 rounded text-[11px] font-semibold bg-surface-container-lowest text-primary shadow-sm">成交量</button>
+              <button type="button" data-sub="macd" onclick="toggleSubIndicator('macd')" class="sub-pill px-2 py-1 rounded text-[11px] font-medium text-on-surface-variant hover:text-on-surface">MACD</button>
+              <button type="button" data-sub="kdj" onclick="toggleSubIndicator('kdj')" class="sub-pill px-2 py-1 rounded text-[11px] font-medium text-on-surface-variant hover:text-on-surface">KDJ</button>
+              <button type="button" data-sub="rsi" onclick="toggleSubIndicator('rsi')" class="sub-pill px-2 py-1 rounded text-[11px] font-medium text-on-surface-variant hover:text-on-surface">RSI</button>
             </div>
           </div>
 
@@ -574,12 +574,15 @@
         </div>
 
         <!-- Chart Container with Floating Legend, Empty State & Optional CYQ Side Panel -->
-        <div class="relative w-full h-[440px] bg-surface-container-lowest rounded-lg border border-outline-variant/70 overflow-hidden flex">
+        <div id="chart-stage" class="relative w-full bg-surface-container-lowest rounded-lg border border-outline-variant/70 overflow-hidden flex" style="height: 440px;">
           <div class="relative flex-1 min-w-0 h-full">
             <!-- Floating OHLCV + MA Crosshair Legend -->
             <div id="chart-legend" class="pointer-events-none absolute top-2.5 left-3 z-20 max-w-[calc(100%-84px)] bg-surface-container-lowest/90 backdrop-blur-sm border border-outline-variant/80 rounded-lg px-3 py-1.5 shadow-sm flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] tabular-nums">
               <span class="text-on-surface-variant">悬停 K 线查看 OHLCV 与均线数值</span>
             </div>
+
+            <!-- Stacked Sub-Pane Labels & Dividers -->
+            <div id="sub-pane-labels" class="pointer-events-none absolute inset-0 z-10"></div>
 
             <!-- TradingView Lightweight Charts Mount Point -->
             <div id="tv-chart-container" class="w-full h-full"></div>
@@ -693,8 +696,8 @@
 
       <!-- 3. Bottom Intelligence Card: Industry & Concept Boards / Board Constituent Stocks -->
       <section class="grid grid-cols-1 gap-4">
-        <!-- Industry & Concept Boards (shown in stock mode) -->
-        <div id="boards-card" class="bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm overflow-hidden">
+        <!-- Industry & Concept Boards (hidden when viewing individual stocks) -->
+        <div id="boards-card" class="hidden bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm overflow-hidden">
           <div class="px-4 py-3 border-b border-outline-variant flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-2">
               <span class="material-symbols-outlined text-primary-container text-[17px]">category</span>
@@ -834,7 +837,7 @@
       chartWindow: '6m',
       maVisible: { 5: true, 10: true, 20: true, 60: true },
       bollVisible: false,
-      subIndicator: 'volume',
+      subIndicators: { volume: true, macd: false, kdj: false, rsi: false },
       klineItems: [],
       klineByDate: {},
       intradayDate: '',
@@ -1546,14 +1549,19 @@
         ? `<span class="text-outline-variant">|</span><span class="text-[#e11d48]">UP ${fmtNum(bar.boll_upper)}</span><span class="text-[#64748b]">MID ${fmtNum(bar.boll_mid)}</span><span class="text-[#059669]">DN ${fmtNum(bar.boll_lower)}</span>`
         : '';
 
-      let subHtml = '';
-      if (state.subIndicator === 'macd' && bar.macd_dif != null) {
-        subHtml = `<span class="text-outline-variant">|</span><span class="text-[#2563eb]">DIF ${fmtNum(bar.macd_dif)}</span><span class="text-[#f59e0b]">DEA ${fmtNum(bar.macd_dea)}</span><span class="${pctColorClass(bar.macd_hist)}">MACD ${fmtNum(bar.macd_hist)}</span>`;
-      } else if (state.subIndicator === 'kdj' && bar.kdj_k != null) {
-        subHtml = `<span class="text-outline-variant">|</span><span class="text-[#2563eb]">K ${fmtNum(bar.kdj_k)}</span><span class="text-[#f59e0b]">D ${fmtNum(bar.kdj_d)}</span><span class="text-[#9333ea]">J ${fmtNum(bar.kdj_j)}</span>`;
-      } else if (state.subIndicator === 'rsi' && bar.rsi6 != null) {
-        subHtml = `<span class="text-outline-variant">|</span><span class="text-[#2563eb]">RSI6 ${fmtNum(bar.rsi6)}</span><span class="text-[#f59e0b]">RSI12 ${fmtNum(bar.rsi12)}</span><span class="text-[#9333ea]">RSI24 ${fmtNum(bar.rsi24)}</span>`;
+      const subParts = [];
+      if (state.subIndicators.macd && bar.macd_dif != null) {
+        subParts.push(`<span class="text-[#2563eb]">DIF ${fmtNum(bar.macd_dif)}</span><span class="text-[#f59e0b]">DEA ${fmtNum(bar.macd_dea)}</span><span class="${pctColorClass(bar.macd_hist)}">MACD ${fmtNum(bar.macd_hist)}</span>`);
       }
+      if (state.subIndicators.kdj && bar.kdj_k != null) {
+        subParts.push(`<span class="text-[#2563eb]">K ${fmtNum(bar.kdj_k)}</span><span class="text-[#f59e0b]">D ${fmtNum(bar.kdj_d)}</span><span class="text-[#9333ea]">J ${fmtNum(bar.kdj_j)}</span>`);
+      }
+      if (state.subIndicators.rsi && bar.rsi6 != null) {
+        subParts.push(`<span class="text-[#2563eb]">RSI6 ${fmtNum(bar.rsi6)}</span><span class="text-[#f59e0b]">RSI12 ${fmtNum(bar.rsi12)}</span><span class="text-[#9333ea]">RSI24 ${fmtNum(bar.rsi24)}</span>`);
+      }
+      const subHtml = subParts.length
+        ? subParts.map(p => `<span class="text-outline-variant">|</span>${p}`).join('')
+        : '';
 
       el.innerHTML = `
         <span class="font-semibold text-on-surface">${escapeHtml(bar.trade_date)}</span>
@@ -1993,6 +2001,15 @@
         s.applyOptions({ visible: false });
       });
       if (volumeSeries) volumeSeries.applyOptions({ visible: true });
+      const stage = document.getElementById('chart-stage');
+      if (stage && stage.style) stage.style.height = '440px';
+      const labelsEl = document.getElementById('sub-pane-labels');
+      if (labelsEl) labelsEl.innerHTML = '';
+      if (typeof tvChart.priceScale === 'function') {
+        tvChart.priceScale('right').applyOptions({ scaleMargins: { top: 0.12, bottom: 0.24 } });
+        tvChart.priceScale('volume').applyOptions({ scaleMargins: { top: 0.80, bottom: 0 } });
+      }
+      resizeTVChart();
 
       intradayPriceSeries.applyOptions({ visible: true });
       intradayAvgSeries.applyOptions({ visible: true });
@@ -2684,18 +2701,66 @@
       }
     }
 
+    const SUB_INDICATOR_META = [
+      { key: 'volume', scaleId: 'volume', label: '成交量' },
+      { key: 'macd', scaleId: 'sub_macd', label: 'MACD(12,26,9)' },
+      { key: 'kdj', scaleId: 'sub_kdj', label: 'KDJ(9,3,3)' },
+      { key: 'rsi', scaleId: 'sub_rsi', label: 'RSI(6,12,24)' }
+    ];
+
     function applySubIndicatorVisibility() {
-      const sub = state.subIndicator;
-      if (volumeSeries) volumeSeries.applyOptions({ visible: sub === 'volume' });
+      const subs = state.subIndicators;
+      if (volumeSeries) volumeSeries.applyOptions({ visible: Boolean(subs.volume) });
       ['macd_hist', 'macd_dif', 'macd_dea'].forEach(k => {
-        if (subSeriesMap[k]) subSeriesMap[k].applyOptions({ visible: sub === 'macd' });
+        if (subSeriesMap[k]) subSeriesMap[k].applyOptions({ visible: Boolean(subs.macd) });
       });
       ['kdj_k', 'kdj_d', 'kdj_j'].forEach(k => {
-        if (subSeriesMap[k]) subSeriesMap[k].applyOptions({ visible: sub === 'kdj' });
+        if (subSeriesMap[k]) subSeriesMap[k].applyOptions({ visible: Boolean(subs.kdj) });
       });
       ['rsi6', 'rsi12', 'rsi24'].forEach(k => {
-        if (subSeriesMap[k]) subSeriesMap[k].applyOptions({ visible: sub === 'rsi' });
+        if (subSeriesMap[k]) subSeriesMap[k].applyOptions({ visible: Boolean(subs.rsi) });
       });
+
+      if (!tvChart || state.klinePeriod === 'intraday') return;
+
+      const active = SUB_INDICATOR_META.filter(m => subs[m.key]);
+      const n = active.length;
+      const mainH = n === 0 ? 400 : 340;
+      const subH = 100;
+      const totalH = mainH + n * subH;
+
+      const stage = document.getElementById('chart-stage');
+      if (stage && stage.style) stage.style.height = `${totalH}px`;
+
+      const mainBottom = n === 0 ? 0.06 : (n * subH) / totalH + 0.025;
+      if (typeof tvChart.priceScale === 'function') {
+        tvChart.priceScale('right').applyOptions({
+          scaleMargins: { top: 0.08, bottom: Math.min(0.85, mainBottom) }
+        });
+      }
+
+      const labelsEl = document.getElementById('sub-pane-labels');
+      const labelHtml = [];
+      active.forEach((meta, idx) => {
+        const topPx = mainH + idx * subH;
+        const paneTop = (topPx + 14) / totalH;
+        const paneBottom = ((n - 1 - idx) * subH + 4) / totalH;
+        if (typeof tvChart.priceScale === 'function') {
+          tvChart.priceScale(meta.scaleId).applyOptions({
+            scaleMargins: {
+              top: Math.max(0, Math.min(0.95, paneTop)),
+              bottom: Math.max(0, Math.min(0.95, paneBottom))
+            }
+          });
+        }
+        labelHtml.push(
+          `<div style="top:${topPx}px" class="absolute left-0 right-[60px] border-t border-outline-variant/60">` +
+            `<span class="inline-block ml-2 mt-0.5 px-1.5 py-0.2 rounded bg-surface-container-lowest/85 font-mono text-[10px] font-semibold text-on-surface-variant">${meta.label}</span>` +
+          `</div>`
+        );
+      });
+      if (labelsEl) labelsEl.innerHTML = labelHtml.join('');
+      resizeTVChart();
     }
 
     function toggleBoll() {
@@ -2708,10 +2773,11 @@
       }
     }
 
-    function setSubIndicator(sub) {
-      state.subIndicator = sub;
+    function toggleSubIndicator(sub) {
+      if (!(sub in state.subIndicators)) return;
+      state.subIndicators[sub] = !state.subIndicators[sub];
       document.querySelectorAll('.sub-pill').forEach(btn => {
-        const active = btn.dataset.sub === sub;
+        const active = Boolean(state.subIndicators[btn.dataset.sub]);
         btn.className = active
           ? 'sub-pill px-2 py-1 rounded text-[11px] font-semibold bg-surface-container-lowest text-primary shadow-sm'
           : 'sub-pill px-2 py-1 rounded text-[11px] font-medium text-on-surface-variant hover:text-on-surface';
@@ -3003,17 +3069,17 @@
       const membersCard = document.getElementById('board-members-card');
       const backBoardBtn = document.getElementById('btn-back-to-board');
       const backListBtn = document.getElementById('btn-back-to-boards-list');
-      const showMembers = state.sidebarTab === 'industry'
-        || state.sidebarTab === 'concept'
-        || isBoardSymbol(state.currentSymbol);
-      if (boardsCard) boardsCard.classList.toggle('hidden', showMembers);
+      const isBoard = isBoardSymbol(state.currentSymbol);
+      const showMembers = isBoard || state.sidebarTab === 'industry' || state.sidebarTab === 'concept';
+      // Never show industry & concept boards table below when an individual stock is selected
+      if (boardsCard) boardsCard.classList.add('hidden');
       if (membersCard) membersCard.classList.toggle('hidden', !showMembers);
       if (backBoardBtn) {
         const showBackBoard = Boolean(state.activeBoardCode && state.currentSymbol !== state.activeBoardCode);
         backBoardBtn.classList.toggle('hidden', !showBackBoard);
       }
       if (backListBtn) {
-        backListBtn.classList.toggle('hidden', !(showMembers && state.sidebarTab === 'stock'));
+        backListBtn.classList.add('hidden');
       }
     }
 
