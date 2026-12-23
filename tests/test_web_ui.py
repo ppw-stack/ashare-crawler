@@ -570,7 +570,21 @@ if (testCase === 'sidebar_fallback') {
       membersHidden: getEl('board-members-card').classList.contains('hidden'),
     };
 
-    console.log(JSON.stringify({ sidebarHtml, conceptVisibility, afterSelectBoard, afterSearch, afterSelectMember, afterBackToStock }));
+    // On the stock tab, opening a board shows its members with a way back to the boards list
+    vm.runInContext(`selectSymbol('ths_300013', { symbol: 'ths_300013', name: '大飞机', market: 'CONCEPT', isBoard: true, boardType: 'concept' })`, ctx);
+    const afterSelectBoardOnStockTab = {
+      boardsHidden: getEl('boards-card').classList.contains('hidden'),
+      membersHidden: getEl('board-members-card').classList.contains('hidden'),
+      backListHidden: getEl('btn-back-to-boards-list').classList.contains('hidden'),
+    };
+    vm.runInContext(`returnToBoardsList()`, ctx);
+    const afterReturnToBoardsList = {
+      boardsHidden: getEl('boards-card').classList.contains('hidden'),
+      membersHidden: getEl('board-members-card').classList.contains('hidden'),
+      backListHidden: getEl('btn-back-to-boards-list').classList.contains('hidden'),
+    };
+
+    console.log(JSON.stringify({ sidebarHtml, conceptVisibility, afterSelectBoard, afterSearch, afterSelectMember, afterBackToStock, afterSelectBoardOnStockTab, afterReturnToBoardsList }));
   })().catch(err => {
     console.error(err);
     process.exit(1);
@@ -934,6 +948,18 @@ def test_board_members_section_replaces_boards_table_and_sidebar_fallback():
 
     # Switching back to stock tab keeps industry/concept boards card hidden
     assert out["afterBackToStock"] == {"boardsHidden": True, "membersHidden": True}
+
+    # On the stock tab a board view shows the "返回板块列表" button, which restores the boards list
+    assert out["afterSelectBoardOnStockTab"] == {
+        "boardsHidden": True,
+        "membersHidden": False,
+        "backListHidden": False,
+    }
+    assert out["afterReturnToBoardsList"] == {
+        "boardsHidden": False,
+        "membersHidden": True,
+        "backListHidden": True,
+    }
 
     # Sidebar container uses absolute inset-0 inside lg:relative wrapper to align with main column height
     try:

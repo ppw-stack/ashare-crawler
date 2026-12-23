@@ -841,6 +841,7 @@
       activeBoardName: '',
       activeBoardType: null,
       activeBoardMeta: null,
+      boardsListOpen: false,
       jobFilter: 'all',
       jobsCache: [],
       realtimeMap: {},
@@ -3150,15 +3151,19 @@
       const backListBtn = document.getElementById('btn-back-to-boards-list');
       const isBoard = isBoardSymbol(state.currentSymbol);
       const showMembers = isBoard || state.sidebarTab === 'industry' || state.sidebarTab === 'concept';
-      // Never show industry & concept boards table below when an individual stock is selected
-      if (boardsCard) boardsCard.classList.add('hidden');
-      if (membersCard) membersCard.classList.toggle('hidden', !showMembers);
+      const onStockTab = state.sidebarTab === 'stock';
+      // On the stock tab a board's constituent list offers "返回板块列表", which swaps back to the
+      // boards table. In every other view the industry & concept boards table stays hidden.
+      if (!onStockTab) state.boardsListOpen = false;
+      const showBoardsList = onStockTab && state.boardsListOpen;
+      if (boardsCard) boardsCard.classList.toggle('hidden', !showBoardsList);
+      if (membersCard) membersCard.classList.toggle('hidden', showBoardsList || !showMembers);
       if (backBoardBtn) {
-        const showBackBoard = Boolean(state.activeBoardCode && state.currentSymbol !== state.activeBoardCode);
+        const showBackBoard = Boolean(state.activeBoardCode && state.currentSymbol !== state.activeBoardCode) && !showBoardsList;
         backBoardBtn.classList.toggle('hidden', !showBackBoard);
       }
       if (backListBtn) {
-        backListBtn.classList.add('hidden');
+        backListBtn.classList.toggle('hidden', showBoardsList || !(showMembers && onStockTab));
       }
     }
 
@@ -3174,10 +3179,8 @@
     }
 
     function returnToBoardsList() {
-      const boardsCard = document.getElementById('boards-card');
-      const membersCard = document.getElementById('board-members-card');
-      if (boardsCard) boardsCard.classList.remove('hidden');
-      if (membersCard) membersCard.classList.add('hidden');
+      state.boardsListOpen = true;
+      updateBottomSectionVisibility();
     }
 
     function renderBoardMembersTable() {
