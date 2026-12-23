@@ -449,7 +449,7 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
                 )
             if req.action == "retry_failed":
                 return await svc.retry_failed_items(
-                    max_attempts=_c().settings.retry_max_attempts,
+                    max_attempts=max(1, _c().settings.retry_max_attempts),
                     preferred_provider=req.provider,
                 )
             return await svc.sync_boards_and_heat(

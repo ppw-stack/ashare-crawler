@@ -1158,8 +1158,11 @@ class SyncService:
         Items whose ``retry_count >= max_attempts`` are skipped so permanently
         unavailable symbols (e.g. delisted stocks) do not retry indefinitely.
         """
+        # Defence in depth: callers other than Settings may pass an unvalidated value.
+        max_attempts = max(1, max_attempts)
         pending = self.duckdb_store.query_sync_failures(max_retries=max_attempts, limit=2000)
         if not pending:
+            logger.info("retry_failed: no pending failed sync items under max_attempts={}", max_attempts)
             return {
                 "job_id": None,
                 "status": "completed",
@@ -1170,6 +1173,12 @@ class SyncService:
             }
 
         job_id = f"retry-{uuid.uuid4().hex[:8]}"
+        logger.info(
+            "retry_failed job started: job_id={}, pending={}, max_attempts={}",
+            job_id,
+            len(pending),
+            max_attempts,
+        )
         self.duckdb_store.create_job(job_id, "retry_failed", len(pending))
 
         kline_groups: dict[tuple[str, str], list[str]] = {}
@@ -1194,6 +1203,12 @@ class SyncService:
                     intraday_boards.append(target)
                 else:
                     intraday_stocks.append(target)
+            else:
+                logger.warning(
+                    "retry_failed: skipping unsupported job_type={} target={}",
+                    jtype,
+                    target,
+                )
 
         total_completed = 0
         total_failed = 0
@@ -1203,9 +1218,17 @@ class SyncService:
             try:
                 period_enum = KlinePeriod(period_val)
                 adjust_enum = AdjustType(adjust_val)
-            except ValueError:
+            except ValueError as exc:
+                logger.warning(
+                    "retry_failed: skipping invalid kline group period={} adjust={} ({} items): {}",
+                    period_val,
+                    adjust_val,
+                    len(syms),
+                    exc,
+                )
                 continue
-            res = await self.sync_klines(
+            res = await self._run_retry_sub_job(
+                job_id, f"kline:{period_val}:{adjust_val}", len(syms), self.sync_klines,
                 symbols=syms,
                 periods=[period_enum],
                 adjusts=[adjust_enum],
@@ -1219,9 +1242,16 @@ class SyncService:
         for period_val, codes in bkline_groups.items():
             try:
                 period_enum = KlinePeriod(period_val)
-            except ValueError:
+            except ValueError as exc:
+                logger.warning(
+                    "retry_failed: skipping invalid board_kline group period={} ({} items): {}",
+                    period_val,
+                    len(codes),
+                    exc,
+                )
                 continue
-            res = await self.sync_board_klines(
+            res = await self._run_retry_sub_job(
+                job_id, f"board_kline:{period_val}", len(codes), self.sync_board_klines,
                 board_codes=codes,
                 periods=[period_enum],
                 incremental=True,
@@ -1232,7 +1262,8 @@ class SyncService:
             sub_jobs[f"board_kline:{period_val}"] = res["job_id"]
 
         if bmem_codes:
-            res = await self.sync_board_members(
+            res = await self._run_retry_sub_job(
+                job_id, "board_members", len(bmem_codes), self.sync_board_members,
                 board_codes=bmem_codes,
                 preferred_provider=preferred_provider,
             )
@@ -1241,7 +1272,8 @@ class SyncService:
             sub_jobs["board_members"] = res["job_id"]
 
         if intraday_stocks or intraday_boards:
-            res = await self.sync_intraday(
+            res = await self._run_retry_sub_job(
+                job_id, "intraday", len(intraday_stocks) + len(intraday_boards), self.sync_intraday,
                 symbols=intraday_stocks or None,
                 board_codes=intraday_boards or None,
                 preferred_provider=preferred_provider,
@@ -1259,6 +1291,14 @@ class SyncService:
             f"retried={len(pending)}, ok={total_completed}, failed={total_failed} | "
             + ", ".join(f"{k}={v}" for k, v in sub_jobs.items())
         )
+        logger.info(
+            "retry_failed job finished: job_id={}, status={}, pending={}, completed={}, failed={}",
+            job_id,
+            status,
+            len(pending),
+            total_completed,
+            total_failed,
+        )
         self.duckdb_store.update_job(
             job_id,
             status=status,
@@ -1275,3 +1315,28 @@ class SyncService:
             "failed": total_failed,
             "sub_jobs": sub_jobs,
         }
+
+    async def _run_retry_sub_job(
+        self,
+        parent_job_id: str,
+        group: str,
+        target_count: int,
+        sync_method: Any,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        """Run one grouped sub-sync of ``retry_failed_items``.
+
+        A raised exception is logged with its group context and returned as a
+        failed result so the remaining groups still run; the sub-syncs already
+        record per-target failures in ``sync_failures``.
+        """
+        try:
+            return await sync_method(**kwargs)
+        except Exception:
+            logger.exception(
+                "retry_failed sub-sync raised: job_id={}, group={}, targets={}",
+                parent_job_id,
+                group,
+                target_count,
+            )
+            return {"job_id": None, "completed": 0, "failed": target_count}

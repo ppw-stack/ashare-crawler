@@ -41,3 +41,38 @@
   - `GET /api/health`：`storage.intraday_bar_count`，每次运行后应增长。
 - 回滚：将 `ASHARE_POST_MARKET_INTRADAY_ENABLED` 设为 `false` 并重启。
   已落盘的分时数据可保留；如需彻底清除，删除 `data/parquet/intraday/` 目录（`v_intraday` 视图随后为空）。
+
+## 失败项自动重试
+
+同步失败的目标（K 线、板块 K 线、板块成分股、分时）会记录到 DuckDB 表 `sync_failures`，成功后自动清除。
+
+### 查询失败项：`GET /api/sync/failures`
+
+| 参数 | 必填 | 说明 |
+| --- | --- | --- |
+| `job_type` | 否 | 按任务类型过滤：`kline`、`board_kline`、`board_members`、`intraday` |
+| `max_retries` | 否 | 只返回 `retry_count < max_retries` 的记录，取值 1–100 |
+| `limit` | 否 | 返回条数上限，默认 200，最大 2000 |
+
+返回 `count` 与 `items`，每项包含 `job_type`、`target_key`、`period`、`adjust`、`last_error`、`retry_count`、`last_failed_at`。
+
+手动触发重试：`POST /api/sync/trigger`，`{"action": "retry_failed"}`，可选传 `provider` 指定数据源。
+每个失败项的重试次数达到上限后不再重试。
+
+### 运维配置
+
+| 环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `ASHARE_RETRY_FAILED_CRON` | `30 19 * * mon-fri` | 重试任务的 cron 表达式 |
+| `ASHARE_RETRY_MAX_ATTEMPTS` | `3` | 单个失败项的最大重试次数，取值 1–10，超出范围时启动失败 |
+
+关闭定时重试：重试任务随调度器一起启停，设置 `ASHARE_SCHEDULER_ENABLED=false` 并重启（会同时关闭盘后、每周、每月任务）。
+如需保留其他任务、仅调整重试时间，修改 `ASHARE_RETRY_FAILED_CRON`；该值不能为空，为空会导致调度器启动失败。
+
+### 监控与回滚
+
+- 监控信号：
+  - `GET /api/sync/failures`：失败台账。数量持续增长或大量记录的 `retry_count` 接近上限，说明对应标的长期不可用。
+  - `GET /api/jobs`：`retry_failed` 类型任务的状态（`completed` / `partial` / `failed`），消息形如 `retried=…, ok=…, failed=…`，并列出各子任务 ID。
+  - 日志：`retry_failed job started` / `retry_failed job finished` 记录每次重试的开始与结束；被跳过的分组记为 warning；子任务抛出异常时记录完整堆栈。
+- 回滚：回退镜像即可移除定时重试任务。`sync_failures` 表会保留在 DuckDB 中，旧版本代码不读取该表，不影响运行。

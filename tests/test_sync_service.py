@@ -1,6 +1,6 @@
 import asyncio
 from datetime import UTC, date, datetime
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
@@ -834,3 +834,55 @@ async def test_sync_board_klines_fails_when_no_ths_boards_can_be_loaded(tmp_path
             assert healthy.kline_calls == ["ths_881155"]
     finally:
         db_store.close()
+
+
+@pytest.mark.asyncio
+async def test_retry_failed_items_clamps_non_positive_max_attempts(tmp_path):
+    """A caller passing max_attempts <= 0 must not silently treat every failure as capped."""
+    async def fetch(symbol: str) -> list[IntradayBar]:
+        raise ProviderError("THS request failed (502)")
+
+    _, db_store, service, _ = _intraday_service(tmp_path, fetch)
+    service.router.failure_threshold = 100
+    try:
+        db_store.record_sync_failure("intraday", "600519.SH", "502")
+        res = await service.retry_failed_items(max_attempts=0)
+
+        assert res["status"] == "failed"
+        assert res["total_items"] == 1
+        assert res["failed"] == 1
+    finally:
+        db_store.close()
+        await _aclose(service)
+
+
+@pytest.mark.asyncio
+async def test_retry_failed_items_continues_when_sub_sync_raises(tmp_path):
+    """A raised sub-sync is logged with its group and counted as failed; later groups still run."""
+    _, db_store, service, _ = _intraday_service(tmp_path, lambda _s: None)
+    try:
+        db_store.record_sync_failure("board_members", "ths_881155", "502")
+        db_store.record_sync_failure("intraday", "600519.SH", "502")
+        db_store.record_sync_failure("unknown_job", "600519.SH", "502")
+
+        members = AsyncMock(side_effect=RuntimeError("storage exploded"))
+        intraday = AsyncMock(return_value={"job_id": "sub-intraday", "completed": 1, "failed": 0})
+        service.sync_board_members = members  # type: ignore[method-assign]
+        service.sync_intraday = intraday  # type: ignore[method-assign]
+
+        with patch("ashare_crawler.services.sync_service.logger") as svc_logger:
+            res = await service.retry_failed_items(max_attempts=3)
+
+        assert res["status"] == "partial"
+        assert res["failed"] == 1
+        assert res["sub_jobs"] == {"board_members": None, "intraday": "sub-intraday"}
+        members.assert_awaited_once()
+        intraday.assert_awaited_once()
+        svc_logger.exception.assert_called_once()
+        log_args, _ = svc_logger.exception.call_args
+        assert "board_members" in log_args
+        skipped = [c.args for c in svc_logger.warning.call_args_list]
+        assert any("unsupported job_type" in args[0] and "unknown_job" in args for args in skipped)
+    finally:
+        db_store.close()
+        await _aclose(service)
