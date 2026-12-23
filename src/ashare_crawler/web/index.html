@@ -537,6 +537,18 @@
                 class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-outline-variant bg-surface-container-low/70 font-mono text-[11px] font-medium text-on-surface transition">
                 <span class="w-2 h-2 rounded-full bg-[#0d9488]"></span>MA60
               </button>
+              <button type="button" id="boll-toggle" onclick="toggleBoll()"
+                class="opacity-40 inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-outline-variant bg-surface-container-low/70 font-mono text-[11px] font-medium text-on-surface transition">
+                <span class="w-2 h-2 rounded-full bg-[#e11d48]"></span>BOLL
+              </button>
+            </div>
+
+            <!-- Sub-chart Indicator Selector -->
+            <div id="kline-sub-group" class="inline-flex items-center bg-surface-container-low p-0.5 rounded-lg border border-outline-variant">
+              <button type="button" data-sub="volume" onclick="setSubIndicator('volume')" class="sub-pill px-2 py-1 rounded text-[11px] font-semibold bg-surface-container-lowest text-primary shadow-sm">成交量</button>
+              <button type="button" data-sub="macd" onclick="setSubIndicator('macd')" class="sub-pill px-2 py-1 rounded text-[11px] font-medium text-on-surface-variant hover:text-on-surface">MACD</button>
+              <button type="button" data-sub="kdj" onclick="setSubIndicator('kdj')" class="sub-pill px-2 py-1 rounded text-[11px] font-medium text-on-surface-variant hover:text-on-surface">KDJ</button>
+              <button type="button" data-sub="rsi" onclick="setSubIndicator('rsi')" class="sub-pill px-2 py-1 rounded text-[11px] font-medium text-on-surface-variant hover:text-on-surface">RSI</button>
             </div>
           </div>
 
@@ -763,6 +775,8 @@
       klineAdjust: 'qfq',
       chartWindow: '6m',
       maVisible: { 5: true, 10: true, 20: true, 60: true },
+      bollVisible: false,
+      subIndicator: 'volume',
       klineItems: [],
       klineByDate: {},
       intradayDate: '',
@@ -779,6 +793,8 @@
     let intradayAvgSeries = null;
     let intradayPrevCloseLine = null;
     const maSeriesMap = {};
+    const bollSeriesMap = {};
+    const subSeriesMap = {};
     let chartResizeObserver = null;
 
     // ==================== FORMATTERS ====================
@@ -1283,6 +1299,84 @@
         });
       });
 
+      // BOLL main-chart overlay (hidden by default)
+      [
+        { key: 'upper', color: '#e11d48', style: LightweightCharts.LineStyle.Dashed },
+        { key: 'mid', color: '#64748b', style: LightweightCharts.LineStyle.Dotted },
+        { key: 'lower', color: '#059669', style: LightweightCharts.LineStyle.Dashed }
+      ].forEach(({ key, color, style }) => {
+        bollSeriesMap[key] = tvChart.addLineSeries({
+          color,
+          lineWidth: 1,
+          lineStyle: style,
+          priceLineVisible: false,
+          lastValueVisible: false,
+          crosshairMarkerVisible: false,
+          visible: false
+        });
+      });
+
+      // Technical indicator sub-charts sharing bottom 20% pane
+      subSeriesMap.macd_hist = tvChart.addHistogramSeries({
+        priceScaleId: 'sub_macd',
+        priceLineVisible: false,
+        lastValueVisible: false,
+        visible: false
+      });
+      subSeriesMap.macd_dif = tvChart.addLineSeries({
+        color: '#2563eb',
+        lineWidth: 1.5,
+        priceScaleId: 'sub_macd',
+        priceLineVisible: false,
+        lastValueVisible: false,
+        crosshairMarkerVisible: false,
+        visible: false
+      });
+      subSeriesMap.macd_dea = tvChart.addLineSeries({
+        color: '#f59e0b',
+        lineWidth: 1.5,
+        priceScaleId: 'sub_macd',
+        priceLineVisible: false,
+        lastValueVisible: false,
+        crosshairMarkerVisible: false,
+        visible: false
+      });
+      tvChart.priceScale('sub_macd').applyOptions({ scaleMargins: { top: 0.80, bottom: 0 } });
+
+      [
+        { key: 'kdj_k', color: '#2563eb' },
+        { key: 'kdj_d', color: '#f59e0b' },
+        { key: 'kdj_j', color: '#9333ea' }
+      ].forEach(({ key, color }) => {
+        subSeriesMap[key] = tvChart.addLineSeries({
+          color,
+          lineWidth: 1.5,
+          priceScaleId: 'sub_kdj',
+          priceLineVisible: false,
+          lastValueVisible: false,
+          crosshairMarkerVisible: false,
+          visible: false
+        });
+      });
+      tvChart.priceScale('sub_kdj').applyOptions({ scaleMargins: { top: 0.80, bottom: 0 } });
+
+      [
+        { key: 'rsi6', color: '#2563eb' },
+        { key: 'rsi12', color: '#f59e0b' },
+        { key: 'rsi24', color: '#9333ea' }
+      ].forEach(({ key, color }) => {
+        subSeriesMap[key] = tvChart.addLineSeries({
+          color,
+          lineWidth: 1.5,
+          priceScaleId: 'sub_rsi',
+          priceLineVisible: false,
+          lastValueVisible: false,
+          crosshairMarkerVisible: false,
+          visible: false
+        });
+      });
+      tvChart.priceScale('sub_rsi').applyOptions({ scaleMargins: { top: 0.80, bottom: 0 } });
+
       // Intraday price area & average price overlays (hidden in K-line mode)
       intradayPriceSeries = tvChart.addAreaSeries({
         lineColor: '#2563eb',
@@ -1355,6 +1449,19 @@
         .map(m => `<span class="${m.c}">MA${m.p} ${fmtNum(bar[m.k])}</span>`)
         .join('');
 
+      const bollHtml = state.bollVisible && bar.boll_mid != null
+        ? `<span class="text-outline-variant">|</span><span class="text-[#e11d48]">UP ${fmtNum(bar.boll_upper)}</span><span class="text-[#64748b]">MID ${fmtNum(bar.boll_mid)}</span><span class="text-[#059669]">DN ${fmtNum(bar.boll_lower)}</span>`
+        : '';
+
+      let subHtml = '';
+      if (state.subIndicator === 'macd' && bar.macd_dif != null) {
+        subHtml = `<span class="text-outline-variant">|</span><span class="text-[#2563eb]">DIF ${fmtNum(bar.macd_dif)}</span><span class="text-[#f59e0b]">DEA ${fmtNum(bar.macd_dea)}</span><span class="${pctColorClass(bar.macd_hist)}">MACD ${fmtNum(bar.macd_hist)}</span>`;
+      } else if (state.subIndicator === 'kdj' && bar.kdj_k != null) {
+        subHtml = `<span class="text-outline-variant">|</span><span class="text-[#2563eb]">K ${fmtNum(bar.kdj_k)}</span><span class="text-[#f59e0b]">D ${fmtNum(bar.kdj_d)}</span><span class="text-[#9333ea]">J ${fmtNum(bar.kdj_j)}</span>`;
+      } else if (state.subIndicator === 'rsi' && bar.rsi6 != null) {
+        subHtml = `<span class="text-outline-variant">|</span><span class="text-[#2563eb]">RSI6 ${fmtNum(bar.rsi6)}</span><span class="text-[#f59e0b]">RSI12 ${fmtNum(bar.rsi12)}</span><span class="text-[#9333ea]">RSI24 ${fmtNum(bar.rsi24)}</span>`;
+      }
+
       el.innerHTML = `
         <span class="font-semibold text-on-surface">${escapeHtml(bar.trade_date)}</span>
         <span>开 <strong class="text-on-surface">${fmtNum(bar.open)}</strong></span>
@@ -1364,6 +1471,8 @@
         <span class="font-semibold ${chgCls}">${fmtSignedPct(bar.pct_change)}</span>
         <span class="text-on-surface-variant">量 ${fmtVolume(bar.volume)}</span>
         ${maHtml ? `<span class="text-outline-variant">|</span>${maHtml}` : ''}
+        ${bollHtml}
+        ${subHtml}
       `;
     }
 
@@ -1782,6 +1891,15 @@
           maSeriesMap[p].applyOptions({ visible: false });
         }
       });
+      Object.values(bollSeriesMap).forEach(s => {
+        s.setData([]);
+        s.applyOptions({ visible: false });
+      });
+      Object.values(subSeriesMap).forEach(s => {
+        s.setData([]);
+        s.applyOptions({ visible: false });
+      });
+      if (volumeSeries) volumeSeries.applyOptions({ visible: true });
 
       intradayPriceSeries.applyOptions({ visible: true });
       intradayAvgSeries.applyOptions({ visible: true });
@@ -1991,6 +2109,7 @@
       const adjGroup = document.getElementById('kline-adjust-group');
       const boardBadge = document.getElementById('kline-board-badge');
       const maGroup = document.getElementById('kline-ma-group');
+      const subGroup = document.getElementById('kline-sub-group');
       const winGroup = document.getElementById('kline-window-group');
       const intraControls = document.getElementById('intraday-controls');
       const klineTable = document.getElementById('kline-data-table');
@@ -2001,6 +2120,7 @@
       if (adjGroup) adjGroup.classList.toggle('hidden', isIntraday || isBoard);
       if (boardBadge) boardBadge.classList.toggle('hidden', isIntraday || !isBoard);
       if (maGroup) maGroup.classList.toggle('hidden', isIntraday);
+      if (subGroup) subGroup.classList.toggle('hidden', isIntraday);
       if (winGroup) winGroup.classList.toggle('hidden', isIntraday);
       if (intraControls) intraControls.classList.toggle('hidden', !isIntraday);
       if (klineTable) klineTable.classList.toggle('hidden', isIntraday);
@@ -2028,7 +2148,7 @@
       }
 
       try {
-        const res = await fetch(`/api/kline?symbol=${encodeURIComponent(sym)}&period=${period}&adjust=${adjust}&ma=5,10,20,60&limit=1000`);
+        const res = await fetch(`/api/kline?symbol=${encodeURIComponent(sym)}&period=${period}&adjust=${adjust}&ma=5,10,20,60&indicators=macd,kdj,rsi,boll&limit=1000`);
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
           state.klineItems = [];
@@ -2159,6 +2279,76 @@
         maSeriesMap[p].setData(points);
         maSeriesMap[p].applyOptions({ visible: state.maVisible[p] });
       });
+
+      const linePoints = key => dedup
+        .filter(b => b[key] !== null && b[key] !== undefined)
+        .map(b => ({ time: b.trade_date, value: Number(b[key]) }));
+
+      if (bollSeriesMap.upper) {
+        bollSeriesMap.upper.setData(linePoints('boll_upper'));
+        bollSeriesMap.mid.setData(linePoints('boll_mid'));
+        bollSeriesMap.lower.setData(linePoints('boll_lower'));
+        Object.values(bollSeriesMap).forEach(s => s.applyOptions({ visible: state.bollVisible }));
+      }
+
+      if (subSeriesMap.macd_hist) {
+        subSeriesMap.macd_hist.setData(
+          dedup
+            .filter(b => b.macd_hist !== null && b.macd_hist !== undefined)
+            .map(b => ({
+              time: b.trade_date,
+              value: Number(b.macd_hist),
+              color: Number(b.macd_hist) >= 0 ? 'rgba(220, 38, 38, 0.55)' : 'rgba(22, 163, 74, 0.55)'
+            }))
+        );
+        subSeriesMap.macd_dif.setData(linePoints('macd_dif'));
+        subSeriesMap.macd_dea.setData(linePoints('macd_dea'));
+        subSeriesMap.kdj_k.setData(linePoints('kdj_k'));
+        subSeriesMap.kdj_d.setData(linePoints('kdj_d'));
+        subSeriesMap.kdj_j.setData(linePoints('kdj_j'));
+        subSeriesMap.rsi6.setData(linePoints('rsi6'));
+        subSeriesMap.rsi12.setData(linePoints('rsi12'));
+        subSeriesMap.rsi24.setData(linePoints('rsi24'));
+        applySubIndicatorVisibility();
+      }
+    }
+
+    function applySubIndicatorVisibility() {
+      const sub = state.subIndicator;
+      if (volumeSeries) volumeSeries.applyOptions({ visible: sub === 'volume' });
+      ['macd_hist', 'macd_dif', 'macd_dea'].forEach(k => {
+        if (subSeriesMap[k]) subSeriesMap[k].applyOptions({ visible: sub === 'macd' });
+      });
+      ['kdj_k', 'kdj_d', 'kdj_j'].forEach(k => {
+        if (subSeriesMap[k]) subSeriesMap[k].applyOptions({ visible: sub === 'kdj' });
+      });
+      ['rsi6', 'rsi12', 'rsi24'].forEach(k => {
+        if (subSeriesMap[k]) subSeriesMap[k].applyOptions({ visible: sub === 'rsi' });
+      });
+    }
+
+    function toggleBoll() {
+      state.bollVisible = !state.bollVisible;
+      const btn = document.getElementById('boll-toggle');
+      if (btn) btn.classList.toggle('opacity-40', !state.bollVisible);
+      Object.values(bollSeriesMap).forEach(s => s.applyOptions({ visible: state.bollVisible }));
+      if (state.klineItems.length) {
+        renderLegendForBar(state.klineItems[state.klineItems.length - 1]);
+      }
+    }
+
+    function setSubIndicator(sub) {
+      state.subIndicator = sub;
+      document.querySelectorAll('.sub-pill').forEach(btn => {
+        const active = btn.dataset.sub === sub;
+        btn.className = active
+          ? 'sub-pill px-2 py-1 rounded text-[11px] font-semibold bg-surface-container-lowest text-primary shadow-sm'
+          : 'sub-pill px-2 py-1 rounded text-[11px] font-medium text-on-surface-variant hover:text-on-surface';
+      });
+      applySubIndicatorVisibility();
+      if (state.klineItems.length) {
+        renderLegendForBar(state.klineItems[state.klineItems.length - 1]);
+      }
     }
 
     function setKlinePeriod(period) {
