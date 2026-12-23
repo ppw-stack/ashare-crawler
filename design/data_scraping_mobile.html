@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0, viewport-fit=cover" name="viewport"/>
+<title>Fluke · 股票多平台数据引擎</title>
+<link href="https://fonts.googleapis.com" rel="preconnect"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          "colors": {
+            "on-secondary-container": "#00714d",
+            "on-surface": "#131b2e",
+            "on-primary": "#ffffff",
+            "on-primary-fixed": "#00174b",
+            "inverse-surface": "#283044",
+            "surface-container-high": "#e2e7ff",
+            "error": "#ba1a1a",
+            "secondary-fixed-dim": "#4edea3",
+            "on-tertiary": "#ffffff",
+            "background": "#faf8ff",
+            "inverse-on-surface": "#eef0ff",
+            "tertiary-fixed": "#ffddb8",
+            "surface-dim": "#d2d9f4",
+            "on-secondary-fixed": "#002113",
+            "surface-variant": "#dae2fd",
+            "error-container": "#ffdad6",
+            "tertiary-fixed-dim": "#ffb95f",
+            "primary-fixed": "#dbe1ff",
+            "outline": "#737686",
+            "on-surface-variant": "#434655",
+            "on-background": "#131b2e",
+            "surface-bright": "#faf8ff",
+            "surface-container-lowest": "#ffffff",
+            "tertiary": "#784b00",
+            "on-tertiary-container": "#ffeedd",
+            "secondary-container": "#6cf8bb",
+            "on-tertiary-fixed-variant": "#653e00",
+            "tertiary-container": "#996100",
+            "on-secondary-fixed-variant": "#005236",
+            "primary-container": "#2563eb",
+            "outline-variant": "#c3c6d7",
+            "on-primary-fixed-variant": "#003ea8",
+            "on-secondary": "#ffffff",
+            "primary": "#004ac6",
+            "on-error": "#ffffff",
+            "surface-container-low": "#f2f3ff",
+            "surface-tint": "#0053db",
+            "surface-container-highest": "#dae2fd",
+            "secondary": "#006c49",
+            "surface": "#faf8ff",
+            "on-error-container": "#93000a",
+            "secondary-fixed": "#6ffbbe",
+            "on-tertiary-fixed": "#2a1700",
+            "surface-container": "#eaedff",
+            "inverse-primary": "#b4c5ff",
+            "primary-fixed-dim": "#b4c5ff",
+            "on-primary-container": "#eeefff"
+          },
+          "borderRadius": {
+            "DEFAULT": "0.125rem",
+            "lg": "0.25rem",
+            "xl": "0.5rem",
+            "full": "0.75rem"
+          },
+          "spacing": {
+            "margin": "1.5rem",
+            "space-sm": "0.5rem",
+            "space-lg": "1.5rem",
+            "space-xl": "2rem",
+            "gutter": "1rem",
+            "space-xs": "0.25rem",
+            "space-md": "1rem"
+          },
+          "fontFamily": {
+            "metric-md": ["JetBrains Mono"],
+            "headline-md": ["Inter"],
+            "metric-lg": ["JetBrains Mono"],
+            "body-lg": ["Inter"],
+            "headline-lg": ["Inter"],
+            "headline-lg-mobile": ["Inter"],
+            "body-sm": ["Inter"],
+            "headline-sm": ["Inter"],
+            "label-sm": ["Inter"],
+            "label-lg": ["Inter"],
+            "metric-sm": ["JetBrains Mono"],
+            "body-md": ["Inter"]
+          },
+          "fontSize": {
+            "metric-md": ["14px", { "lineHeight": "20px", "fontWeight": "500" }],
+            "headline-md": ["20px", { "lineHeight": "28px", "letterSpacing": "-0.015em", "fontWeight": "600" }],
+            "metric-lg": ["24px", { "lineHeight": "32px", "letterSpacing": "-0.02em", "fontWeight": "600" }],
+            "body-lg": ["15px", { "lineHeight": "22px", "fontWeight": "400" }],
+            "headline-lg": ["28px", { "lineHeight": "36px", "letterSpacing": "-0.02em", "fontWeight": "600" }],
+            "headline-lg-mobile": ["22px", { "lineHeight": "28px", "letterSpacing": "-0.02em", "fontWeight": "600" }],
+            "body-sm": ["12px", { "lineHeight": "18px", "fontWeight": "400" }],
+            "headline-sm": ["16px", { "lineHeight": "24px", "letterSpacing": "-0.01em", "fontWeight": "600" }],
+            "label-sm": ["11px", { "lineHeight": "16px", "letterSpacing": "0.04em", "fontWeight": "600" }],
+            "label-lg": ["13px", { "lineHeight": "18px", "fontWeight": "500" }],
+            "metric-sm": ["12px", { "lineHeight": "16px", "fontWeight": "400" }],
+            "body-md": ["14px", { "lineHeight": "20px", "fontWeight": "400" }]
+          }
+        }
+      }
+    }
+  </script>
+<style>
+    .material-symbols-outlined {
+      font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 20;
+    }
+    .no-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+    .no-scrollbar {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+    }
+  </style>
+<style>
+    body {
+      min-height: max(884px, 100dvh);
+    }
+  </style>
+  </head>
+<body class="bg-background text-on-background font-body-md text-body-md antialiased min-h-screen">
+<!-- 1) Sticky TopAppBar (56px) -->
+<header class="sticky top-0 z-50 flex justify-between items-center w-full px-4 h-14 bg-surface-container-lowest dark:bg-inverse-surface shadow-sm dark:shadow-none">
+<div class="flex items-center gap-2.5">
+<div class="w-8 h-8 rounded-xl bg-primary-container text-on-primary-container flex items-center justify-center shadow-sm">
+<span class="material-symbols-outlined text-[18px]" data-icon="candlestick_chart">candlestick_chart</span>
+</div>
+<span class="font-headline-sm text-headline-sm font-bold tracking-tight text-on-surface dark:text-inverse-on-surface">Fluke</span>
+</div>
+<div class="flex items-center gap-1.5">
+<div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-secondary-container/45 text-on-secondary-container">
+<span class="w-1.5 h-1.5 rounded-full bg-secondary animate-pulse"></span>
+<span class="font-label-sm text-label-sm">DuckDB 就绪</span>
+</div>
+<button aria-label="刷新状态" class="w-11 h-11 flex items-center justify-center rounded-xl text-on-surface-variant hover:bg-surface-container active:scale-95 transition-all duration-150" id="refresh-btn" type="button">
+<span class="material-symbols-outlined text-[20px]" data-icon="refresh">refresh</span>
+</button>
+</div>
+</header>
+<!-- Main Content -->
+<main class="max-w-md mx-auto px-4 pt-4 pb-28 space-y-4">
+<!-- 2) Storage Overview: 2x2 Grid -->
+<section aria-label="存储概览" class="grid grid-cols-2 gap-3">
+<!-- Tile 1 -->
+<div class="bg-surface-container-lowest rounded-full border border-outline-variant/60 shadow-sm p-3.5 flex flex-col justify-between">
+<div class="flex items-center justify-between">
+<span class="font-label-sm text-label-sm text-on-surface-variant">股票数</span>
+<span class="material-symbols-outlined text-[16px] text-primary" data-icon="database">database</span>
+</div>
+<div class="mt-2">
+<div class="font-metric-lg text-metric-lg tabular-nums text-on-surface">5,412</div>
+</div>
+</div>
+<!-- Tile 2 -->
+<div class="bg-surface-container-lowest rounded-full border border-outline-variant/60 shadow-sm p-3.5 flex flex-col justify-between">
+<div class="flex items-center justify-between">
+<span class="font-label-sm text-label-sm text-on-surface-variant">K线记录</span>
+<span class="material-symbols-outlined text-[16px] text-primary" data-icon="candlestick_chart">candlestick_chart</span>
+</div>
+<div class="mt-2">
+<div class="font-metric-lg text-metric-lg tabular-nums text-on-surface">12.8M</div>
+<div class="font-body-sm text-body-sm text-on-surface-variant mt-0.5 truncate">Parquet 分区存储</div>
+</div>
+</div>
+<!-- Tile 3 -->
+<div class="bg-surface-container-lowest rounded-full border border-outline-variant/60 shadow-sm p-3.5 flex flex-col justify-between">
+<div class="flex items-center justify-between">
+<span class="font-label-sm text-label-sm text-on-surface-variant">分时记录</span>
+<span class="material-symbols-outlined text-[16px] text-primary" data-icon="bolt">bolt</span>
+</div>
+<div class="mt-2">
+<div class="font-metric-lg text-metric-lg tabular-nums text-on-surface">3.2M</div>
+</div>
+</div>
+<!-- Tile 4 -->
+<div class="bg-surface-container-lowest rounded-full border border-outline-variant/60 shadow-sm p-3.5 flex flex-col justify-between">
+<div class="flex items-center justify-between">
+<span class="font-label-sm text-label-sm text-on-surface-variant">板块数</span>
+<span class="material-symbols-outlined text-[16px] text-primary" data-icon="grid_view">grid_view</span>
+</div>
+<div class="mt-2">
+<div class="font-metric-lg text-metric-lg tabular-nums text-on-surface">496</div>
+<div class="font-body-sm text-body-sm text-on-surface-variant mt-0.5 truncate">含行业与概念板块</div>
+</div>
+</div>
+</section>
+<!-- 3) Card: 数据源状态 -->
+<section class="bg-surface-container-lowest rounded-full border border-outline-variant/60 shadow-sm p-4">
+<div class="flex items-center justify-between gap-2 mb-3">
+<h2 class="font-headline-sm text-headline-sm text-on-surface">数据源状态</h2>
+<span class="px-2.5 py-1 rounded-lg bg-surface-container-low text-on-surface-variant font-label-sm text-label-sm">5 个接入源 · 自动故障转移</span>
+</div>
+<div class="divide-y divide-outline-variant/50">
+<!-- 腾讯 -->
+<div class="flex items-center justify-between py-2.5 min-h-[44px]">
+<div class="flex items-center gap-2.5">
+<span class="w-2 h-2 rounded-full bg-secondary"></span>
+<span class="font-label-lg text-label-lg text-on-surface">腾讯</span>
+</div>
+<div class="flex items-center gap-3">
+<span class="font-metric-md text-metric-md tabular-nums text-on-surface">128ms</span>
+<span class="font-metric-sm text-metric-sm tabular-nums text-on-secondary-container bg-secondary-container/40 px-2 py-0.5 rounded-lg">99.4%</span>
+</div>
+</div>
+<!-- 东方财富 -->
+<div class="flex items-center justify-between py-2.5 min-h-[44px]">
+<div class="flex items-center gap-2.5">
+<span class="w-2 h-2 rounded-full bg-secondary"></span>
+<span class="font-label-lg text-label-lg text-on-surface">东方财富</span>
+</div>
+<div class="flex items-center gap-3">
+<span class="font-metric-md text-metric-md tabular-nums text-on-surface">142ms</span>
+<span class="font-metric-sm text-metric-sm tabular-nums text-on-secondary-container bg-secondary-container/40 px-2 py-0.5 rounded-lg">99.8%</span>
+</div>
+</div>
+<!-- 新浪 -->
+<div class="flex items-center justify-between py-2.5 min-h-[44px]">
+<div class="flex items-center gap-2.5">
+<span class="w-2 h-2 rounded-full bg-secondary"></span>
+<span class="font-label-lg text-label-lg text-on-surface">新浪</span>
+</div>
+<div class="flex items-center gap-3">
+<span class="font-metric-md text-metric-md tabular-nums text-on-surface">98ms</span>
+<span class="font-metric-sm text-metric-sm tabular-nums text-on-secondary-container bg-secondary-container/40 px-2 py-0.5 rounded-lg">99.9%</span>
+</div>
+</div>
+<!-- 同花顺 -->
+<div class="flex items-center justify-between py-2.5 min-h-[44px]">
+<div class="flex items-center gap-2.5">
+<span class="w-2 h-2 rounded-full bg-tertiary-fixed-dim"></span>
+<span class="font-label-lg text-label-lg text-on-surface">同花顺</span>
+</div>
+<div class="flex items-center gap-3">
+<span class="font-metric-md text-metric-md tabular-nums text-tertiary">385ms</span>
+<span class="font-metric-sm text-metric-sm tabular-nums text-on-tertiary-fixed-variant bg-tertiary-fixed/70 px-2 py-0.5 rounded-lg">97.2%</span>
+</div>
+</div>
+<!-- 百度 -->
+<div class="flex items-center justify-between py-2.5 min-h-[44px]">
+<div class="flex items-center gap-2.5">
+<span class="w-2 h-2 rounded-full bg-secondary"></span>
+<span class="font-label-lg text-label-lg text-on-surface">百度</span>
+</div>
+<div class="flex items-center gap-3">
+<span class="font-metric-md text-metric-md tabular-nums text-on-surface">164ms</span>
+<span class="font-metric-sm text-metric-sm tabular-nums text-on-secondary-container bg-secondary-container/40 px-2 py-0.5 rounded-lg">99.1%</span>
+</div>
+</div>
+</div>
+</section>
+<!-- 4) Card: 发起同步任务 -->
+<section class="bg-surface-container-lowest rounded-full border border-outline-variant/60 shadow-sm p-4 space-y-3.5">
+<h2 class="font-headline-sm text-headline-sm text-on-surface">发起同步任务</h2>
+<!-- Segmented Chips -->
+<div class="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5" id="task-type-chips">
+<button class="task-chip shrink-0 h-9 px-3.5 rounded-xl bg-primary-container text-on-primary-container font-label-lg text-label-lg transition-colors" type="button">日K线</button>
+<button class="task-chip shrink-0 h-9 px-3.5 rounded-xl bg-surface-container-low text-on-surface-variant font-label-lg text-label-lg hover:bg-surface-container transition-colors" type="button">分时</button>
+<button class="task-chip shrink-0 h-9 px-3.5 rounded-xl bg-surface-container-low text-on-surface-variant font-label-lg text-label-lg hover:bg-surface-container transition-colors" type="button">股票列表</button>
+<button class="task-chip shrink-0 h-9 px-3.5 rounded-xl bg-surface-container-low text-on-surface-variant font-label-lg text-label-lg hover:bg-surface-container transition-colors" type="button">板块</button>
+<button class="task-chip shrink-0 h-9 px-3.5 rounded-xl bg-surface-container-low text-on-surface-variant font-label-lg text-label-lg hover:bg-surface-container transition-colors" type="button">板块成分</button>
+<button class="task-chip shrink-0 h-9 px-3.5 rounded-xl bg-surface-container-low text-on-surface-variant font-label-lg text-label-lg hover:bg-surface-container transition-colors" type="button">筹码</button>
+</div>
+<!-- 标的代码 -->
+<div>
+<label class="block font-label-sm text-label-sm text-on-surface-variant mb-1.5" for="symbol-input">标的代码</label>
+<input class="w-full h-11 px-3 rounded-xl bg-surface-container-lowest border border-outline-variant text-on-surface font-metric-md text-metric-md placeholder:text-outline focus:border-primary-container focus:ring-2 focus:ring-primary-container/15 focus:outline-none" id="symbol-input" placeholder="600519.SH, 000001.SZ 或 ALL" type="text"/>
+</div>
+<!-- 复权 hint chip -->
+<div class="flex items-center justify-between">
+<span class="font-body-sm text-body-sm text-on-surface-variant">复权方式</span>
+<span class="inline-flex items-center px-2.5 py-1 rounded-lg bg-primary-fixed text-on-primary-fixed-variant font-label-sm text-label-sm">前复权 QFQ</span>
+</div>
+<!-- Date inputs side by side -->
+<div class="grid grid-cols-2 gap-3">
+<div>
+<label class="block font-label-sm text-label-sm text-on-surface-variant mb-1.5" for="start-date">开始日期</label>
+<input class="w-full h-11 px-2.5 rounded-xl bg-surface-container-lowest border border-outline-variant text-on-surface font-metric-sm text-metric-sm tabular-nums focus:border-primary-container focus:ring-2 focus:ring-primary-container/15 focus:outline-none" id="start-date" type="date" value="2024-01-01"/>
+</div>
+<div>
+<label class="block font-label-sm text-label-sm text-on-surface-variant mb-1.5" for="end-date">结束日期</label>
+<input class="w-full h-11 px-2.5 rounded-xl bg-surface-container-lowest border border-outline-variant text-on-surface font-metric-sm text-metric-sm tabular-nums focus:border-primary-container focus:ring-2 focus:ring-primary-container/15 focus:outline-none" id="end-date" type="date" value="2025-03-14"/>
+</div>
+</div>
+<!-- Select dropdown -->
+<div>
+<label class="block font-label-sm text-label-sm text-on-surface-variant mb-1.5" for="provider-select">数据源</label>
+<select class="w-full h-11 px-3 rounded-xl bg-surface-container-lowest border border-outline-variant text-on-surface font-body-md text-body-md focus:border-primary-container focus:ring-2 focus:ring-primary-container/15 focus:outline-none" id="provider-select">
+<option selected="" value="auto">数据源 自动</option>
+<option value="tencent">腾讯财经</option>
+<option value="eastmoney">东方财富</option>
+<option value="sina">新浪财经</option>
+<option value="ths">同花顺</option>
+<option value="baidu">百度股市通</option>
+</select>
+</div>
+<!-- Three toggle switches -->
+<div class="divide-y divide-outline-variant/50 border-t border-outline-variant/50 pt-1">
+<div class="flex items-center justify-between min-h-[44px] py-1.5">
+<span class="font-body-md text-body-md text-on-surface">增量同步</span>
+<button aria-checked="true" class="toggle-switch w-11 h-6 rounded-full bg-primary-container p-0.5 transition-colors flex items-center justify-end" role="switch" type="button">
+<span class="w-5 h-5 rounded-full bg-on-primary shadow-sm transition-transform"></span>
+</button>
+</div>
+<div class="flex items-center justify-between min-h-[44px] py-1.5">
+<span class="font-body-md text-body-md text-on-surface">倒序执行</span>
+<button aria-checked="false" class="toggle-switch w-11 h-6 rounded-full bg-outline-variant p-0.5 transition-colors flex items-center justify-start" role="switch" type="button">
+<span class="w-5 h-5 rounded-full bg-on-primary shadow-sm transition-transform"></span>
+</button>
+</div>
+<div class="flex items-center justify-between min-h-[44px] py-1.5">
+<span class="font-body-md text-body-md text-on-surface">后台执行</span>
+<button aria-checked="true" class="toggle-switch w-11 h-6 rounded-full bg-primary-container p-0.5 transition-colors flex items-center justify-end" role="switch" type="button">
+<span class="w-5 h-5 rounded-full bg-on-primary shadow-sm transition-transform"></span>
+</button>
+</div>
+</div>
+<!-- Primary CTA -->
+<button class="w-full h-12 rounded-xl bg-primary-container text-on-primary-container font-label-lg text-label-lg flex items-center justify-center gap-2 shadow-sm active:scale-[0.98] transition-all" type="button">
+<span class="material-symbols-outlined text-[20px]" data-icon="sync">sync</span>
+<span>立即执行同步任务</span>
+</button>
+</section>
+<!-- 5) Card: 任务队列与日志 -->
+<section class="bg-surface-container-lowest rounded-full border border-outline-variant/60 shadow-sm p-4 space-y-3">
+<div class="flex items-center justify-between">
+<h2 class="font-headline-sm text-headline-sm text-on-surface">任务队列与日志</h2>
+<span class="px-2.5 py-0.5 rounded-full bg-surface-container text-on-surface font-metric-sm text-metric-sm tabular-nums">12</span>
+</div>
+<!-- Filter Chips -->
+<div class="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5" id="job-filter-chips">
+<button class="filter-chip shrink-0 h-9 px-3.5 rounded-xl bg-primary-container text-on-primary-container font-label-lg text-label-lg transition-colors" type="button">全部</button>
+<button class="filter-chip shrink-0 h-9 px-3.5 rounded-xl bg-surface-container-low text-on-surface-variant font-label-lg text-label-lg hover:bg-surface-container transition-colors" type="button">运行中</button>
+<button class="filter-chip shrink-0 h-9 px-3.5 rounded-xl bg-surface-container-low text-on-surface-variant font-label-lg text-label-lg hover:bg-surface-container transition-colors" type="button">已完成</button>
+<button class="filter-chip shrink-0 h-9 px-3.5 rounded-xl bg-surface-container-low text-on-surface-variant font-label-lg text-label-lg hover:bg-surface-container transition-colors" type="button">失败</button>
+</div>
+<!-- Search Input -->
+<div class="relative">
+<span class="material-symbols-outlined text-[18px] text-outline absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" data-icon="search">search</span>
+<input class="w-full h-11 pl-9 pr-3 rounded-xl bg-surface-container-lowest border border-outline-variant text-on-surface font-body-md text-body-md placeholder:text-outline focus:border-primary-container focus:ring-2 focus:ring-primary-container/15 focus:outline-none" placeholder="搜索任务ID或股票代码..." type="search"/>
+</div>
+<!-- Job Items -->
+<div class="space-y-2.5">
+<!-- Job 1 -->
+<article class="rounded-xl border border-outline-variant/60 bg-background/60 p-3 space-y-2">
+<div class="flex items-center justify-between gap-2">
+<span class="font-label-lg text-label-lg text-on-surface">日K线同步</span>
+<span class="px-2 py-0.5 rounded-lg bg-primary-fixed text-primary font-label-sm text-label-sm">运行中</span>
+</div>
+<div class="w-full h-1.5 rounded-full bg-surface-container-high overflow-hidden">
+<div class="h-full bg-primary-container rounded-full" style="width: 62%;"></div>
+</div>
+<div class="flex items-center justify-between gap-2">
+<span class="font-metric-sm text-metric-sm text-on-surface-variant truncate">#TSK-20250314-089</span>
+<span class="font-metric-sm text-metric-sm tabular-nums text-on-surface shrink-0">12.4s</span>
+</div>
+<div class="flex items-center justify-between gap-2">
+<span class="font-body-sm text-body-sm text-on-surface-variant truncate">ALL (5,412 只) · 东方财富</span>
+<span class="font-metric-sm text-metric-sm tabular-nums text-on-surface-variant shrink-0">14:58:12</span>
+</div>
+</article>
+<!-- Job 2 -->
+<article class="rounded-xl border border-outline-variant/60 bg-background/60 p-3 space-y-1.5">
+<div class="flex items-center justify-between gap-2">
+<span class="font-label-lg text-label-lg text-on-surface">分时行情</span>
+<span class="px-2 py-0.5 rounded-lg bg-secondary-container/50 text-on-secondary-container font-label-sm text-label-sm">已完成</span>
+</div>
+<div class="flex items-center justify-between gap-2">
+<span class="font-metric-sm text-metric-sm text-on-surface-variant truncate">#TSK-20250314-088</span>
+<span class="font-metric-sm text-metric-sm tabular-nums text-on-surface shrink-0">0.42s</span>
+</div>
+<div class="flex items-center justify-between gap-2">
+<span class="font-body-sm text-body-sm text-on-surface-variant truncate">600519.SH, 000001.SZ · 新浪</span>
+<span class="font-metric-sm text-metric-sm tabular-nums text-on-surface-variant shrink-0">14:58:02</span>
+</div>
+</article>
+<!-- Job 3 -->
+<article class="rounded-xl border border-outline-variant/60 bg-background/60 p-3 space-y-1.5">
+<div class="flex items-center justify-between gap-2">
+<span class="font-label-lg text-label-lg text-on-surface">板块成分</span>
+<span class="px-2 py-0.5 rounded-lg bg-error-container text-on-error-container font-label-sm text-label-sm">失败</span>
+</div>
+<div class="flex items-center justify-between gap-2">
+<span class="font-metric-sm text-metric-sm text-on-surface-variant truncate">#TSK-20250314-086</span>
+<span class="font-metric-sm text-metric-sm tabular-nums text-on-surface shrink-0">3.80s</span>
+</div>
+<div class="flex items-center justify-between gap-2">
+<span class="font-body-sm text-body-sm text-on-surface-variant truncate">300750.SZ, 688981.SH · 同花顺</span>
+<span class="font-metric-sm text-metric-sm tabular-nums text-on-surface-variant shrink-0">14:50:19</span>
+</div>
+</article>
+</div>
+</section>
+</main>
+<!-- 6) Fixed BottomNavBar -->
+<nav aria-label="主导航" class="fixed bottom-0 left-0 w-full z-50 flex justify-around items-center px-4 py-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] bg-surface-container-lowest dark:bg-inverse-surface shadow-sm dark:shadow-none">
+<a class="flex flex-col items-center justify-center bg-primary-fixed dark:bg-primary-container text-primary dark:text-on-primary-container rounded-xl px-4 py-1.5 min-h-[44px] active:scale-95 transition-all duration-150" href="#">
+<span class="material-symbols-outlined text-[22px]" data-icon="cloud_sync">cloud_sync</span>
+<span class="font-label-sm text-label-sm mt-0.5">数据抓取</span>
+</a>
+<a class="flex flex-col items-center justify-center text-on-surface-variant dark:text-surface-variant px-4 py-1.5 min-h-[44px] hover:bg-surface-container dark:hover:bg-surface-variant hover:text-on-surface dark:hover:text-inverse-on-surface rounded-xl active:scale-95 transition-all duration-150" href="#">
+<span class="material-symbols-outlined text-[22px]" data-icon="monitoring">monitoring</span>
+<span class="font-label-sm text-label-sm mt-0.5">K线分析</span>
+</a>
+</nav>
+<script>
+    // Refresh icon micro-interaction
+    const refreshBtn = document.getElementById('refresh-btn');
+    if (refreshBtn) {
+      refreshBtn.addEventListener('click', () => {
+        const icon = refreshBtn.querySelector('.material-symbols-outlined');
+        icon.classList.add('animate-spin');
+        setTimeout(() => icon.classList.remove('animate-spin'), 600);
+      });
+    }
+
+    // Segmented task type chips
+    document.querySelectorAll('.task-chip').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        document.querySelectorAll('.task-chip').forEach((c) => {
+          c.classList.remove('bg-primary-container', 'text-on-primary-container');
+          c.classList.add('bg-surface-container-low', 'text-on-surface-variant');
+        });
+        chip.classList.remove('bg-surface-container-low', 'text-on-surface-variant');
+        chip.classList.add('bg-primary-container', 'text-on-primary-container');
+      });
+    });
+
+    // Job filter chips
+    document.querySelectorAll('.filter-chip').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        document.querySelectorAll('.filter-chip').forEach((c) => {
+          c.classList.remove('bg-primary-container', 'text-on-primary-container');
+          c.classList.add('bg-surface-container-low', 'text-on-surface-variant');
+        });
+        chip.classList.remove('bg-surface-container-low', 'text-on-surface-variant');
+        chip.classList.add('bg-primary-container', 'text-on-primary-container');
+      });
+    });
+
+    // Toggle switches
+    document.querySelectorAll('.toggle-switch').forEach((sw) => {
+      sw.addEventListener('click', () => {
+        const isChecked = sw.getAttribute('aria-checked') === 'true';
+        sw.setAttribute('aria-checked', String(!isChecked));
+        if (!isChecked) {
+          sw.classList.remove('bg-outline-variant', 'justify-start');
+          sw.classList.add('bg-primary-container', 'justify-end');
+        } else {
+          sw.classList.remove('bg-primary-container', 'justify-end');
+          sw.classList.add('bg-outline-variant', 'justify-start');
+        }
+      });
+    });
+  </script>
+</body></html>
