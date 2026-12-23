@@ -218,6 +218,14 @@ class DuckDBStore:
                     SELECT * FROM read_parquet('{intraday_glob}')
                     """
                 )
+            if self.parquet_store.has_indicators():
+                ind_glob = self.parquet_store.indicators_glob().replace("'", "''")
+                self._conn.execute(
+                    f"""
+                    CREATE OR REPLACE VIEW v_indicators AS
+                    SELECT * FROM read_parquet('{ind_glob}')
+                    """
+                )
 
     def upsert_stocks(self, stocks: list[StockInfo]) -> int:
         if not stocks:
@@ -1324,10 +1332,74 @@ class DuckDBStore:
             row = self._conn.execute(sql).fetchone()
         return int(row[0]) if row is not None else 0
 
+    def query_indicators(
+        self,
+        symbol: str,
+        period: KlinePeriod = KlinePeriod.DAILY,
+        adjust: AdjustType = AdjustType.QFQ,
+        start_date: date | None = None,
+        end_date: date | None = None,
+        limit: int = 500,
+    ) -> dict[date, dict[str, float | None]]:
+        """Query precomputed technical indicators from Parquet keyed by ``trade_date``."""
+        start_year = start_date.year if start_date is not None else None
+        end_year = end_date.year if end_date is not None else None
+        all_files = self.parquet_store.indicator_files(
+            period=period,
+            adjust=adjust,
+            start_year=start_year,
+            end_year=end_year,
+        )
+        if not all_files:
+            return {}
+
+        where_clauses = ["symbol = ?", "period = ?", "adjust = ?"]
+        params: list[Any] = [symbol, period.value, adjust.value]
+        if start_date is not None:
+            where_clauses.append("trade_date >= ?")
+            params.append(start_date)
+        if end_date is not None:
+            where_clauses.append("trade_date <= ?")
+            params.append(end_date)
+        params.append(limit)
+
+        def _run_query(target_files: list[Path]) -> list[dict[str, Any]]:
+            files_sql = self._parquet_list_sql(target_files)
+            sql = f"""
+                SELECT
+                    trade_date,
+                    macd_dif, macd_dea, macd_hist,
+                    kdj_k, kdj_d, kdj_j,
+                    rsi6, rsi12, rsi24,
+                    boll_upper, boll_mid, boll_lower
+                FROM read_parquet({files_sql})
+                WHERE {' AND '.join(where_clauses)}
+                ORDER BY trade_date DESC
+                LIMIT ?
+            """
+            with self._lock:
+                cur = self._conn.execute(sql, params)
+                cols = [d[0] for d in cur.description]
+                return [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
+
+        if start_date is None and period == KlinePeriod.DAILY and limit <= 1000 and len(all_files) > 6:
+            rows = _run_query(all_files[-6:])
+            if len(rows) < limit:
+                rows = _run_query(all_files)
+        else:
+            rows = _run_query(all_files)
+
+        result: dict[date, dict[str, float | None]] = {}
+        for row in rows:
+            dt = row.pop("trade_date")
+            result[dt] = row
+        return result
+
     def get_storage_stats(self) -> dict[str, Any]:
         """Return summary counts for UI dashboard."""
         kline_count = self.parquet_store.count_kline_rows()
         intraday_count = self.parquet_store.count_intraday_rows()
+        indicator_count = self.parquet_store.count_indicator_rows()
         with self._lock:
             stock_count = self._scalar_int("SELECT COUNT(*) FROM stock_universe")
             snap_count = self._scalar_int("SELECT COUNT(*) FROM realtime_snapshots")
@@ -1344,6 +1416,7 @@ class DuckDBStore:
             "stock_count": stock_count,
             "kline_bar_count": kline_count,
             "intraday_bar_count": intraday_count,
+            "indicator_row_count": indicator_count,
             "realtime_snapshot_count": snap_count,
             "board_count": board_count,
             "industry_board_count": industry_board_count,

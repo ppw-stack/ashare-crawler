@@ -4,11 +4,22 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable, Sequence
+from datetime import date
+from typing import Any
 
 from ashare_crawler.models.market import KlineBar
 
 SUPPORTED_INDICATORS: tuple[str, ...] = ("macd", "kdj", "rsi", "boll")
 INDICATOR_WARMUP_BARS: int = 200
+INDICATOR_COLUMNS: dict[str, tuple[str, ...]] = {
+    "macd": ("macd_dif", "macd_dea", "macd_hist"),
+    "kdj": ("kdj_k", "kdj_d", "kdj_j"),
+    "rsi": ("rsi6", "rsi12", "rsi24"),
+    "boll": ("boll_upper", "boll_mid", "boll_lower"),
+}
+ALL_INDICATOR_COLUMNS: tuple[str, ...] = tuple(
+    col for name in SUPPORTED_INDICATORS for col in INDICATOR_COLUMNS[name]
+)
 
 
 def parse_indicators_param(raw: str | None) -> list[str]:
@@ -151,20 +162,18 @@ def _compute_boll(
     return out
 
 
-def compute_indicators(
-    bars: Sequence[KlineBar],
+def compute_indicators_from_series(
+    highs: Sequence[float],
+    lows: Sequence[float],
+    closes: Sequence[float],
     requested: Iterable[str],
 ) -> list[dict[str, float | None]]:
-    """Compute requested technical indicators aligned 1-to-1 with chronological ``bars``."""
+    """Compute requested technical indicators aligned 1-to-1 with chronological OHLC series."""
     names = [n.strip().lower() for n in requested if n.strip()]
-    count = len(bars)
+    count = len(closes)
     merged: list[dict[str, float | None]] = [{} for _ in range(count)]
     if count == 0 or not names:
         return merged
-
-    closes = [float(b.close) for b in bars]
-    highs = [float(b.high) for b in bars]
-    lows = [float(b.low) for b in bars]
 
     if "macd" in names:
         for dst, src in zip(merged, _compute_macd(closes), strict=True):
@@ -180,3 +189,41 @@ def compute_indicators(
             dst.update(src)
 
     return merged
+
+
+def compute_indicators(
+    bars: Sequence[KlineBar],
+    requested: Iterable[str],
+) -> list[dict[str, float | None]]:
+    """Compute requested technical indicators aligned 1-to-1 with chronological ``bars``."""
+    if not bars:
+        return []
+    closes = [float(b.close) for b in bars]
+    highs = [float(b.high) for b in bars]
+    lows = [float(b.low) for b in bars]
+    return compute_indicators_from_series(highs, lows, closes, requested)
+
+
+def build_indicator_rows_from_series(
+    symbol: str,
+    period: str,
+    adjust: str,
+    trade_dates: Sequence[date],
+    highs: Sequence[float],
+    lows: Sequence[float],
+    closes: Sequence[float],
+) -> list[dict[str, Any]]:
+    """Build full Parquet indicator rows (all supported indicators) for one chronological series."""
+    if not trade_dates:
+        return []
+    computed = compute_indicators_from_series(highs, lows, closes, SUPPORTED_INDICATORS)
+    return [
+        {
+            "symbol": symbol,
+            "period": period,
+            "adjust": adjust,
+            "trade_date": dt,
+            **vals,
+        }
+        for dt, vals in zip(trade_dates, computed, strict=True)
+    ]

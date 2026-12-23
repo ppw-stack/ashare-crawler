@@ -58,6 +58,27 @@ _INTRADAY_SCHEMA = pa.schema(
     ]
 )
 
+_INDICATOR_SCHEMA = pa.schema(
+    [
+        ("symbol", pa.string()),
+        ("period", pa.string()),
+        ("adjust", pa.string()),
+        ("trade_date", pa.date32()),
+        ("macd_dif", pa.float64()),
+        ("macd_dea", pa.float64()),
+        ("macd_hist", pa.float64()),
+        ("kdj_k", pa.float64()),
+        ("kdj_d", pa.float64()),
+        ("kdj_j", pa.float64()),
+        ("rsi6", pa.float64()),
+        ("rsi12", pa.float64()),
+        ("rsi24", pa.float64()),
+        ("boll_upper", pa.float64()),
+        ("boll_mid", pa.float64()),
+        ("boll_lower", pa.float64()),
+    ]
+)
+
 
 def _atomic_write_table(
     table: pa.Table,
@@ -114,12 +135,15 @@ class ParquetStore:
         self.kline_dir = parquet_dir / "kline"
         self.adj_dir = parquet_dir / "adj_factor"
         self.intraday_dir = parquet_dir / "intraday"
+        self.indicators_dir = parquet_dir / "indicators"
         self._lock = threading.RLock()
         self._row_count_cache: dict[str, tuple[int, int, int]] = {}
         self._intraday_row_count_cache: dict[str, tuple[int, int, int]] = {}
+        self._indicator_row_count_cache: dict[str, tuple[int, int, int]] = {}
         self.kline_dir.mkdir(parents=True, exist_ok=True)
         self.adj_dir.mkdir(parents=True, exist_ok=True)
         self.intraday_dir.mkdir(parents=True, exist_ok=True)
+        self.indicators_dir.mkdir(parents=True, exist_ok=True)
 
     def has_klines(self) -> bool:
         """Return True if at least one K-line Parquet file exists."""
@@ -129,6 +153,10 @@ class ParquetStore:
         """Return True if at least one intraday Parquet file exists."""
         return any(self.intraday_dir.rglob("*.parquet"))
 
+    def has_indicators(self) -> bool:
+        """Return True if at least one technical indicator Parquet file exists."""
+        return any(self.indicators_dir.rglob("*.parquet"))
+
     def kline_glob(self) -> str:
         """Return glob pattern for DuckDB read_parquet with hive partitioning."""
         return str(self.kline_dir / "**" / "*.parquet")
@@ -136,6 +164,10 @@ class ParquetStore:
     def intraday_glob(self) -> str:
         """Return glob pattern for DuckDB read_parquet over intraday partitions."""
         return str(self.intraday_dir / "**" / "*.parquet")
+
+    def indicators_glob(self) -> str:
+        """Return glob pattern for DuckDB read_parquet over indicator partitions."""
+        return str(self.indicators_dir / "**" / "*.parquet")
 
     def intraday_files(
         self,
@@ -494,3 +526,159 @@ class ParquetStore:
                 _atomic_write_table(table, part_path, row_group_size=_KLINE_ROW_GROUP_SIZE)
 
             return written
+
+    def indicator_files(
+        self,
+        period: KlinePeriod | None = None,
+        adjust: AdjustType | None = None,
+        start_year: int | None = None,
+        end_year: int | None = None,
+    ) -> list[Path]:
+        """Return sorted indicator Parquet file paths matching the given partition filters."""
+        if not self.indicators_dir.exists():
+            return []
+
+        if period is not None:
+            period_dirs = [self.indicators_dir / f"period={period.value}"]
+        else:
+            period_dirs = sorted(self.indicators_dir.glob("period=*"))
+
+        matched: list[tuple[int, Path]] = []
+        for p_dir in period_dirs:
+            if not p_dir.is_dir():
+                continue
+            for y_dir in p_dir.glob("year=*"):
+                if not y_dir.is_dir():
+                    continue
+                year_str = y_dir.name.removeprefix("year=")
+                try:
+                    year_val = int(year_str)
+                except ValueError:
+                    continue
+                if start_year is not None and year_val < start_year:
+                    continue
+                if end_year is not None and year_val > end_year:
+                    continue
+
+                if adjust is not None:
+                    adj_file = y_dir / f"adjust={adjust.value}" / "data.parquet"
+                    if adj_file.is_file():
+                        matched.append((year_val, adj_file))
+                else:
+                    for f in sorted(y_dir.rglob("*.parquet")):
+                        if f.is_file():
+                            matched.append((year_val, f))
+
+        matched.sort(key=lambda item: (item[0], str(item[1])))
+        return [p for _, p in matched]
+
+    def count_indicator_rows(self) -> int:
+        """Return total indicator row count using Parquet footer metadata with mtime+size cache."""
+        if not self.indicators_dir.exists():
+            return 0
+        total = 0
+        seen: set[str] = set()
+        for path in self.indicators_dir.rglob("*.parquet"):
+            if not path.is_file():
+                continue
+            key = str(path)
+            seen.add(key)
+            try:
+                st = path.stat()
+            except OSError:
+                continue
+            cached = self._indicator_row_count_cache.get(key)
+            if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+                total += cached[2]
+                continue
+            try:
+                num_rows = int(pq.read_metadata(path).num_rows)
+            except Exception:
+                continue
+            self._indicator_row_count_cache[key] = (st.st_mtime_ns, st.st_size, num_rows)
+            total += num_rows
+
+        if len(self._indicator_row_count_cache) > len(seen):
+            for stale_key in list(self._indicator_row_count_cache.keys()):
+                if stale_key not in seen:
+                    self._indicator_row_count_cache.pop(stale_key, None)
+        return total
+
+    def save_indicators(
+        self,
+        rows: list[dict[str, Any]],
+        *,
+        replace_partitions: bool = False,
+    ) -> int:
+        """Upsert precomputed technical indicator rows into `(period, year, adjust)` Parquet partitions."""
+        if not rows:
+            return 0
+
+        grouped: dict[tuple[str, int, str], list[dict[str, Any]]] = defaultdict(list)
+        for row in rows:
+            dt = row["trade_date"]
+            grouped[(str(row["period"]), dt.year, str(row["adjust"]))].append(row)
+
+        with self._lock:
+            written = 0
+            for (period_val, year, adjust_val), group in sorted(grouped.items()):
+                part_path = (
+                    self.indicators_dir
+                    / f"period={period_val}"
+                    / f"year={year}"
+                    / f"adjust={adjust_val}"
+                    / "data.parquet"
+                )
+                merged: dict[tuple[str, str, str, object], dict[str, Any]] = {}
+                if not replace_partitions and part_path.exists():
+                    existing_tbl = pq.read_table(part_path)
+                    for existing in existing_tbl.to_pylist():
+                        key = (
+                            str(existing["symbol"]),
+                            str(existing["period"]),
+                            str(existing["adjust"]),
+                            existing["trade_date"],
+                        )
+                        merged[key] = existing
+
+                for row in group:
+                    key = (
+                        str(row["symbol"]),
+                        str(row["period"]),
+                        str(row["adjust"]),
+                        row["trade_date"],
+                    )
+                    merged[key] = row
+                    written += 1
+
+                sorted_rows = sorted(
+                    merged.values(),
+                    key=lambda r: (str(r["symbol"]), str(r["adjust"]), r["trade_date"]),
+                )
+                table = pa.Table.from_pylist(sorted_rows, schema=_INDICATOR_SCHEMA)
+                _atomic_write_table(table, part_path, row_group_size=_KLINE_ROW_GROUP_SIZE)
+
+            return written
+
+    def replace_indicator_partition(
+        self,
+        period_val: str,
+        year: int,
+        adjust_val: str,
+        columns: dict[str, list[Any]],
+    ) -> int:
+        """Atomically replace a single `(period, year, adjust)` indicator Parquet partition."""
+        row_count = len(columns.get("symbol", []))
+        if row_count == 0:
+            return 0
+        part_path = (
+            self.indicators_dir
+            / f"period={period_val}"
+            / f"year={year}"
+            / f"adjust={adjust_val}"
+            / "data.parquet"
+        )
+        with self._lock:
+            table = pa.Table.from_pydict(columns, schema=_INDICATOR_SCHEMA)
+            _atomic_write_table(table, part_path, row_group_size=_KLINE_ROW_GROUP_SIZE)
+        return row_count
