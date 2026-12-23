@@ -1,7 +1,6 @@
 """Orchestrates multi-platform fetching, checkpoints, and DuckDB/Parquet persistence."""
 
 import asyncio
-import inspect
 import time
 import uuid
 from datetime import date, timedelta
@@ -460,18 +459,17 @@ class SyncService:
             )
             raise
 
-    async def sync_boards_and_heat(
+    async def sync_boards(
         self,
         board_type: BoardType | None = None,
         preferred_provider: str | None = None,
     ) -> dict[str, object]:
         job_id = f"boards-{uuid.uuid4().hex[:8]}"
-        self.duckdb_store.create_job(job_id, "boards_heat", 2)
+        self.duckdb_store.create_job(job_id, "boards", 1)
         board_count = 0
         industry_count = 0
         concept_count = 0
-        heat_count = 0
-        msgs: list[str] = []
+        msg = ""
 
         try:
             boards = await self.router.execute(
@@ -483,74 +481,16 @@ class SyncService:
             board_count = self.duckdb_store.upsert_boards(boards)
             industry_count = sum(1 for b in boards if b.board_type == BoardType.INDUSTRY)
             concept_count = sum(1 for b in boards if b.board_type == BoardType.CONCEPT)
-            msgs.append(f"boards={board_count}(ind={industry_count},con={concept_count})")
+            msg = f"boards={board_count}(ind={industry_count},con={concept_count})"
         except Exception as exc:
-            msgs.append(f"boards_err={exc}")
-
-        try:
-            ranks = await self.router.execute(
-                "heat_rank",
-                lambda p: p.fetch_heat_rank(30),
-                preferred_provider=preferred_provider,
-                load_balance=(preferred_provider is None),
-            )
-            if ranks:
-                missing_syms = [r.symbol for r in ranks if not r.name or r.pct_change is None]
-                if missing_syms:
-                    name_map: dict[str, str] = {}
-                    pct_map: dict[str, float | None] = {}
-                    try:
-                        query_stocks = self.duckdb_store.query_stocks
-                        try:
-                            parameters = inspect.signature(query_stocks).parameters.values()
-                            supports_include_latest = any(
-                                p.name == "include_latest" or p.kind is inspect.Parameter.VAR_KEYWORD
-                                for p in parameters
-                            )
-                        except (TypeError, ValueError):
-                            supports_include_latest = False
-                        if supports_include_latest:
-                            stock_rows = query_stocks(limit=10000, include_latest=False)
-                        else:
-                            logger.debug(
-                                "query_stocks_include_latest_unsupported: falling back to legacy query_stocks"
-                            )
-                            stock_rows = query_stocks(limit=10000)
-                        for row in stock_rows:
-                            if row.get("name"):
-                                name_map[row["symbol"]] = str(row["name"])
-                    except Exception:
-                        pass
-                    try:
-                        quotes = await self.router.execute(
-                            "realtime",
-                            lambda p: p.fetch_realtime(missing_syms),
-                            preferred_provider=preferred_provider,
-                            load_balance=(preferred_provider is None),
-                        )
-                        for q in quotes:
-                            if q.name:
-                                name_map[q.symbol] = q.name
-                            if q.pct_change is not None:
-                                pct_map[q.symbol] = q.pct_change
-                    except Exception as enrich_exc:
-                        logger.debug(f"Skip heat_rank realtime enrichment: {enrich_exc}")
-                    for r in ranks:
-                        if not r.name and r.symbol in name_map:
-                            r.name = name_map[r.symbol]
-                        if r.pct_change is None and r.symbol in pct_map:
-                            r.pct_change = pct_map[r.symbol]
-            heat_count = self.duckdb_store.replace_heat_ranks(ranks)
-            msgs.append(f"heat={heat_count}")
-        except Exception as exc:
-            msgs.append(f"heat_err={exc}")
+            msg = f"boards_err={exc}"
 
         self.duckdb_store.update_job(
             job_id,
-            status="completed" if (board_count > 0 or heat_count > 0) else "failed",
-            completed_items=int(board_count > 0) + int(heat_count > 0),
-            failed_items=int(board_count == 0) + int(heat_count == 0),
-            message=", ".join(msgs),
+            status="completed" if board_count > 0 else "failed",
+            completed_items=int(board_count > 0),
+            failed_items=int(board_count == 0),
+            message=msg,
             finished=True,
         )
         return {
@@ -558,7 +498,6 @@ class SyncService:
             "boards": board_count,
             "industry_boards": industry_count,
             "concept_boards": concept_count,
-            "heat_ranks": heat_count,
         }
 
     async def sync_board_members(
@@ -570,7 +509,7 @@ class SyncService:
         """Sync constituent stocks for specified boards or all boards of a type."""
         boards = self.duckdb_store.query_boards(board_type=board_type, limit=2000)
         if not boards:
-            await self.sync_boards_and_heat(board_type=board_type, preferred_provider=preferred_provider)
+            await self.sync_boards(board_type=board_type, preferred_provider=preferred_provider)
             boards = self.duckdb_store.query_boards(board_type=board_type, limit=2000)
 
         code_to_type = {
@@ -597,7 +536,7 @@ class SyncService:
                 targets = bk_targets
             else:
                 if not ths_targets:
-                    await self.sync_boards_and_heat(
+                    await self.sync_boards(
                         board_type=board_type,
                         preferred_provider=preferred_provider or "ths",
                     )
@@ -730,7 +669,7 @@ class SyncService:
             ]
             if preferred_provider == "eastmoney":
                 if not bk_targets:
-                    await self.sync_boards_and_heat(board_type=board_type, preferred_provider="eastmoney")
+                    await self.sync_boards(board_type=board_type, preferred_provider="eastmoney")
                     boards = self.duckdb_store.query_boards(board_type=board_type, limit=2000)
                     bk_targets = [
                         normalize_board_code(str(b["board_code"]))
@@ -741,7 +680,7 @@ class SyncService:
             else:
                 if not ths_targets:
                     try:
-                        await self.sync_boards_and_heat(
+                        await self.sync_boards(
                             board_type=board_type,
                             preferred_provider=preferred_provider or "ths",
                         )

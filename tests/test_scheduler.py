@@ -15,7 +15,7 @@ def _make_scheduler() -> tuple[SyncScheduler, MagicMock, MagicMock]:
     sync_service = MagicMock()
     sync_service.sync_stock_list = AsyncMock()
     sync_service.sync_klines = AsyncMock()
-    sync_service.sync_boards_and_heat = AsyncMock()
+    sync_service.sync_boards = AsyncMock()
     sync_service.sync_board_klines = AsyncMock()
     sync_service.sync_board_members = AsyncMock()
     sync_service.sync_intraday = AsyncMock()
@@ -87,7 +87,7 @@ async def test_daily_sync_only_runs_daily_period() -> None:
         periods=[KlinePeriod.DAILY],
         incremental=True,
     )
-    sync_service.sync_boards_and_heat.assert_awaited_once()
+    sync_service.sync_boards.assert_awaited_once()
     sync_service.sync_board_klines.assert_awaited_once_with(
         periods=[KlinePeriod.DAILY],
         incremental=True,

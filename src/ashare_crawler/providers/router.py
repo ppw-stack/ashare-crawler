@@ -71,7 +71,6 @@ class FailoverRouter:
         "board_members": ["ths"],
         "board_kline": ["ths"],
         "intraday": ["ths"],
-        "heat_rank": ["xueqiu", "eastmoney"],
     }
 
     LOAD_BALANCE_POOLS: dict[str, list[str]] = {
@@ -117,7 +116,6 @@ class FailoverRouter:
                     "board_members": p.capabilities.board_members,
                     "board_kline": p.capabilities.board_kline,
                     "intraday": p.capabilities.intraday,
-                    "heat_rank": p.capabilities.heat_rank,
                 },
             }
             for name, p in self.providers.items()

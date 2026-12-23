@@ -14,7 +14,6 @@ from ashare_crawler.models.market import (
     BoardMember,
     BoardType,
     ConceptBoard,
-    HeatRank,
     IntradayBar,
     KlineBar,
     KlinePeriod,
@@ -166,17 +165,6 @@ class DuckDBStore:
                     latest_close DOUBLE NOT NULL,
                     latest_pct_change DOUBLE,
                     updated_at TIMESTAMP NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS heat_ranks (
-                    source VARCHAR NOT NULL,
-                    rank INTEGER NOT NULL,
-                    symbol VARCHAR NOT NULL,
-                    name VARCHAR NOT NULL,
-                    score DOUBLE,
-                    pct_change DOUBLE,
-                    updated_at TIMESTAMP NOT NULL,
-                    PRIMARY KEY (source, rank)
                 );
                 """
             )
@@ -815,41 +803,6 @@ class DuckDBStore:
                 ORDER BY m.board_type, b.pct_change DESC NULLS LAST
                 """,
                 [symbol],
-            )
-            cols = [d[0] for d in cur.description]
-            return [dict(zip(cols, row, strict=True)) for row in cur.fetchall()]
-
-    def replace_heat_ranks(self, ranks: list[HeatRank]) -> int:
-        if not ranks:
-            return 0
-        now = datetime.now()
-        sources = list({r.source for r in ranks})
-        rows = [
-            (r.source, r.rank, r.symbol, r.name, r.score, r.pct_change, now)
-            for r in ranks
-        ]
-        with self._lock:
-            for src in sources:
-                self._conn.execute("DELETE FROM heat_ranks WHERE source = ?", [src])
-            self._conn.executemany(
-                """
-                INSERT INTO heat_ranks (source, rank, symbol, name, score, pct_change, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                rows,
-            )
-        return len(rows)
-
-    def query_heat_ranks(self, limit: int = 30) -> list[dict[str, Any]]:
-        with self._lock:
-            cur = self._conn.execute(
-                """
-                SELECT source, rank, symbol, name, score, pct_change, updated_at
-                FROM heat_ranks
-                ORDER BY rank ASC
-                LIMIT ?
-                """,
-                [limit],
             )
             cols = [d[0] for d in cur.description]
             return [dict(zip(cols, row, strict=True)) for row in cur.fetchall()]

@@ -152,14 +152,3 @@ class BoardMember(BaseModel):
     symbol: str
     stock_name: str = ""
     source: str
-
-
-class HeatRank(BaseModel):
-    """Stock popularity / attention rank from social platforms."""
-
-    rank: int
-    symbol: str
-    name: str
-    score: float | None = None
-    pct_change: float | None = None
-    source: str

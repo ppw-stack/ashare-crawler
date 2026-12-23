@@ -163,7 +163,7 @@ async def test_tencent_kline_and_xueqiu_auth_required():
 
             xq = XueqiuProvider(client=client, cookie=None)
             with pytest.raises(AuthRequiredError):
-                await xq.fetch_heat_rank()
+                await xq.fetch_realtime(["600519.SH"])
 
 
 @pytest.mark.asyncio
@@ -306,23 +306,6 @@ async def test_eastmoney_industry_concept_boards_and_members():
 
             members = await em.fetch_board_members("BK0477", BoardType.INDUSTRY)
             assert [m.symbol for m in members] == ["600519.SH", "000858.SZ"]
-
-
-@pytest.mark.asyncio
-async def test_eastmoney_heat_rank_hisrc():
-    with respx.mock(assert_all_called=True) as mock:
-        mock.post("https://emappdata.eastmoney.com/stockrank/getAllCurrentList").mock(
-            return_value=httpx.Response(
-                200,
-                json={"data": [{"sc": "SZ000158", "rk": 1, "hisRc": 2}]},
-            )
-        )
-        async with httpx.AsyncClient() as client:
-            em = EastmoneyProvider(client=client, rate_per_sec=100.0)
-            ranks = await em.fetch_heat_rank(10)
-            assert len(ranks) == 1
-            assert ranks[0].symbol == "000158.SZ"
-            assert ranks[0].score == 2.0
 
 
 class _FakeBSResult:

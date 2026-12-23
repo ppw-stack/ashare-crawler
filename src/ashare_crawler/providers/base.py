@@ -13,7 +13,6 @@ from ashare_crawler.models.market import (
     BoardMember,
     BoardType,
     ConceptBoard,
-    HeatRank,
     IntradayBar,
     KlineBar,
     KlinePeriod,
@@ -50,7 +49,6 @@ class ProviderCapabilities:
     board_members: bool = False
     board_kline: bool = False
     intraday: bool = False
-    heat_rank: bool = False
 
 
 class TokenBucketRateLimiter:
@@ -128,9 +126,6 @@ class BaseProvider:
 
     async def fetch_intraday(self, symbol: str) -> list[IntradayBar]:
         raise NotImplementedError(f"{self.name} does not support fetch_intraday")
-
-    async def fetch_heat_rank(self, limit: int = 30) -> list[HeatRank]:
-        raise NotImplementedError(f"{self.name} does not support fetch_heat_rank")
 
 
 def resample_daily_bars(bars: list[KlineBar], period: KlinePeriod) -> list[KlineBar]:
