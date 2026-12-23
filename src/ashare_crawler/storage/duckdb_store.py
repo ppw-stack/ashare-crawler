@@ -134,7 +134,6 @@ class DuckDBStore:
                     stock_count INTEGER,
                     up_count INTEGER,
                     down_count INTEGER,
-                    turnover_rate DOUBLE,
                     total_mv DOUBLE,
                     source VARCHAR NOT NULL,
                     updated_at TIMESTAMP NOT NULL
@@ -144,7 +143,6 @@ class DuckDBStore:
                 ALTER TABLE concept_boards ADD COLUMN IF NOT EXISTS leading_pct_change DOUBLE;
                 ALTER TABLE concept_boards ADD COLUMN IF NOT EXISTS up_count INTEGER;
                 ALTER TABLE concept_boards ADD COLUMN IF NOT EXISTS down_count INTEGER;
-                ALTER TABLE concept_boards ADD COLUMN IF NOT EXISTS turnover_rate DOUBLE;
                 ALTER TABLE concept_boards ADD COLUMN IF NOT EXISTS total_mv DOUBLE;
                 UPDATE concept_boards SET board_type = 'concept' WHERE board_type IS NULL;
 
@@ -635,7 +633,6 @@ class DuckDBStore:
                 b.stock_count,
                 b.up_count,
                 b.down_count,
-                b.turnover_rate,
                 b.total_mv,
                 b.source,
                 now,
@@ -648,8 +645,8 @@ class DuckDBStore:
                 INSERT OR REPLACE INTO concept_boards
                 (board_code, board_name, board_type, pct_change, leading_stock,
                  leading_pct_change, stock_count, up_count, down_count,
-                 turnover_rate, total_mv, source, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 total_mv, source, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 rows,
             )
@@ -708,7 +705,6 @@ class DuckDBStore:
                         b.down_count,
                         CASE WHEN ms.m_up_count + ms.m_down_count > 0 THEN CAST(ms.m_down_count AS INTEGER) END
                     ) AS down_count,
-                    b.turnover_rate,
                     b.total_mv,
                     b.source,
                     b.updated_at

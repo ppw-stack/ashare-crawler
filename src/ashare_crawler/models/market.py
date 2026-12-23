@@ -139,7 +139,6 @@ class ConceptBoard(BaseModel):
     stock_count: int | None = None
     up_count: int | None = None
     down_count: int | None = None
-    turnover_rate: float | None = None
     total_mv: float | None = None
     source: str
 

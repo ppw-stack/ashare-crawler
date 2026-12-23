@@ -357,7 +357,6 @@ class EastmoneyProvider(BaseProvider):
                         stock_count=stock_count,
                         up_count=up,
                         down_count=down,
-                        turnover_rate=_safe_float(item.get("f8")),
                         total_mv=_safe_float(item.get("f20")),
                         source=self.name,
                     )
