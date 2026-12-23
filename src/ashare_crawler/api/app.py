@@ -24,7 +24,6 @@ from ashare_crawler.providers import (
     ExchangeProvider,
     FailoverRouter,
     ProviderError,
-    SinaProvider,
     TencentProvider,
     THSProvider,
     XueqiuProvider,
@@ -84,7 +83,6 @@ def build_container(settings: Settings) -> AppContainer:
     )
     providers = {
         "eastmoney": EastmoneyProvider(client=client, rate_per_sec=settings.default_rate_limit),
-        "sina": SinaProvider(client=client, rate_per_sec=settings.default_rate_limit),
         "tencent": TencentProvider(client=client, rate_per_sec=settings.default_rate_limit),
         "xueqiu": XueqiuProvider(
             client=client,
@@ -403,12 +401,10 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
         q: str | None = Query(default=None, description="Search by board name or code"),
         limit: int = Query(default=200, ge=1, le=2000),
         offset: int = Query(default=0, ge=0),
-        include_heat: bool = Query(default=True, description="Include heat ranks in response"),
     ) -> dict[str, Any]:
         store = _c().duckdb_store
         total = store.count_boards(board_type=board_type, q=q)
         boards = store.query_boards(board_type=board_type, q=q, limit=limit, offset=offset)
-        heat = store.query_heat_ranks(limit=30) if include_heat else []
         return {
             "count": len(boards),
             "total": total,
@@ -416,7 +412,6 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
             "limit": limit,
             "has_more": offset + len(boards) < total,
             "boards": boards,
-            "heat_ranks": heat,
         }
 
     @api.get("/api/boards/{board_code}/members")
@@ -519,7 +514,7 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
                     max_attempts=max(1, _c().settings.retry_max_attempts),
                     preferred_provider=req.provider,
                 )
-            return await svc.sync_boards_and_heat(
+            return await svc.sync_boards(
                 board_type=req.board_type,
                 preferred_provider=req.provider,
             )

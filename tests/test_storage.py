@@ -788,3 +788,54 @@ def test_boards_and_members_enriched_from_latest_klines(tmp_path):
         assert members[1]["pct_change"] == -2.0
     finally:
         db_store.close()
+
+
+def test_parquet_fills_derived_fields_across_year_boundary(tmp_path):
+    """First trading day of a new year uses the prior year's final close for derived fields."""
+    pq_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "ashare.duckdb", pq_store)
+    try:
+        pq_store.save_klines(
+            [
+                KlineBar(
+                    symbol="ths_881155",
+                    period=KlinePeriod.DAILY,
+                    adjust=AdjustType.NONE,
+                    trade_date=date(2025, 12, 31),
+                    open=100.0,
+                    high=102.0,
+                    low=99.0,
+                    close=100.0,
+                    volume=1000.0,
+                    amount=100000.0,
+                    source="ths",
+                ),
+                KlineBar(
+                    symbol="ths_881155",
+                    period=KlinePeriod.DAILY,
+                    adjust=AdjustType.NONE,
+                    trade_date=date(2026, 1, 2),
+                    open=101.0,
+                    high=105.0,
+                    low=100.0,
+                    close=103.0,
+                    volume=1200.0,
+                    amount=123600.0,
+                    source="ths",
+                ),
+            ]
+        )
+        db_store.refresh_views()
+        bars = db_store.query_klines_with_ma(
+            "ths_881155",
+            period=KlinePeriod.DAILY,
+            adjust=AdjustType.NONE,
+        )
+        assert len(bars) == 2
+        jan_bar = bars[1]
+        assert jan_bar.trade_date == date(2026, 1, 2)
+        assert jan_bar.change_amount == 3.0
+        assert jan_bar.pct_change == 3.0
+        assert jan_bar.amplitude == 5.0
+    finally:
+        db_store.close()

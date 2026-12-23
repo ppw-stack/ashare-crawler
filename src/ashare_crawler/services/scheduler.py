@@ -98,7 +98,7 @@ class SyncScheduler:
 
         # 3. Refresh industry & concept boards
         try:
-            await self.sync_service.sync_boards_and_heat()
+            await self.sync_service.sync_boards()
         except Exception as exc:
             logger.warning(f"Post-market boards sync failed: {exc}")
 

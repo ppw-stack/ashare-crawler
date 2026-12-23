@@ -306,7 +306,6 @@
               class="w-full h-9 px-2.5 rounded-lg border border-outline-variant bg-surface-container-lowest text-[12px] text-on-surface focus:outline-none focus:border-primary-container focus:ring-2 focus:ring-primary-container/15">
               <option value="">自动故障转移（推荐）</option>
               <option value="eastmoney">东方财富 (eastmoney)</option>
-              <option value="sina">新浪财经 (sina)</option>
               <option value="tencent">腾讯财经 (tencent)</option>
               <option value="xueqiu">雪球 (xueqiu)</option>
               <option value="ths">同花顺 (ths)</option>
@@ -765,7 +764,6 @@
     // ==================== STATE ====================
     const PROVIDER_LABELS = {
       eastmoney: '东方财富',
-      sina: '新浪财经',
       tencent: '腾讯财经',
       xueqiu: '雪球',
       ths: '同花顺',
@@ -781,8 +779,7 @@
       adj_factor: '复权',
       boards: '板块',
       board_members: '成分股',
-      board_kline: '板块K线',
-      heat_rank: '热度'
+      board_kline: '板块K线'
     };
 
     const DEFAULT_STOCKS = [
@@ -963,7 +960,6 @@
       intraday: { col: 'trade_time', dir: 'desc' },
       boards: { col: 'pct_change', dir: 'desc' },
       board_members: { col: 'pct_change', dir: 'desc' },
-      heat: { col: 'rank', dir: 'asc' },
     };
     const tableCache = {
       providers: [],
@@ -971,7 +967,6 @@
       intraday: [],
       boards: [],
       board_members: [],
-      heat: [],
     };
 
     function sortRows(rows, tableKey, valueGetter) {
@@ -1023,7 +1018,6 @@
       else if (tableKey === 'intraday') renderIntradayTable(tableCache.intraday);
       else if (tableKey === 'boards') renderBoardsTable();
       else if (tableKey === 'board_members') renderBoardMembersTable();
-      else if (tableKey === 'heat') renderHeatTable();
     }
 
     function renderProvidersTable() {
@@ -1609,7 +1603,6 @@
           board_type: tab,
           limit: String(limit),
           offset: String(offset),
-          include_heat: 'false'
         });
         if (query) params.set('q', query);
         const res = await fetch(`/api/boards?${params.toString()}`);
@@ -2794,32 +2787,6 @@
         : '<tr><td colspan="6" class="py-6 text-center text-on-surface-variant">暂无板块数据，点击右上角“同步板块”获取</td></tr>';
     }
 
-    function renderHeatTable() {
-      const heat = sortRows(tableCache.heat, 'heat', (h, col) => {
-        if (col === 'metric') return h.pct_change != null ? h.pct_change : h.score;
-        return h[col];
-      });
-      updateSortIcons('heat');
-      document.getElementById('heat-tbody').innerHTML = heat.length
-        ? heat.map(h => `
-            <tr onclick='selectSymbol(${JSON.stringify(h.symbol)}, {symbol:${JSON.stringify(h.symbol)}, name:${JSON.stringify(h.name)}})'
-              class="hover:bg-surface-container-low/70 cursor-pointer transition-colors">
-              <td class="py-2 px-3 text-center font-mono text-[11px]">
-                <span class="inline-flex items-center justify-center w-5 h-5 rounded ${h.rank <= 3 ? 'bg-up-bg text-up font-bold' : 'bg-surface-container-low text-on-surface-variant'}">${h.rank}</span>
-              </td>
-              <td class="py-2 px-3">
-                <span class="font-medium text-on-surface">${escapeHtml(h.name)}</span>
-                <span class="font-mono text-[11px] text-on-surface-variant ml-1.5">${escapeHtml(h.symbol)}</span>
-              </td>
-              <td class="py-2 px-3 text-right font-mono tabular-nums ${pctColorClass(h.pct_change)}">
-                ${h.pct_change != null ? fmtSignedPct(h.pct_change) : (h.score != null ? fmtNum(h.score, 0) : '-')}
-              </td>
-              <td class="py-2 px-4 text-right text-[11px] text-on-surface-variant">${PROVIDER_LABELS[h.source] || escapeHtml(h.source)}</td>
-            </tr>
-          `).join('')
-        : '<tr><td colspan="4" class="py-6 text-center text-on-surface-variant">暂无热度排行数据</td></tr>';
-    }
-
     let boardSearchTimer = null;
     function scheduleBoardSearch() {
       clearTimeout(boardSearchTimer);
@@ -2994,7 +2961,7 @@
     }
 
     async function quickSyncBoards() {
-      showKlineToast('正在同步行业与概念板块及市场热度...', 'info');
+      showKlineToast('正在同步行业与概念板块...', 'info');
       try {
         const res = await fetch('/api/sync/trigger', {
           method: 'POST',

@@ -71,8 +71,15 @@ def _atomic_write_table(
     tmp_path.replace(target_path)
 
 
-def _fill_derived_bar_fields(rows: list[dict[str, Any]]) -> None:
-    """Fill missing change_amount, pct_change, and amplitude from previous close."""
+def _fill_derived_bar_fields(
+    rows: list[dict[str, Any]],
+    prior_closes: dict[tuple[str, str], float] | None = None,
+) -> None:
+    """Fill missing change_amount, pct_change, and amplitude from previous close.
+
+    When ``prior_closes`` is provided, the first bar of each ``(symbol, adjust)``
+    series in the partition seeds its ``prev_close`` from the prior year's final bar.
+    """
     prev_key: tuple[object, object] | None = None
     prev_close: float | None = None
     for row in rows:
@@ -81,13 +88,19 @@ def _fill_derived_bar_fields(rows: list[dict[str, Any]]) -> None:
         high_val = float(row["high"])
         low_val = float(row["low"])
 
-        if prev_key == cur_key and prev_close is not None and prev_close > 0:
+        ref_close: float | None = None
+        if prev_key == cur_key:
+            ref_close = prev_close
+        elif prior_closes is not None:
+            ref_close = prior_closes.get((str(row["symbol"]), str(row["adjust"])))
+
+        if ref_close is not None and ref_close > 0:
             if row["change_amount"] is None:
-                row["change_amount"] = round(close_val - prev_close, 4)
+                row["change_amount"] = round(close_val - ref_close, 4)
             if row["pct_change"] is None:
-                row["pct_change"] = round((close_val - prev_close) / prev_close * 100.0, 2)
+                row["pct_change"] = round((close_val - ref_close) / ref_close * 100.0, 2)
             if row["amplitude"] is None:
-                row["amplitude"] = round((high_val - low_val) / prev_close * 100.0, 2)
+                row["amplitude"] = round((high_val - low_val) / ref_close * 100.0, 2)
 
         prev_key = cur_key
         prev_close = close_val
@@ -267,9 +280,55 @@ class ParquetStore:
                     self._row_count_cache.pop(stale_key, None)
         return total
 
-    def _write_partition(self, part_path: Path, rows: list[dict[str, Any]]) -> None:
+    def _load_prior_year_closes(
+        self, period_val: str, year: int, adjust_val: str
+    ) -> dict[tuple[str, str], float]:
+        """Return each `(symbol, adjust)`'s final close price from `year - 1`."""
+        prev_part = (
+            self.kline_dir
+            / f"period={period_val}"
+            / f"year={year - 1}"
+            / f"adjust={adjust_val}"
+            / "data.parquet"
+        )
+        if not prev_part.exists():
+            prev_part = self.kline_dir / f"period={period_val}" / f"year={year - 1}" / "data.parquet"
+            if not prev_part.exists():
+                return {}
+        tbl = pq.read_table(prev_part, columns=["symbol", "adjust", "trade_date", "close"])
+        latest: dict[tuple[str, str], tuple[date, float]] = {}
+        for row in tbl.to_pylist():
+            key = (str(row["symbol"]), str(row["adjust"]))
+            dt = row["trade_date"]
+            prev = latest.get(key)
+            if prev is None or dt > prev[0]:
+                latest[key] = (dt, float(row["close"]))
+        return {k: v[1] for k, v in latest.items()}
+
+    def _write_partition(
+        self,
+        part_path: Path,
+        rows: list[dict[str, Any]],
+        period_val: str | None = None,
+        year: int | None = None,
+        adjust_val: str | None = None,
+    ) -> None:
         rows.sort(key=lambda r: (str(r["symbol"]), str(r["adjust"]), r["trade_date"]))
-        _fill_derived_bar_fields(rows)
+        prior_closes: dict[tuple[str, str], float] | None = None
+        if period_val is not None and year is not None and adjust_val is not None:
+            needs_prior = False
+            seen_keys: set[tuple[str, str]] = set()
+            for r in rows:
+                k = (str(r["symbol"]), str(r["adjust"]))
+                if k in seen_keys:
+                    continue
+                seen_keys.add(k)
+                if r["change_amount"] is None or r["pct_change"] is None or r["amplitude"] is None:
+                    needs_prior = True
+                    break
+            if needs_prior:
+                prior_closes = self._load_prior_year_closes(period_val, year, adjust_val)
+        _fill_derived_bar_fields(rows, prior_closes=prior_closes)
         table = pa.Table.from_pylist(rows, schema=_KLINE_SCHEMA)
         _atomic_write_table(table, part_path, row_group_size=_KLINE_ROW_GROUP_SIZE)
 
@@ -315,7 +374,7 @@ class ParquetStore:
                 self._migrate_legacy_partition(period_val, year)
 
             written = 0
-            for (period_val, year, adjust_val), group in grouped.items():
+            for (period_val, year, adjust_val), group in sorted(grouped.items()):
                 # Keep full columns in file body for direct inspection; querying via glob without
                 # hive_partitioning avoids partition-column schema conflicts.
                 part_path = (
@@ -354,7 +413,13 @@ class ParquetStore:
                     }
                     written += 1
 
-                self._write_partition(part_path, list(merged.values()))
+                self._write_partition(
+                    part_path,
+                    list(merged.values()),
+                    period_val=period_val,
+                    year=year,
+                    adjust_val=adjust_val,
+                )
 
             return written
 

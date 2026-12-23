@@ -5,7 +5,7 @@ from typing import Any
 
 import httpx
 
-from ashare_crawler.models.market import HeatRank, RealtimeQuote
+from ashare_crawler.models.market import RealtimeQuote
 from ashare_crawler.models.symbol import Symbol
 from ashare_crawler.providers.base import (
     AuthRequiredError,
@@ -21,7 +21,6 @@ class XueqiuProvider(BaseProvider):
     name = "xueqiu"
     capabilities = ProviderCapabilities(
         realtime=True,
-        heat_rank=True,
     )
 
     def __init__(
@@ -95,30 +94,3 @@ class XueqiuProvider(BaseProvider):
                 )
             )
         return quotes
-
-    async def fetch_heat_rank(self, limit: int = 30) -> list[HeatRank]:
-        payload = await self._get_json(
-            "https://stock.xueqiu.com/v5/stock/hot_stock/list.json",
-            {"size": min(limit, 50), "type": 10},
-        )
-        items = (payload.get("data") or {}).get("items") or []
-        ranks: list[HeatRank] = []
-        for idx, item in enumerate(items[:limit], start=1):
-            raw_code = str(item.get("code") or item.get("symbol") or "").strip()
-            if not raw_code:
-                continue
-            try:
-                sym = Symbol.from_any(raw_code)
-            except ValueError:
-                continue
-            ranks.append(
-                HeatRank(
-                    rank=idx,
-                    symbol=sym.standard,
-                    name=str(item.get("name") or ""),
-                    score=item.get("value"),
-                    pct_change=item.get("percent"),
-                    source=self.name,
-                )
-            )
-        return ranks

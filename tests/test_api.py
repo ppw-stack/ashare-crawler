@@ -14,7 +14,6 @@ from ashare_crawler.models.market import (
     BoardMember,
     BoardType,
     ConceptBoard,
-    HeatRank,
     KlineBar,
     KlinePeriod,
     StockInfo,
@@ -120,7 +119,7 @@ def test_api_endpoints_and_kline_ma(tmp_path):
         r_prov = client.get("/api/providers/status")
         assert r_prov.status_code == 200
         names = {p["name"] for p in r_prov.json()["providers"]}
-        assert names == {"eastmoney", "sina", "tencent", "xueqiu", "ths", "baostock", "exchange"}
+        assert names == {"eastmoney", "tencent", "xueqiu", "ths", "baostock", "exchange"}
 
         r_kline = client.get("/api/kline?symbol=000001.SZ&period=1w&adjust=qfq&ma=2,5")
         assert r_kline.status_code == 200
@@ -376,14 +375,6 @@ def test_stocks_and_boards_pagination_api(tmp_path):
             assert ind["total"] == 3
             assert ind["count"] == 3
             assert ind["has_more"] is False
-
-            container.duckdb_store.replace_heat_ranks(
-                [HeatRank(source="eastmoney", rank=1, symbol="600000.SH", name="样本股0", score=99.0)]
-            )
-            with_heat = client.get("/api/boards?board_type=industry").json()
-            assert len(with_heat["heat_ranks"]) == 1
-            without_heat = client.get("/api/boards?board_type=industry&include_heat=false").json()
-            assert without_heat["heat_ranks"] == []
     finally:
         container.duckdb_store.close()
 

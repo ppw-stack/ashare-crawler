@@ -139,8 +139,10 @@ async def test_router_ignores_unsupported_errors_for_health():
         assert router.health["sina"].is_open is False
 
 
-def test_router_default_kline_priority_starts_with_tencent():
-    assert FailoverRouter.DEFAULT_PRIORITIES["kline"][0] == "tencent"
+def test_router_default_kline_priority_uses_eastmoney_only():
+    assert FailoverRouter.DEFAULT_PRIORITIES["kline"] == ["eastmoney"]
+    assert FailoverRouter.DEFAULT_PRIORITIES["stock_list"] == ["exchange"]
+    assert FailoverRouter.DEFAULT_PRIORITIES["realtime"] == ["eastmoney", "tencent", "xueqiu"]
 
 
 @pytest.mark.asyncio
@@ -237,32 +239,32 @@ async def test_router_load_balance_round_robin_and_skips_cooling():
 
 @pytest.mark.asyncio
 async def test_router_default_load_balance_pool_skips_unsafe_providers():
-    assert FailoverRouter.LOAD_BALANCE_POOLS["kline"] == ["tencent", "sina", "eastmoney", "exchange"]
-    assert FailoverRouter.LOAD_BALANCE_POOLS["realtime"] == ["sina", "tencent", "eastmoney", "xueqiu"]
+    assert FailoverRouter.LOAD_BALANCE_POOLS["stock_list"] == ["exchange"]
+    assert FailoverRouter.LOAD_BALANCE_POOLS["kline"] == ["eastmoney"]
+    assert FailoverRouter.LOAD_BALANCE_POOLS["realtime"] == ["eastmoney", "tencent", "xueqiu"]
     assert FailoverRouter.LOAD_BALANCE_POOLS["boards"] == ["ths"]
     assert FailoverRouter.LOAD_BALANCE_POOLS["board_members"] == ["ths"]
     assert FailoverRouter.LOAD_BALANCE_POOLS["board_kline"] == ["ths"]
     assert FailoverRouter.LOAD_BALANCE_POOLS["intraday"] == ["ths"]
     assert FailoverRouter.DEFAULT_PRIORITIES["board_kline"] == ["ths"]
-    assert "baostock" in FailoverRouter.DEFAULT_PRIORITIES["kline"]
-    assert "exchange" in FailoverRouter.DEFAULT_PRIORITIES["realtime"]
     assert "ths" in FailoverRouter.DEFAULT_PRIORITIES["boards"]
 
     async with httpx.AsyncClient() as client:
-        names = ["tencent", "sina", "eastmoney", "baostock", "exchange"]
+        names = ["eastmoney", "tencent", "xueqiu", "exchange"]
         providers: dict[str, BaseProvider] = {}
         for name in names:
             p = _HealthyFallbackProvider(client=client)
             p.name = name
+            p.capabilities = ProviderCapabilities(kline=True, realtime=True)
             providers[name] = p
 
         router = FailoverRouter(providers=providers)
 
-        expected = ["tencent", "sina", "eastmoney", "exchange"]
+        expected = ["eastmoney", "tencent", "xueqiu"]
         sources = []
         for _ in range(len(expected)):
             bars = await router.execute(
-                "kline",
+                "realtime",
                 lambda p: p.fetch_kline("000001.SZ", KlinePeriod.DAILY, date(2026, 12, 1), date(2026, 12, 15)),
                 load_balance=True,
             )
@@ -271,7 +273,7 @@ async def test_router_default_load_balance_pool_skips_unsafe_providers():
         assert sources == expected
         for name in expected:
             assert router.health[name].total_requests == 1
-        assert router.health["baostock"].total_requests == 0
+        assert router.health["exchange"].total_requests == 0
 
 
 @pytest.mark.asyncio

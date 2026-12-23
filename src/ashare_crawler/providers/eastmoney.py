@@ -9,7 +9,6 @@ from ashare_crawler.models.market import (
     BoardMember,
     BoardType,
     ConceptBoard,
-    HeatRank,
     KlineBar,
     KlinePeriod,
     RealtimeQuote,
@@ -66,7 +65,6 @@ class EastmoneyProvider(BaseProvider):
         boards=True,
         board_members=True,
         board_kline=True,
-        heat_rank=True,
     )
 
     async def _get_json(self, url: str, params: dict[str, Any]) -> dict[str, Any]:
@@ -359,8 +357,6 @@ class EastmoneyProvider(BaseProvider):
                         stock_count=stock_count,
                         up_count=up,
                         down_count=down,
-                        turnover_rate=_safe_float(item.get("f8")),
-                        total_mv=_safe_float(item.get("f20")),
                         source=self.name,
                     )
                 )
@@ -439,39 +435,3 @@ class EastmoneyProvider(BaseProvider):
                 break
             page += 1
         return members
-
-    async def fetch_heat_rank(self, limit: int = 30) -> list[HeatRank]:
-        """Fallback popularity rank based on Eastmoney hot rank API."""
-        await self.limiter.acquire()
-        url = "https://emappdata.eastmoney.com/stockrank/getAllCurrentList"
-        body = {
-            "appId": "appId01",
-            "globalId": "786e4c21-70dc-435a-93bb-38",
-            "marketType": "",
-            "pageNo": 1,
-            "pageSize": min(limit, 100),
-        }
-        resp = await self.client.post(url, json=body, headers=_EM_HEADERS)
-        resp.raise_for_status()
-        rows = resp.json().get("data") or []
-        ranks: list[HeatRank] = []
-        for idx, item in enumerate(rows[:limit], start=1):
-            raw_code = str(item.get("sc", "")).strip()
-            if not raw_code:
-                continue
-            try:
-                sym = Symbol.from_any(raw_code)
-            except ValueError:
-                continue
-            ranks.append(
-                HeatRank(
-                    rank=int(item.get("rk") or idx),
-                    symbol=sym.standard,
-                    name=str(item.get("sn", "")).strip(),
-                    score=_safe_float(
-                        item.get("hisRankChange") if item.get("hisRankChange") is not None else item.get("hisRc")
-                    ),
-                    source=self.name,
-                )
-            )
-        return ranks
