@@ -495,3 +495,54 @@ def test_intraday_api_query_and_trigger(tmp_path):
             )
     finally:
         container.duckdb_store.close()
+
+
+def test_kline_api_indicators_warmup_and_validation(tmp_path):
+    from datetime import timedelta
+
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        duckdb_path=tmp_path / "data" / "ashare.duckdb",
+        parquet_dir=tmp_path / "data" / "parquet",
+        scheduler_enabled=False,
+    )
+    container: AppContainer = build_container(settings)
+    start = date(2026, 1, 1)
+    container.parquet_store.save_klines(
+        [
+            KlineBar(
+                symbol="600519.SH",
+                period=KlinePeriod.DAILY,
+                adjust=AdjustType.QFQ,
+                trade_date=start + timedelta(days=i),
+                open=100.0 + i,
+                high=101.0 + i,
+                low=99.0 + i,
+                close=100.0 + i,
+                volume=1000.0,
+                amount=100000.0,
+                source="eastmoney",
+            )
+            for i in range(40)
+        ]
+    )
+    container.duckdb_store.refresh_views()
+    app = create_app(custom_container=container)
+    try:
+        with TestClient(app) as client:
+            # Request only the last 5 bars with BOLL + MACD; warmup ensures BOLL is populated on bar 0.
+            resp = client.get("/api/kline?symbol=600519.SH&limit=5&indicators=macd,kdj,rsi,boll")
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["count"] == 5
+            assert body["indicators"] == ["macd", "kdj", "rsi", "boll"]
+            first_item = body["items"][0]
+            assert first_item["boll_mid"] is not None
+            assert first_item["macd_dif"] is not None
+            assert first_item["kdj_k"] is not None
+            assert first_item["rsi6"] is not None
+
+            bad = client.get("/api/kline?symbol=600519.SH&indicators=invalid_ind")
+            assert bad.status_code == 400
+    finally:
+        container.duckdb_store.close()

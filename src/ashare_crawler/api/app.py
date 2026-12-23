@@ -28,6 +28,11 @@ from ashare_crawler.providers import (
     THSProvider,
     XueqiuProvider,
 )
+from ashare_crawler.services.indicators import (
+    INDICATOR_WARMUP_BARS,
+    compute_indicators,
+    parse_indicators_param,
+)
 from ashare_crawler.services.scheduler import SyncScheduler
 from ashare_crawler.services.sync_service import SyncService
 from ashare_crawler.storage.duckdb_store import DuckDBStore
@@ -214,6 +219,10 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
         period: KlinePeriod = Query(default=KlinePeriod.DAILY),
         adjust: AdjustType = Query(default=AdjustType.QFQ),
         ma: str = Query(default="5,10,20,60", description="Comma-separated MA periods"),
+        indicators: str | None = Query(
+            default=None,
+            description="Optional comma-separated technical indicators (macd,kdj,rsi,boll)",
+        ),
         start: date | None = Query(default=None),
         end: date | None = Query(default=None),
         limit: int = Query(default=300, ge=1, le=5000),
@@ -228,23 +237,50 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail="Invalid ma parameter") from exc
 
+        try:
+            indicator_names = parse_indicators_param(indicators)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
         eff_adjust = AdjustType.NONE if is_board_code(norm_symbol) else adjust
-        bars = _c().duckdb_store.query_klines_with_ma(
-            symbol=norm_symbol,
-            period=period,
-            adjust=eff_adjust,
-            start_date=start,
-            end_date=end,
-            ma_periods=ma_periods,
-            limit=limit,
-        )
+        if indicator_names:
+            fetch_limit = limit + INDICATOR_WARMUP_BARS
+            raw_bars = _c().duckdb_store.query_klines_with_ma(
+                symbol=norm_symbol,
+                period=period,
+                adjust=eff_adjust,
+                start_date=None,
+                end_date=end,
+                ma_periods=ma_periods,
+                limit=fetch_limit,
+            )
+            ind_rows = compute_indicators(raw_bars, indicator_names)
+            paired = [
+                (b, ind)
+                for b, ind in zip(raw_bars, ind_rows, strict=True)
+                if start is None or b.trade_date >= start
+            ][-limit:]
+            items = [{**b.model_dump(mode="json"), **ind} for b, ind in paired]
+        else:
+            bars = _c().duckdb_store.query_klines_with_ma(
+                symbol=norm_symbol,
+                period=period,
+                adjust=eff_adjust,
+                start_date=start,
+                end_date=end,
+                ma_periods=ma_periods,
+                limit=limit,
+            )
+            items = [b.model_dump(mode="json") for b in bars]
+
         return {
             "symbol": norm_symbol,
             "period": period.value,
             "adjust": eff_adjust.value,
             "ma_periods": ma_periods,
-            "count": len(bars),
-            "items": [b.model_dump(mode="json") for b in bars],
+            "indicators": indicator_names,
+            "count": len(items),
+            "items": items,
         }
 
     @api.get("/api/intraday")
