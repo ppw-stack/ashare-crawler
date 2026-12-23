@@ -7,6 +7,8 @@ import uuid
 from datetime import date, timedelta
 from typing import Any
 
+import duckdb
+import httpx
 from loguru import logger
 
 from ashare_crawler.models.market import (
@@ -27,6 +29,18 @@ from ashare_crawler.providers.base import BaseProvider, ProviderError
 from ashare_crawler.providers.router import FailoverRouter
 from ashare_crawler.storage.duckdb_store import DuckDBStore
 from ashare_crawler.storage.parquet_store import ParquetStore
+
+# A raised sub-sync of ``retry_failed_items`` is counted as a failed group only for these
+# expected failures (upstream errors, timeouts, disk/Parquet/DuckDB errors, invalid data).
+# Anything else, such as a programming error or cancellation, propagates.
+_RETRY_SUB_SYNC_ERRORS = (
+    ProviderError,
+    httpx.HTTPError,
+    TimeoutError,
+    OSError,
+    ValueError,
+    duckdb.Error,
+)
 
 # Failures that are expected while syncing intraday bars (upstream errors, timeouts,
 # disk/Parquet write errors, invalid data). Anything else, such as a programming error
@@ -197,6 +211,13 @@ class SyncService:
                         if err is not None:
                             failed += 1
                             errors.append(f"{sym}({period.value}/{adj.value}): {err}")
+                            self.duckdb_store.record_sync_failure(
+                                "kline",
+                                sym,
+                                err,
+                                period=period.value,
+                                adjust=adj.value,
+                            )
                             continue
                         successes.append((sym, period, adj, bars))
                         batch_bars.extend(bars)
@@ -213,12 +234,28 @@ class SyncService:
                             )
                             bars_written += written
                             completed += len(successes)
+                            for sym, period, adj, _ in successes:
+                                self.duckdb_store.clear_sync_failure(
+                                    "kline", sym, period=period.value, adjust=adj.value
+                                )
                         except (OSError, ValueError, RuntimeError) as exc:
                             failed += len(successes)
                             errors.append(f"batch save failed: {exc}")
                             logger.exception(f"Failed to persist kline batch: {exc}")
+                            for sym, period, adj, _ in successes:
+                                self.duckdb_store.record_sync_failure(
+                                    "kline",
+                                    sym,
+                                    f"batch save failed: {exc}",
+                                    period=period.value,
+                                    adjust=adj.value,
+                                )
                     else:
                         completed += len(successes)
+                        for sym, period, adj, _ in successes:
+                            self.duckdb_store.clear_sync_failure(
+                                "kline", sym, period=period.value, adjust=adj.value
+                            )
 
                     await asyncio.to_thread(
                         self.duckdb_store.update_job,
@@ -529,7 +566,7 @@ class SyncService:
         board_codes: list[str] | None = None,
         board_type: BoardType | None = None,
         preferred_provider: str | None = None,
-    ) -> dict[str, object]:
+    ) -> dict[str, Any]:
         """Sync constituent stocks for specified boards or all boards of a type."""
         boards = self.duckdb_store.query_boards(board_type=board_type, limit=2000)
         if not boards:
@@ -626,10 +663,12 @@ class SyncService:
                         load_balance=(eff_provider is None),
                     )
                     members_written += self.duckdb_store.replace_board_members(code, members)
+                    self.duckdb_store.clear_sync_failure("board_members", code)
                     completed += 1
                 except Exception as exc:
                     failed += 1
                     errors.append(f"{code}: {exc}")
+                    self.duckdb_store.record_sync_failure("board_members", code, str(exc))
                     logger.warning(f"Failed board members sync for {code}: {exc}")
 
                 if (completed + failed) % 20 == 0:
@@ -787,10 +826,14 @@ class SyncService:
                         bars_written += self.parquet_store.save_klines(bars)
                         max_dt = max(b.trade_date for b in bars)
                         self.duckdb_store.update_checkpoint(code, period, AdjustType.NONE, max_dt)
+                    self.duckdb_store.clear_sync_failure("board_kline", code, period=period.value)
                     completed += 1
                 except Exception as exc:
                     failed += 1
                     errors.append(f"{code}({period.value}): {exc}")
+                    self.duckdb_store.record_sync_failure(
+                        "board_kline", code, str(exc), period=period.value
+                    )
                     logger.warning(f"Failed board kline sync for {code} {period.value}: {exc}")
 
                 if (completed + failed) % 30 == 0:
@@ -925,6 +968,7 @@ class SyncService:
         failed = 0
         bars_written = 0
         errors: list[str] = []
+        succeeded_targets: list[str] = []
         batch_limit = max(1, flush_batch_size)
         # Set once no intraday provider is available any more (all auth-blocked, e.g.
         # after THS answers 401/403, or transient cooldown waits are exhausted).
@@ -1045,6 +1089,7 @@ class SyncService:
                 except _INTRADAY_SYNC_ERRORS as exc:
                     failed += 1
                     errors.append(f"{target}: {exc}")
+                    self.duckdb_store.record_sync_failure("intraday", target, str(exc))
                     logger.warning(f"Failed intraday sync for {target}: {exc}")
                     await _handle_cooldown(exc)
                     return
@@ -1056,6 +1101,7 @@ class SyncService:
                     should_flush = pending_symbols >= batch_limit
                 if should_flush:
                     await _flush()
+            succeeded_targets.append(target)
             completed += 1
 
             if (completed + failed) % 50 == 0:
@@ -1087,6 +1133,8 @@ class SyncService:
             )
             raise
         self.duckdb_store.refresh_views()
+        for target in succeeded_targets:
+            self.duckdb_store.clear_sync_failure("intraday", target)
 
         # Skipped targets were never requested, so they decide neither the status nor
         # the `failed` count; they are reported separately.
@@ -1113,3 +1161,197 @@ class SyncService:
             "failed": failed,
             "skipped": skipped,
         }
+
+    async def retry_failed_items(
+        self,
+        max_attempts: int = 3,
+        preferred_provider: str | None = None,
+    ) -> dict[str, Any]:
+        """Re-run previously failed sync targets recorded in ``sync_failures``.
+
+        Items whose ``retry_count >= max_attempts`` are skipped so permanently
+        unavailable symbols (e.g. delisted stocks) do not retry indefinitely.
+        """
+        # Defence in depth: callers other than Settings may pass an unvalidated value.
+        max_attempts = max(1, max_attempts)
+        pending = self.duckdb_store.query_sync_failures(max_retries=max_attempts, limit=2000)
+        if not pending:
+            logger.info("retry_failed: no pending failed sync items under max_attempts={}", max_attempts)
+            return {
+                "job_id": None,
+                "status": "completed",
+                "total_items": 0,
+                "completed": 0,
+                "failed": 0,
+                "sub_jobs": {},
+            }
+
+        job_id = f"retry-{uuid.uuid4().hex[:8]}"
+        logger.info(
+            "retry_failed job started: job_id={}, pending={}, max_attempts={}",
+            job_id,
+            len(pending),
+            max_attempts,
+        )
+        self.duckdb_store.create_job(job_id, "retry_failed", len(pending))
+
+        kline_groups: dict[tuple[str, str], list[str]] = {}
+        bkline_groups: dict[str, list[str]] = {}
+        bmem_codes: list[str] = []
+        intraday_stocks: list[str] = []
+        intraday_boards: list[str] = []
+
+        for row in pending:
+            jtype = str(row["job_type"])
+            target = str(row["target_key"])
+            period_val = str(row.get("period") or "")
+            adjust_val = str(row.get("adjust") or "")
+            if jtype == "kline":
+                kline_groups.setdefault((period_val or KlinePeriod.DAILY.value, adjust_val or AdjustType.QFQ.value), []).append(target)
+            elif jtype == "board_kline":
+                bkline_groups.setdefault(period_val or KlinePeriod.DAILY.value, []).append(target)
+            elif jtype == "board_members":
+                bmem_codes.append(target)
+            elif jtype == "intraday":
+                if is_board_code(target):
+                    intraday_boards.append(target)
+                else:
+                    intraday_stocks.append(target)
+            else:
+                logger.warning(
+                    "retry_failed: skipping unsupported job_type={} target={}",
+                    jtype,
+                    target,
+                )
+
+        total_completed = 0
+        total_failed = 0
+        sub_jobs: dict[str, Any] = {}
+
+        for (period_val, adjust_val), syms in kline_groups.items():
+            try:
+                period_enum = KlinePeriod(period_val)
+                adjust_enum = AdjustType(adjust_val)
+            except ValueError as exc:
+                logger.warning(
+                    "retry_failed: skipping invalid kline group period={} adjust={} ({} items): {}",
+                    period_val,
+                    adjust_val,
+                    len(syms),
+                    exc,
+                )
+                continue
+            res = await self._run_retry_sub_job(
+                job_id, f"kline:{period_val}:{adjust_val}", len(syms), self.sync_klines,
+                symbols=syms,
+                periods=[period_enum],
+                adjusts=[adjust_enum],
+                incremental=True,
+                preferred_provider=preferred_provider,
+            )
+            total_completed += int(res.get("completed", 0))
+            total_failed += int(res.get("failed", 0))
+            sub_jobs[f"kline:{period_val}:{adjust_val}"] = res["job_id"]
+
+        for period_val, codes in bkline_groups.items():
+            try:
+                period_enum = KlinePeriod(period_val)
+            except ValueError as exc:
+                logger.warning(
+                    "retry_failed: skipping invalid board_kline group period={} ({} items): {}",
+                    period_val,
+                    len(codes),
+                    exc,
+                )
+                continue
+            res = await self._run_retry_sub_job(
+                job_id, f"board_kline:{period_val}", len(codes), self.sync_board_klines,
+                board_codes=codes,
+                periods=[period_enum],
+                incremental=True,
+                preferred_provider=preferred_provider,
+            )
+            total_completed += int(res.get("completed", 0))
+            total_failed += int(res.get("failed", 0))
+            sub_jobs[f"board_kline:{period_val}"] = res["job_id"]
+
+        if bmem_codes:
+            res = await self._run_retry_sub_job(
+                job_id, "board_members", len(bmem_codes), self.sync_board_members,
+                board_codes=bmem_codes,
+                preferred_provider=preferred_provider,
+            )
+            total_completed += int(res.get("boards_processed", 0))
+            total_failed += int(res.get("failed", 0))
+            sub_jobs["board_members"] = res["job_id"]
+
+        if intraday_stocks or intraday_boards:
+            res = await self._run_retry_sub_job(
+                job_id, "intraday", len(intraday_stocks) + len(intraday_boards), self.sync_intraday,
+                symbols=intraday_stocks or None,
+                board_codes=intraday_boards or None,
+                preferred_provider=preferred_provider,
+            )
+            total_completed += int(res.get("completed", 0))
+            total_failed += int(res.get("failed", 0))
+            sub_jobs["intraday"] = res["job_id"]
+
+        status = (
+            "completed"
+            if total_failed == 0
+            else ("partial" if total_completed > 0 else "failed")
+        )
+        msg = (
+            f"retried={len(pending)}, ok={total_completed}, failed={total_failed} | "
+            + ", ".join(f"{k}={v}" for k, v in sub_jobs.items())
+        )
+        logger.info(
+            "retry_failed job finished: job_id={}, status={}, pending={}, completed={}, failed={}",
+            job_id,
+            status,
+            len(pending),
+            total_completed,
+            total_failed,
+        )
+        self.duckdb_store.update_job(
+            job_id,
+            status=status,
+            completed_items=total_completed,
+            failed_items=total_failed,
+            message=msg,
+            finished=True,
+        )
+        return {
+            "job_id": job_id,
+            "status": status,
+            "total_items": len(pending),
+            "completed": total_completed,
+            "failed": total_failed,
+            "sub_jobs": sub_jobs,
+        }
+
+    async def _run_retry_sub_job(
+        self,
+        parent_job_id: str,
+        group: str,
+        target_count: int,
+        sync_method: Any,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        """Run one grouped sub-sync of ``retry_failed_items``.
+
+        An expected error (see ``_RETRY_SUB_SYNC_ERRORS``) is logged with its group
+        context and returned as a failed result so the remaining groups still run; the
+        sub-syncs already record per-target failures in ``sync_failures``. Unexpected
+        errors propagate.
+        """
+        try:
+            return await sync_method(**kwargs)
+        except _RETRY_SUB_SYNC_ERRORS:
+            logger.exception(
+                "retry_failed sub-sync raised: job_id={}, group={}, targets={}",
+                parent_job_id,
+                group,
+                target_count,
+            )
+            return {"job_id": None, "completed": 0, "failed": target_count}

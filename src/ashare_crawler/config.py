@@ -3,6 +3,7 @@
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from ashare_crawler.models.market import ALL_ADJUST_TYPES, AdjustType
@@ -35,6 +36,8 @@ class Settings(BaseSettings):
     scheduler_enabled: bool = True
     post_market_intraday_enabled: bool = True
     daily_sync_cron: str = "30 15 * * mon-fri"
+    retry_failed_cron: str = "30 19 * * mon-fri"
+    retry_max_attempts: int = Field(default=3, ge=1, le=10)
     weekly_sync_cron: str = "0 2 * * sat"
     monthly_sync_cron: str = "0 4 1 * *"
 

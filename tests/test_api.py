@@ -484,5 +484,23 @@ def test_intraday_api_query_and_trigger(tmp_path):
                 board_type=None,
                 preferred_provider=None,
             )
+
+            container.duckdb_store.record_sync_failure("intraday", "000001.SZ", "502")
+            fail_resp = client.get("/api/sync/failures")
+            assert fail_resp.status_code == 200
+            fail_body = fail_resp.json()
+            assert fail_body.get("count") == 1
+            assert fail_body.get("items", [{}])[0].get("target_key") == "000001.SZ"
+
+            retry_mock = AsyncMock(
+                return_value={"job_id": "retry-1", "status": "completed", "total_items": 1, "completed": 1, "failed": 0}
+            )
+            container.sync_service.retry_failed_items = retry_mock
+            retry_resp = client.post("/api/sync/trigger", json={"action": "retry_failed"})
+            assert retry_resp.status_code == 200
+            retry_mock.assert_awaited_once_with(
+                max_attempts=container.settings.retry_max_attempts,
+                preferred_provider=None,
+            )
     finally:
         container.duckdb_store.close()
