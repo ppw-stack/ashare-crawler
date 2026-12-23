@@ -190,3 +190,13 @@ class CyqResult(BaseModel):
     distribution_date: date | None = None
     distribution: list[CyqBin] = Field(default_factory=list)
     data_quality: CyqDataQuality
+
+
+class CyqRecord(BaseModel):
+    """Persisted daily chip distribution record stored in DuckDB."""
+
+    symbol: str
+    adjust: AdjustType
+    summary: CyqSummary
+    distribution: list[CyqBin] = Field(default_factory=list)
+    data_quality: CyqDataQuality

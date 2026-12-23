@@ -1,5 +1,6 @@
 """DuckDB metadata store and analytical query engine over Parquet files."""
 
+import json
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -14,6 +15,11 @@ from ashare_crawler.models.market import (
     BoardMember,
     BoardType,
     ConceptBoard,
+    CyqBin,
+    CyqDataQuality,
+    CyqRecord,
+    CyqResult,
+    CyqSummary,
     IntradayBar,
     KlineBar,
     KlinePeriod,
@@ -162,6 +168,30 @@ class DuckDBStore:
                     latest_pct_change DOUBLE,
                     updated_at TIMESTAMP NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS stock_cyq (
+                    symbol VARCHAR NOT NULL,
+                    adjust VARCHAR NOT NULL,
+                    trade_date DATE NOT NULL,
+                    close DOUBLE NOT NULL,
+                    benefit_part DOUBLE NOT NULL,
+                    avg_cost DOUBLE NOT NULL,
+                    cost_90_low DOUBLE NOT NULL,
+                    cost_90_high DOUBLE NOT NULL,
+                    concentration_90 DOUBLE NOT NULL,
+                    cost_70_low DOUBLE NOT NULL,
+                    cost_70_high DOUBLE NOT NULL,
+                    concentration_70 DOUBLE NOT NULL,
+                    distribution_json VARCHAR,
+                    total_input_bars INTEGER NOT NULL DEFAULT 0,
+                    valid_turnover_bars INTEGER NOT NULL DEFAULT 0,
+                    missing_turnover_bars INTEGER NOT NULL DEFAULT 0,
+                    turnover_coverage DOUBLE NOT NULL DEFAULT 0.0,
+                    updated_at TIMESTAMP NOT NULL,
+                    PRIMARY KEY (symbol, adjust, trade_date)
+                );
+                CREATE INDEX IF NOT EXISTS idx_stock_cyq_symbol_adjust_date
+                    ON stock_cyq(symbol, adjust, trade_date);
                 """
             )
             self.refresh_views()
@@ -1129,6 +1159,146 @@ class DuckDBStore:
             for row in rows
         ]
 
+    def upsert_stock_cyq(self, records: list[CyqRecord]) -> int:
+        """Idempotently persist precomputed daily CYQ records into DuckDB."""
+        if not records:
+            return 0
+        now = datetime.now()
+        rows = [
+            (
+                rec.symbol,
+                rec.adjust.value,
+                rec.summary.trade_date,
+                rec.summary.close,
+                rec.summary.benefit_part,
+                rec.summary.avg_cost,
+                rec.summary.cost_90_low,
+                rec.summary.cost_90_high,
+                rec.summary.concentration_90,
+                rec.summary.cost_70_low,
+                rec.summary.cost_70_high,
+                rec.summary.concentration_70,
+                json.dumps(
+                    [[b.price, b.percent] for b in rec.distribution],
+                    separators=(",", ":"),
+                ),
+                rec.data_quality.total_input_bars,
+                rec.data_quality.valid_turnover_bars,
+                rec.data_quality.missing_turnover_bars,
+                rec.data_quality.turnover_coverage,
+                now,
+            )
+            for rec in records
+        ]
+        with self._lock:
+            self._conn.executemany(
+                """
+                INSERT INTO stock_cyq (
+                    symbol, adjust, trade_date, close, benefit_part, avg_cost,
+                    cost_90_low, cost_90_high, concentration_90,
+                    cost_70_low, cost_70_high, concentration_70,
+                    distribution_json, total_input_bars, valid_turnover_bars,
+                    missing_turnover_bars, turnover_coverage, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (symbol, adjust, trade_date) DO UPDATE SET
+                    close = excluded.close,
+                    benefit_part = excluded.benefit_part,
+                    avg_cost = excluded.avg_cost,
+                    cost_90_low = excluded.cost_90_low,
+                    cost_90_high = excluded.cost_90_high,
+                    concentration_90 = excluded.concentration_90,
+                    cost_70_low = excluded.cost_70_low,
+                    cost_70_high = excluded.cost_70_high,
+                    concentration_70 = excluded.concentration_70,
+                    distribution_json = excluded.distribution_json,
+                    total_input_bars = excluded.total_input_bars,
+                    valid_turnover_bars = excluded.valid_turnover_bars,
+                    missing_turnover_bars = excluded.missing_turnover_bars,
+                    turnover_coverage = excluded.turnover_coverage,
+                    updated_at = excluded.updated_at
+                """,
+                rows,
+            )
+        return len(rows)
+
+    def query_stock_cyq(
+        self,
+        symbol: str,
+        adjust: AdjustType = AdjustType.QFQ,
+        start_date: date | None = None,
+        end_date: date | None = None,
+        limit: int = 60,
+        include_distribution: bool = True,
+    ) -> CyqResult | None:
+        """Query precomputed CYQ records from DuckDB; returns None if no stored rows exist."""
+        where_clauses = ["symbol = ?", "adjust = ?"]
+        params: list[Any] = [symbol, adjust.value]
+        if start_date is not None:
+            where_clauses.append("trade_date >= ?")
+            params.append(start_date)
+        if end_date is not None:
+            where_clauses.append("trade_date <= ?")
+            params.append(end_date)
+        params.append(limit)
+
+        sql = f"""
+            SELECT
+                trade_date, close, benefit_part, avg_cost,
+                cost_90_low, cost_90_high, concentration_90,
+                cost_70_low, cost_70_high, concentration_70,
+                distribution_json, total_input_bars, valid_turnover_bars,
+                missing_turnover_bars, turnover_coverage
+            FROM stock_cyq
+            WHERE {' AND '.join(where_clauses)}
+            ORDER BY trade_date DESC
+            LIMIT ?
+        """
+        with self._lock:
+            cur = self._conn.execute(sql, params)
+            cols = [d[0] for d in cur.description]
+            rows = [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
+
+        if not rows:
+            return None
+
+        rows.reverse()  # Ascending trade_date
+        items = [
+            CyqSummary(
+                trade_date=r["trade_date"],
+                close=r["close"],
+                benefit_part=r["benefit_part"],
+                avg_cost=r["avg_cost"],
+                cost_90_low=r["cost_90_low"],
+                cost_90_high=r["cost_90_high"],
+                concentration_90=r["concentration_90"],
+                cost_70_low=r["cost_70_low"],
+                cost_70_high=r["cost_70_high"],
+                concentration_70=r["concentration_70"],
+            )
+            for r in rows
+        ]
+
+        latest = rows[-1]
+        distribution: list[CyqBin] = []
+        distribution_date: date | None = None
+        if include_distribution and latest.get("distribution_json"):
+            raw_bins = json.loads(latest["distribution_json"])
+            distribution = [CyqBin(price=float(p), percent=float(pct)) for p, pct in raw_bins]
+            distribution_date = latest["trade_date"]
+
+        return CyqResult(
+            items=items,
+            distribution_date=distribution_date,
+            distribution=distribution,
+            data_quality=CyqDataQuality(
+                total_input_bars=int(latest["total_input_bars"]),
+                valid_turnover_bars=int(latest["valid_turnover_bars"]),
+                missing_turnover_bars=int(latest["missing_turnover_bars"]),
+                turnover_coverage=float(latest["turnover_coverage"]),
+            ),
+        )
+
     def _scalar_int(self, sql: str) -> int:
         with self._lock:
             row = self._conn.execute(sql).fetchone()
@@ -1149,6 +1319,7 @@ class DuckDBStore:
                 "SELECT COUNT(*) FROM concept_boards WHERE board_type = 'concept'"
             )
             board_member_count = self._scalar_int("SELECT COUNT(*) FROM board_members")
+            cyq_row_count = self._scalar_int("SELECT COUNT(*) FROM stock_cyq")
         return {
             "stock_count": stock_count,
             "kline_bar_count": kline_count,
@@ -1158,6 +1329,7 @@ class DuckDBStore:
             "industry_board_count": industry_board_count,
             "concept_board_count": concept_board_count,
             "board_member_count": board_member_count,
+            "cyq_row_count": cyq_row_count,
             "duckdb_path": str(self.db_path),
             "parquet_dir": str(self.parquet_store.parquet_dir),
         }

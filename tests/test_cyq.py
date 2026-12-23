@@ -3,7 +3,7 @@ from datetime import date, timedelta
 import pytest
 
 from ashare_crawler.models.market import AdjustType, KlineBar, KlinePeriod
-from ashare_crawler.services.cyq import calculate_cyq
+from ashare_crawler.services.cyq import calculate_cyq, calculate_cyq_records
 
 
 def _make_bar(
@@ -175,3 +175,31 @@ def test_cyq_empty_input():
     assert result.items == []
     assert result.data_quality.total_input_bars == 0
     assert result.data_quality.turnover_coverage == 0.0
+
+
+def test_calculate_cyq_records_outputs_per_day_distribution():
+    bars = [
+        _make_bar(
+            i,
+            open_=10.0 + i * 0.2,
+            high=10.4 + i * 0.2,
+            low=9.8 + i * 0.2,
+            close=10.2 + i * 0.2,
+            turnover_rate=4.0,
+        )
+        for i in range(15)
+    ]
+    start_d = bars[10].trade_date
+    records = calculate_cyq_records(
+        bars,
+        symbol="600519.SH",
+        adjust=AdjustType.QFQ,
+        start_date=start_d,
+        window=10,
+        bins=50,
+    )
+    assert len(records) == 5
+    assert records[0].summary.trade_date == start_d
+    assert records[-1].summary.trade_date == bars[-1].trade_date
+    assert all(len(r.distribution) > 0 for r in records)
+    assert all(r.data_quality.total_input_bars == 10 for r in records)

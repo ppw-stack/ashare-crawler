@@ -77,9 +77,13 @@
   - 日志：`retry_failed job started` / `retry_failed job finished` 记录每次重试的开始与结束；被跳过的分组记为 warning；子任务抛出异常时记录完整堆栈。
 - 回滚：回退镜像即可移除定时重试任务。`sync_failures` 表会保留在 DuckDB 中，旧版本代码不读取该表，不影响运行。
 
-## 个股筹码分布（本地计算）
+## 个股筹码分布（本地计算与入库）
 
-基于本地已落盘的日 K 线（`OHLC` + `turnover_rate`）按东方财富同款三角分布 + 换手率指数衰减模型实时计算，不发起外部网络请求。
+基于本地已落盘的日 K 线（`OHLC` + `turnover_rate`）按东方财富同款三角分布 + 换手率指数衰减模型计算，不发起外部网络请求。
+
+- **自动计算入库**：个股日 K 同步（`sync_klines`）落盘后，会自动计算本次更新日期的筹码分布并幂等写入 DuckDB 表 `stock_cyq`（按 `(symbol, adjust, trade_date)` 覆盖）。
+- **手动批量重算**：可通过 `POST /api/sync/trigger`，传 `{"action": "cyq"}`（可选 `symbols`、`adjust`、`start_date`、`end_date`）对已有本地日 K 批量回算入库。
+- **查询优先读库**：`GET /api/cyq` 在默认参数下优先直接读取 DuckDB `stock_cyq`（返回 `source: "database"`）；若该标的无预存记录、传入非默认算法参数或设置 `recompute=true`，则自动回退为实时计算（`source: "computed"`）。
 
 ### 查询：`GET /api/cyq`
 
@@ -93,8 +97,10 @@
 | `bins` | 否 | `150` | 价格分桶数量，取值 50–500 |
 | `decay` | 否 | `1.0` | 历史筹码衰减系数，取值 0.1–2.0 |
 | `include_distribution` | 否 | `true` | 是否返回最新交易日的分价位筹码峰分布 |
+| `recompute` | 否 | `false` | 设为 `true` 时跳过数据库缓存，强制实时重算 |
 
 返回字段：
+- `source`：`database`（读取 DuckDB 预计算结果）或 `computed`（实时计算）。
 - `items`：每日筹码指标（`trade_date`、`close`、`benefit_part` 获利比例、`avg_cost` 平均成本、`cost_90_low`/`cost_90_high`/`concentration_90`、`cost_70_low`/`cost_70_high`/`concentration_70`）。
 - `distribution_date`、`distribution`：最新交易日的分价位筹码占比列表（`price`、`percent`），可用于直接绘制筹码峰。
 - `data_quality`：输入日 K 的换手率覆盖统计（`total_input_bars`、`valid_turnover_bars`、`missing_turnover_bars`、`turnover_coverage`），便于识别换手率缺失导致的计算偏差。

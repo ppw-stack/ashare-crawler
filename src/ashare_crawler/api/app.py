@@ -28,7 +28,12 @@ from ashare_crawler.providers import (
     THSProvider,
     XueqiuProvider,
 )
-from ashare_crawler.services.cyq import calculate_cyq
+from ashare_crawler.services.cyq import (
+    DEFAULT_CYQ_BINS,
+    DEFAULT_CYQ_DECAY,
+    DEFAULT_CYQ_WINDOW,
+    calculate_cyq,
+)
 from ashare_crawler.services.scheduler import SyncScheduler
 from ashare_crawler.services.sync_service import SyncService
 from ashare_crawler.storage.duckdb_store import DuckDBStore
@@ -52,7 +57,7 @@ class AppContainer:
 class SyncTriggerRequest(BaseModel):
     action: str = Field(
         ...,
-        pattern="^(stock_list|kline|realtime|boards|board_members|board_kline|intraday|retry_failed)$",
+        pattern="^(stock_list|kline|realtime|boards|board_members|board_kline|intraday|retry_failed|cyq)$",
     )
     symbols: list[str] = Field(default_factory=lambda: ["600519.SH", "000001.SZ"])
     periods: list[KlinePeriod] = Field(default_factory=lambda: [KlinePeriod.DAILY])
@@ -262,6 +267,10 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
             default=True,
             description="Include latest trading day price-bucket distribution histogram",
         ),
+        recompute: bool = Query(
+            default=False,
+            description="Force on-the-fly calculation instead of reading stored CYQ from DuckDB",
+        ),
     ) -> dict[str, Any]:
         if is_board_code(symbol):
             raise HTTPException(status_code=400, detail="CYQ calculation only supports individual stocks")
@@ -273,35 +282,57 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
         if start is not None and end is not None and start > end:
             raise HTTPException(status_code=400, detail="start must be on or before end")
 
-        if start is not None:
-            warmup_start: date | None = start - timedelta(days=int(window * 1.8) + 45)
-            query_limit = 5000
-        else:
-            warmup_start = None
-            query_limit = limit + window - 1
+        use_stored = (
+            not recompute
+            and window == DEFAULT_CYQ_WINDOW
+            and bins == DEFAULT_CYQ_BINS
+            and decay == DEFAULT_CYQ_DECAY
+        )
+        source_mode = "computed"
+        result = None
+        if use_stored:
+            result = _c().duckdb_store.query_stock_cyq(
+                symbol=norm_symbol,
+                adjust=adjust,
+                start_date=start,
+                end_date=end,
+                limit=limit,
+                include_distribution=include_distribution,
+            )
+            if result is not None:
+                source_mode = "database"
 
-        bars = _c().duckdb_store.query_klines_with_ma(
-            symbol=norm_symbol,
-            period=KlinePeriod.DAILY,
-            adjust=adjust,
-            start_date=warmup_start,
-            end_date=end,
-            ma_periods=[],
-            limit=query_limit,
-        )
-        result = calculate_cyq(
-            bars,
-            start_date=start,
-            end_date=end,
-            limit=limit,
-            window=window,
-            bins=bins,
-            decay=decay,
-            include_distribution=include_distribution,
-        )
+        if result is None:
+            if start is not None:
+                warmup_start: date | None = start - timedelta(days=int(window * 1.8) + 45)
+                query_limit = 5000
+            else:
+                warmup_start = None
+                query_limit = limit + window - 1
+
+            bars = _c().duckdb_store.query_klines_with_ma(
+                symbol=norm_symbol,
+                period=KlinePeriod.DAILY,
+                adjust=adjust,
+                start_date=warmup_start,
+                end_date=end,
+                ma_periods=[],
+                limit=query_limit,
+            )
+            result = calculate_cyq(
+                bars,
+                start_date=start,
+                end_date=end,
+                limit=limit,
+                window=window,
+                bins=bins,
+                decay=decay,
+                include_distribution=include_distribution,
+            )
         return {
             "symbol": norm_symbol,
             "adjust": adjust.value,
+            "source": source_mode,
             "window": window,
             "bins": bins,
             "decay": decay,
@@ -513,6 +544,19 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
                 return await svc.retry_failed_items(
                     max_attempts=max(1, _c().settings.retry_max_attempts),
                     preferred_provider=req.provider,
+                )
+            if req.action == "cyq":
+                symbols_arg = (
+                    req.symbols
+                    if ("symbols" in req.model_fields_set and req.symbols and req.symbols != ["ALL"])
+                    else None
+                )
+                requested_adjusts = [req.adjust] if req.adjust is not None else None
+                return await svc.sync_cyq(
+                    symbols=symbols_arg,
+                    adjusts=requested_adjusts,
+                    start_date=req.start_date,
+                    end_date=req.end_date,
                 )
             return await svc.sync_boards(
                 board_type=req.board_type,

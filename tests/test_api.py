@@ -567,3 +567,78 @@ def test_cyq_api_endpoint_and_validation(tmp_path):
             client.get("/api/cyq?symbol=600519.SH&start=2026-07-10&end=2026-07-01").status_code
             == 400
         )
+
+        # Trigger batch CYQ persistence from existing local daily K-lines
+        trig = client.post(
+            "/api/sync/trigger",
+            json={"action": "cyq", "symbols": ["600519.SH"], "adjust": "qfq", "background": False},
+        )
+        assert trig.status_code == 200
+        trig_body = trig.json()
+        assert trig_body["status"] == "completed"
+        assert trig_body["cyq_rows"] > 0
+
+        # Default GET /api/cyq now reads from DuckDB; recompute=true forces on-the-fly calculation
+        stored_resp = client.get("/api/cyq?symbol=600519.SH&limit=10")
+        assert stored_resp.status_code == 200
+        stored_body = stored_resp.json()
+        assert stored_body["source"] == "database"
+        assert stored_body["count"] == 10
+        assert len(stored_body["distribution"]) > 0
+
+        recomp_resp = client.get("/api/cyq?symbol=600519.SH&limit=10&recompute=true")
+        assert recomp_resp.status_code == 200
+        assert recomp_resp.json()["source"] == "computed"
+
+        # Health endpoint reports persisted CYQ row count
+        health = client.get("/api/health").json()
+        assert health["storage"]["cyq_row_count"] == trig_body["cyq_rows"]
+
+
+async def test_sync_klines_automatically_computes_and_stores_cyq(tmp_path):
+    from datetime import timedelta
+
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        duckdb_path=tmp_path / "data" / "ashare.duckdb",
+        parquet_dir=tmp_path / "data" / "parquet",
+        scheduler_enabled=False,
+    )
+    container = build_container(settings)
+    sample_bars = [
+        KlineBar(
+            symbol="600519.SH",
+            period=KlinePeriod.DAILY,
+            adjust=AdjustType.QFQ,
+            trade_date=date(2026, 8, 1) + timedelta(days=i),
+            open=120.0 + i,
+            high=121.0 + i,
+            low=119.0 + i,
+            close=120.5 + i,
+            volume=10000.0,
+            amount=1200000.0,
+            turnover_rate=3.0,
+            source="tencent",
+        )
+        for i in range(10)
+    ]
+
+    container.router.execute = AsyncMock(return_value=sample_bars)
+    try:
+        res = await container.sync_service.sync_klines(
+            symbols=["600519.SH"],
+            periods=[KlinePeriod.DAILY],
+            adjusts=[AdjustType.QFQ],
+            incremental=False,
+        )
+        assert res["status"] == "completed"
+        assert res["bars_written"] == 10
+        assert res["cyq_rows"] == 10
+
+        stored = container.duckdb_store.query_stock_cyq("600519.SH", AdjustType.QFQ, limit=20)
+        assert stored is not None
+        assert len(stored.items) == 10
+        assert stored.distribution_date == sample_bars[-1].trade_date
+        assert len(stored.distribution) > 0
+    finally:
+        container.duckdb_store.close()

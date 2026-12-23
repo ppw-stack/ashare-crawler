@@ -11,12 +11,18 @@ from collections.abc import Sequence
 from datetime import date
 
 from ashare_crawler.models.market import (
+    AdjustType,
     CyqBin,
     CyqDataQuality,
+    CyqRecord,
     CyqResult,
     CyqSummary,
     KlineBar,
 )
+
+DEFAULT_CYQ_WINDOW = 210
+DEFAULT_CYQ_BINS = 150
+DEFAULT_CYQ_DECAY = 1.0
 
 
 def _quantile_price(
@@ -314,3 +320,44 @@ def calculate_cyq(
         distribution=latest_dist,
         data_quality=quality,
     )
+
+
+def calculate_cyq_records(
+    bars: Sequence[KlineBar],
+    *,
+    symbol: str,
+    adjust: AdjustType,
+    start_date: date | None = None,
+    end_date: date | None = None,
+    window: int = DEFAULT_CYQ_WINDOW,
+    bins: int = DEFAULT_CYQ_BINS,
+    decay: float = DEFAULT_CYQ_DECAY,
+) -> list[CyqRecord]:
+    """Compute per-day CYQ records (summary + distribution + window quality) for persistence."""
+    if not bars:
+        return []
+
+    ordered = sorted(bars, key=lambda b: b.trade_date)
+    records: list[CyqRecord] = []
+    for idx, bar in enumerate(ordered):
+        if start_date is not None and bar.trade_date < start_date:
+            continue
+        if end_date is not None and bar.trade_date > end_date:
+            continue
+
+        win_start = max(0, idx - window + 1)
+        win_bars = ordered[win_start : idx + 1]
+        summary, dist = _compute_single_day(win_bars, bins=bins, decay=decay)
+        if summary is None:
+            continue
+
+        records.append(
+            CyqRecord(
+                symbol=symbol,
+                adjust=adjust,
+                summary=summary,
+                distribution=dist,
+                data_quality=_data_quality(win_bars),
+            )
+        )
+    return records
