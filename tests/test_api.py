@@ -914,3 +914,53 @@ def test_kline_api_indicators_respects_start_and_limit(tmp_path):
             assert first["boll_mid"] is not None
     finally:
         container.duckdb_store.close()
+
+
+def test_api_stocks_board_filter(tmp_path):
+    """GET /api/stocks supports board filtering (main/star/chinext/bse) and tags each row."""
+    settings = Settings(
+        data_dir=tmp_path,
+        duckdb_path=tmp_path / "test.duckdb",
+        parquet_dir=tmp_path / "parquet",
+        enable_scheduler=False,
+        _env_file=None,
+    )
+    container = build_container(settings)
+    container.duckdb_store.upsert_stocks(
+        [
+            StockInfo(symbol="600519.SH", code="600519", name="贵州茅台", market="SH", source="exchange"),
+            StockInfo(symbol="000001.SZ", code="000001", name="平安银行", market="SZ", source="exchange"),
+            StockInfo(symbol="688981.SH", code="688981", name="中芯国际", market="SH", source="exchange"),
+            StockInfo(symbol="300750.SZ", code="300750", name="宁德时代", market="SZ", source="exchange"),
+            StockInfo(symbol="830799.BJ", code="830799", name="艾融软件", market="BJ", source="exchange"),
+        ]
+    )
+    app = create_app(custom_container=container)
+    try:
+        with TestClient(app) as client:
+            main_resp = client.get("/api/stocks", params={"board": "main"})
+            assert main_resp.status_code == 200
+            assert main_resp.json()["total"] == 2
+            assert {x["symbol"] for x in main_resp.json()["items"]} == {"600519.SH", "000001.SZ"}
+            assert all(x["board"] == "main" for x in main_resp.json()["items"])
+
+            star_resp = client.get("/api/stocks", params={"board": "star"})
+            assert star_resp.status_code == 200
+            assert star_resp.json()["total"] == 1
+            assert star_resp.json()["items"][0]["symbol"] == "688981.SH"
+            assert star_resp.json()["items"][0]["board"] == "star"
+
+            chi_resp = client.get("/api/stocks", params={"board": "chinext"})
+            assert chi_resp.status_code == 200
+            assert chi_resp.json()["items"][0]["symbol"] == "300750.SZ"
+            assert chi_resp.json()["items"][0]["board"] == "chinext"
+
+            bse_resp = client.get("/api/stocks", params={"board": "bse"})
+            assert bse_resp.status_code == 200
+            assert bse_resp.json()["items"][0]["symbol"] == "830799.BJ"
+            assert bse_resp.json()["items"][0]["board"] == "bse"
+
+            bad_resp = client.get("/api/stocks", params={"board": "unknown"})
+            assert bad_resp.status_code == 400
+    finally:
+        container.duckdb_store.close()

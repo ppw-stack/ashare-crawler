@@ -262,6 +262,45 @@ if (testCase === 'sidebar_fallback') {
     console.error(err);
     process.exit(1);
   });
+} else if (testCase === 'sidebar_auto_select_race') {
+  const industry = [
+    { board_code: 'BK0100', board_name: '白酒', board_type: 'industry' },
+    { board_code: 'BK0101', board_name: '银行', board_type: 'industry' },
+    { board_code: 'BK0102', board_name: '半导体', board_type: 'industry' }
+  ];
+  const pending = [];
+  sandbox.URLSearchParams = URLSearchParams;
+  sandbox.fetch = (url) => new Promise((resolve) => {
+    const u = new URL('http://localhost' + url);
+    if (u.pathname !== '/api/boards') throw new Error('unexpected url: ' + url);
+    pending.push(() => resolve({
+      ok: true,
+      status: 200,
+      json: async () => ({ boards: industry, count: industry.length, total: industry.length, has_more: false }),
+    }));
+  });
+  sandbox.settleNextBoardList = () => pending.pop()();
+
+  (async () => {
+    const outcome = await vm.runInContext(`
+      (async () => {
+        loadKlineAndQuote = async () => {};
+        loadBoardMembers = async () => {};
+        state.sidebarTab = 'industry';
+        // One auto-select load in flight; the user picks a different board before it responds.
+        const inflight = loadSidebarItems('', false, true);
+        await selectBoard('BK0102', { symbol: 'BK0102', name: '半导体', isBoard: true, boardType: 'industry' });
+        const seqAtUserPick = state.selectionSeq;
+        settleNextBoardList();
+        await inflight;
+        return { seqAtUserPick, finalSeq: state.selectionSeq, active: state.activeBoardCode };
+      })()
+    `, ctx);
+    console.log(JSON.stringify(outcome));
+  })().catch(err => {
+    console.error(err);
+    process.exit(1);
+  });
 } else if (testCase === 'sidebar_failure') {
   sandbox.URLSearchParams = URLSearchParams;
   const stock = { symbol: '600000.SH', name: '浦发银行', latest_close: 9.1, latest_pct_change: 0.5 };
@@ -570,7 +609,29 @@ if (testCase === 'sidebar_fallback') {
       membersHidden: getEl('board-members-card').classList.contains('hidden'),
     };
 
-    console.log(JSON.stringify({ sidebarHtml, conceptVisibility, afterSelectBoard, afterSearch, afterSelectMember, afterBackToStock }));
+    // On the stock tab, opening a board shows its members with a way back to the boards list
+    vm.runInContext(`selectSymbol('ths_300013', { symbol: 'ths_300013', name: '大飞机', market: 'CONCEPT', isBoard: true, boardType: 'concept' })`, ctx);
+    const afterSelectBoardOnStockTab = {
+      boardsHidden: getEl('boards-card').classList.contains('hidden'),
+      membersHidden: getEl('board-members-card').classList.contains('hidden'),
+      backListHidden: getEl('btn-back-to-boards-list').classList.contains('hidden'),
+    };
+    vm.runInContext(`returnToBoardsList()`, ctx);
+    const afterReturnToBoardsList = {
+      boardsHidden: getEl('boards-card').classList.contains('hidden'),
+      membersHidden: getEl('board-members-card').classList.contains('hidden'),
+      backListHidden: getEl('btn-back-to-boards-list').classList.contains('hidden'),
+    };
+
+    // Selecting a board again leaves the boards-list state and reopens the members list
+    await vm.runInContext(`selectBoard('ths_300013', { symbol: 'ths_300013', name: '大飞机', market: 'CONCEPT', isBoard: true, boardType: 'concept' })`, ctx);
+    const afterReselectBoard = {
+      boardsHidden: getEl('boards-card').classList.contains('hidden'),
+      membersHidden: getEl('board-members-card').classList.contains('hidden'),
+      backListHidden: getEl('btn-back-to-boards-list').classList.contains('hidden'),
+    };
+
+    console.log(JSON.stringify({ sidebarHtml, conceptVisibility, afterSelectBoard, afterSearch, afterSelectMember, afterBackToStock, afterSelectBoardOnStockTab, afterReturnToBoardsList, afterReselectBoard }));
   })().catch(err => {
     console.error(err);
     process.exit(1);
@@ -928,6 +989,14 @@ def test_sidebar_loads_complete_stocks_industry_and_concept_lists():
     assert "BK0202" in all_con["html"]
 
 
+def test_sidebar_stale_auto_select_does_not_reselect_board():
+    """乱序返回的旧板块列表响应不得覆盖用户已手动切换的板块。"""
+    out = _run_ui_case("sidebar_auto_select_race")
+
+    assert out["active"] == "BK0102"
+    assert out["finalSeq"] == out["seqAtUserPick"]
+
+
 def test_sidebar_non_append_failure_clears_stale_cache_and_totals():
     """验证非分页追加场景下加载失败会清空旧缓存并重置总数显示。"""
     out = _run_ui_case("sidebar_failure")
@@ -1017,8 +1086,26 @@ def test_board_members_section_replaces_boards_table_and_sidebar_fallback():
         "backBoardHidden": False,
     }
 
-    # Switching back to stock tab restores boards card
-    assert out["afterBackToStock"] == {"boardsHidden": False, "membersHidden": True}
+    # Switching back to stock tab keeps industry/concept boards card hidden
+    assert out["afterBackToStock"] == {"boardsHidden": True, "membersHidden": True}
+
+    # On the stock tab a board view shows the "返回板块列表" button, which restores the boards list
+    assert out["afterSelectBoardOnStockTab"] == {
+        "boardsHidden": True,
+        "membersHidden": False,
+        "backListHidden": False,
+    }
+    assert out["afterReturnToBoardsList"] == {
+        "boardsHidden": False,
+        "membersHidden": True,
+        "backListHidden": True,
+    }
+    # Selecting a board afterwards must not stay stuck in the boards-list state
+    assert out["afterReselectBoard"] == {
+        "boardsHidden": True,
+        "membersHidden": False,
+        "backListHidden": False,
+    }
 
     # Sidebar container uses absolute inset-0 inside lg:relative wrapper to align with main column height
     # while doubling as a mobile bottom sheet (< lg)

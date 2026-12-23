@@ -460,17 +460,66 @@ class DuckDBStore:
             with self._lock:
                 self._latest_kline_checked = True
 
+    @staticmethod
+    def _classify_stock_board(code: str | None, market: str | None) -> str:
+        c = str(code or "").strip()
+        m = str(market or "").strip().upper()
+        if c.startswith(("688", "689")):
+            return "star"
+        if c.startswith(("60", "00")):
+            return "main"
+        if c.startswith("30"):
+            return "chinext"
+        if m == "BJ" or c.startswith(("8", "4", "920")):
+            return "bse"
+        return ""
+
+    @staticmethod
+    def _build_stock_where(
+        q: str | None,
+        board: str | None,
+        *,
+        alias: str = "u",
+    ) -> tuple[str, list[Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if q and q.strip():
+            like = f"%{q.strip()}%"
+            clauses.append(f"({alias}.symbol ILIKE ? OR {alias}.name ILIKE ? OR {alias}.code ILIKE ?)")
+            params.extend([like, like, like])
+        if board and board.strip():
+            b = board.strip().lower()
+            if b == "star":
+                clauses.append(f"({alias}.code LIKE '688%' OR {alias}.code LIKE '689%')")
+            elif b == "main":
+                clauses.append(f"({alias}.code LIKE '60%' OR {alias}.code LIKE '00%')")
+            elif b == "chinext":
+                clauses.append(f"({alias}.code LIKE '30%')")
+            elif b == "bse":
+                clauses.append(
+                    f"(UPPER(COALESCE({alias}.market, '')) = 'BJ' "
+                    f"OR {alias}.code LIKE '8%' OR {alias}.code LIKE '4%' OR {alias}.code LIKE '920%')"
+                )
+            else:
+                raise ValueError(
+                    f"Unsupported board filter: {board!r}; expected one of: main, star, chinext, bse"
+                )
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        return where_sql, params
+
     def query_stocks(
         self,
         q: str | None = None,
         limit: int = 50,
         offset: int = 0,
         *,
+        board: str | None = None,
         include_latest: bool = True,
     ) -> list[dict[str, Any]]:
         if include_latest:
             self._ensure_latest_kline_populated()
 
+        where_sql, params = self._build_stock_where(q, board, alias="u")
         with self._lock:
             if include_latest:
                 select_sql = """
@@ -488,43 +537,28 @@ class DuckDBStore:
                     FROM stock_universe u
                 """
 
-            if q and q.strip():
-                like = f"%{q.strip()}%"
-                cur = self._conn.execute(
-                    f"""
-                    {select_sql}
-                    WHERE u.symbol ILIKE ? OR u.name ILIKE ? OR u.code ILIKE ?
-                    ORDER BY u.symbol
-                    LIMIT ? OFFSET ?
-                    """,
-                    [like, like, like, limit, offset],
-                )
-            else:
-                cur = self._conn.execute(
-                    f"""
-                    {select_sql}
-                    ORDER BY u.symbol
-                    LIMIT ? OFFSET ?
-                    """,
-                    [limit, offset],
-                )
+            cur = self._conn.execute(
+                f"""
+                {select_sql}
+                {where_sql}
+                ORDER BY u.symbol
+                LIMIT ? OFFSET ?
+                """,
+                [*params, limit, offset],
+            )
             cols = [d[0] for d in cur.description]
-            return [dict(zip(cols, row, strict=True)) for row in cur.fetchall()]
+            items = [dict(zip(cols, row, strict=True)) for row in cur.fetchall()]
+            for item in items:
+                item["board"] = self._classify_stock_board(item.get("code"), item.get("market"))
+            return items
 
-    def count_stocks(self, q: str | None = None) -> int:
+    def count_stocks(self, q: str | None = None, *, board: str | None = None) -> int:
+        where_sql, params = self._build_stock_where(q, board, alias="u")
         with self._lock:
-            if q and q.strip():
-                like = f"%{q.strip()}%"
-                row = self._conn.execute(
-                    """
-                    SELECT COUNT(*)
-                    FROM stock_universe
-                    WHERE symbol ILIKE ? OR name ILIKE ? OR code ILIKE ?
-                    """,
-                    [like, like, like],
-                ).fetchone()
-            else:
-                row = self._conn.execute("SELECT COUNT(*) FROM stock_universe").fetchone()
+            row = self._conn.execute(
+                f"SELECT COUNT(*) FROM stock_universe u {where_sql}",
+                params,
+            ).fetchone()
             return int(row[0]) if row is not None else 0
 
     def get_checkpoint(self, symbol: str, period: KlinePeriod, adjust: AdjustType) -> date | None:

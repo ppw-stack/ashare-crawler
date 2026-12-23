@@ -206,18 +206,26 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
     @api.get("/api/stocks")
     def list_stocks(
         q: str | None = Query(default=None, description="Search by symbol, code, or name"),
+        board: str | None = Query(
+            default=None,
+            description="Optional board filter: main (主板), star (科创板), chinext (创业板), bse (北交所)",
+        ),
         limit: int = Query(default=50, ge=1, le=2000),
         offset: int = Query(default=0, ge=0),
     ) -> dict[str, Any]:
         store = _c().duckdb_store
-        total = store.count_stocks(q=q)
-        items = store.query_stocks(q=q, limit=limit, offset=offset)
+        try:
+            total = store.count_stocks(q=q, board=board)
+            items = store.query_stocks(q=q, board=board, limit=limit, offset=offset)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {
             "items": items,
             "count": len(items),
             "total": total,
             "offset": offset,
             "limit": limit,
+            "board": board,
             "has_more": offset + len(items) < total,
         }
 
