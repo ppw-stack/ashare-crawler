@@ -408,6 +408,18 @@
             <input id="stock-search" type="text" placeholder="搜索代码/简称/BK板块，回车直达"
               class="w-full h-8 pl-8 pr-2.5 text-[12px] bg-surface-container-lowest border border-outline-variant rounded-lg text-on-surface placeholder:text-outline focus:outline-none focus:border-primary-container focus:ring-2 focus:ring-primary-container/15" />
           </div>
+          <div id="stock-board-filter" class="flex flex-wrap items-center gap-1 text-[11px]">
+            <button type="button" data-board="" onclick="setStockBoardFilter('')"
+              class="stock-board-pill px-2 py-0.5 rounded-md font-semibold bg-primary-fixed text-primary transition">全部</button>
+            <button type="button" data-board="main" onclick="setStockBoardFilter('main')"
+              class="stock-board-pill px-2 py-0.5 rounded-md font-medium bg-surface-container-low text-on-surface-variant hover:text-on-surface transition">主板</button>
+            <button type="button" data-board="star" onclick="setStockBoardFilter('star')"
+              class="stock-board-pill px-2 py-0.5 rounded-md font-medium bg-surface-container-low text-on-surface-variant hover:text-on-surface transition">科创板</button>
+            <button type="button" data-board="chinext" onclick="setStockBoardFilter('chinext')"
+              class="stock-board-pill px-2 py-0.5 rounded-md font-medium bg-surface-container-low text-on-surface-variant hover:text-on-surface transition">创业板</button>
+            <button type="button" data-board="bse" onclick="setStockBoardFilter('bse')"
+              class="stock-board-pill px-2 py-0.5 rounded-md font-medium bg-surface-container-low text-on-surface-variant hover:text-on-surface transition">北交所</button>
+          </div>
         </div>
         <div id="sidebar-list-header" class="grid grid-cols-12 px-3 py-2 bg-surface-container-low/70 border-b border-outline-variant text-[11px] font-semibold text-on-surface-variant shrink-0">
           <div class="col-span-5">名称 / 代码</div>
@@ -433,6 +445,7 @@
               <h1 class="text-[22px] font-bold text-on-surface tracking-tight" id="quote-name">贵州茅台</h1>
               <span class="font-mono text-[14px] text-on-surface-variant tabular-nums" id="quote-symbol">600519.SH</span>
               <span class="px-2 py-0.5 rounded bg-surface-container-low text-on-surface-variant text-[11px] font-medium" id="quote-market">上交所</span>
+              <span class="px-2 py-0.5 rounded bg-[#e0f2fe] text-[#0369a1] text-[11px] font-semibold" id="quote-board">主板</span>
               <span class="hidden px-2 py-0.5 rounded bg-primary-fixed text-on-primary-fixed-variant text-[11px] font-medium" id="quote-industry"></span>
             </div>
             <div class="flex items-baseline gap-3 mt-1">
@@ -819,8 +832,10 @@
         hasMore: false,
         loading: false,
         isFallback: false,
+        board: '',
         requestSeq: 0
       },
+      stockBoardFilter: '',
       sidebarBoardsCache: [],
       activeBoardCode: null,
       activeBoardName: '',
@@ -900,6 +915,38 @@
       if (m === 'SZ') return '深交所';
       if (m === 'BJ') return '北交所';
       return m || '沪深京';
+    };
+    const stockBoardMeta = (sym, market, explicitBoard) => {
+      if (isBoardSymbol(sym)) return null;
+      const b = String(explicitBoard || '').trim().toLowerCase();
+      let key = b;
+      if (!key) {
+        const raw = String(sym || '').trim().toUpperCase();
+        const code = raw.includes('.') ? raw.split('.')[0] : raw;
+        const m = String(market || (raw.includes('.') ? raw.split('.')[1] : '')).toUpperCase();
+        if (code.startsWith('688') || code.startsWith('689')) key = 'star';
+        else if (code.startsWith('60') || code.startsWith('00')) key = 'main';
+        else if (code.startsWith('30')) key = 'chinext';
+        else if (m === 'BJ' || code.startsWith('8') || code.startsWith('4') || code.startsWith('920')) key = 'bse';
+      }
+      if (key === 'star') {
+        return { key: 'star', label: '科创板', shortLabel: '科创', cls: 'bg-[#ede9fe] text-[#6d28d9]' };
+      }
+      if (key === 'main') {
+        return { key: 'main', label: '主板', shortLabel: '主板', cls: 'bg-[#e0f2fe] text-[#0369a1]' };
+      }
+      if (key === 'chinext') {
+        return { key: 'chinext', label: '创业板', shortLabel: '创业', cls: 'bg-[#fef3c7] text-[#b45309]' };
+      }
+      if (key === 'bse') {
+        return { key: 'bse', label: '北交所', shortLabel: '北交', cls: 'bg-[#d1fae5] text-[#047857]' };
+      }
+      return null;
+    };
+    const renderStockBoardBadge = (sym, market, explicitBoard) => {
+      const bm = stockBoardMeta(sym, market, explicitBoard);
+      if (!bm) return '';
+      return `<span class="inline-flex items-center px-1 py-0 rounded text-[10px] leading-[15px] font-semibold shrink-0 ${bm.cls}">${bm.shortLabel}</span>`;
     };
     const pctColorClass = (v) => {
       if (v === null || v === undefined || Number(v) === 0) return 'text-on-surface-variant';
@@ -1605,6 +1652,8 @@
       });
       const col2 = document.getElementById('sidebar-col2-label');
       const col3 = document.getElementById('sidebar-col3-label');
+      const boardFilterEl = document.getElementById('stock-board-filter');
+      if (boardFilterEl) boardFilterEl.classList.toggle('hidden', tab !== 'stock');
       if (tab === 'stock') {
         if (col2) col2.textContent = '最新价';
         if (col3) col3.textContent = '涨跌幅';
@@ -1614,6 +1663,19 @@
       }
       updateBottomSectionVisibility();
       loadSidebarItems(document.getElementById('stock-search').value.trim());
+    }
+
+    function setStockBoardFilter(board) {
+      state.stockBoardFilter = board || '';
+      document.querySelectorAll('.stock-board-pill').forEach(btn => {
+        const active = (btn.dataset.board || '') === state.stockBoardFilter;
+        btn.className = active
+          ? 'stock-board-pill px-2 py-0.5 rounded-md font-semibold bg-primary-fixed text-primary transition'
+          : 'stock-board-pill px-2 py-0.5 rounded-md font-medium bg-surface-container-low text-on-surface-variant hover:text-on-surface transition';
+      });
+      if (state.sidebarTab === 'stock') {
+        loadSidebarItems(document.getElementById('stock-search').value.trim(), false);
+      }
     }
 
     function renderSidebarFooter() {
@@ -1648,13 +1710,15 @@
 
     async function loadSidebarItems(query = '', append = false) {
       const tab = state.sidebarTab;
+      const board = tab === 'stock' ? (state.stockBoardFilter || '') : '';
       const s = state.sidebarState;
       if (append) {
-        if (s.loading || !s.hasMore || s.tab !== tab || s.query !== query) return false;
+        if (s.loading || !s.hasMore || s.tab !== tab || s.query !== query || s.board !== board) return false;
       } else {
         s.requestSeq += 1;
         s.tab = tab;
         s.query = query;
+        s.board = board;
         s.offset = 0;
         s.total = 0;
         s.hasMore = false;
@@ -1679,6 +1743,7 @@
         if (tab === 'stock') {
           const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
           if (query) params.set('q', query);
+          if (board) params.set('board', board);
           const res = await fetch(`/api/stocks?${params.toString()}`);
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const data = await res.json();
@@ -1688,7 +1753,7 @@
           let total = data.total != null ? Number(data.total) : (offset + items.length);
           let hasMore = data.has_more != null ? Boolean(data.has_more) : (offset + items.length < total);
           let isFallback = false;
-          if (!append && !items.length && !query) {
+          if (!append && !items.length && !query && !board) {
             items = DEFAULT_STOCKS;
             total = items.length;
             hasMore = false;
@@ -1856,12 +1921,16 @@
       const priceStr = latestPrice != null ? fmtNum(latestPrice) : '--';
       const pctStr = latestPct != null ? fmtSignedPct(latestPct) : '--';
       const clr = latestPct != null ? pctColorClass(latestPct) : 'text-on-surface-variant';
+      const boardBadge = renderStockBoardBadge(s.symbol, s.market, s.board);
       return `
         <button type="button" onclick='selectSymbol(${JSON.stringify(s.symbol)}, ${JSON.stringify(s)})'
           class="w-full grid grid-cols-12 items-center px-3 py-2.5 text-left transition-colors border-l-2 ${active ? 'bg-primary-fixed/45 border-primary' : 'hover:bg-surface-container-low/70 border-transparent'}">
           <div class="col-span-5 min-w-0 pr-1">
             <div class="text-[13px] ${active ? 'font-semibold' : 'font-medium'} text-on-surface truncate">${escapeHtml(s.name || s.symbol)}</div>
-            <div class="font-mono text-[11px] text-on-surface-variant tabular-nums truncate">${escapeHtml(s.symbol)}</div>
+            <div class="flex items-center gap-1 mt-0.5 min-w-0">
+              <span class="font-mono text-[11px] text-on-surface-variant tabular-nums truncate">${escapeHtml(s.symbol)}</span>
+              ${boardBadge}
+            </div>
           </div>
           <div class="col-span-4 text-right font-mono text-[13px] tabular-nums font-medium whitespace-nowrap ${clr}">${priceStr}</div>
           <div class="col-span-3 text-right font-mono text-[11px] tabular-nums font-medium whitespace-nowrap ${clr}">${pctStr}</div>
@@ -2245,6 +2314,16 @@
       document.getElementById('quote-name').textContent = (rt && rt.name) || meta.name || sym;
       document.getElementById('quote-symbol').textContent = sym;
       document.getElementById('quote-market').textContent = marketName(sym, meta.market);
+      const boardBadgeEl = document.getElementById('quote-board');
+      if (boardBadgeEl) {
+        const bm = isBoard ? null : stockBoardMeta(sym, meta.market, meta.board);
+        if (bm) {
+          boardBadgeEl.textContent = bm.label;
+          boardBadgeEl.className = `px-2 py-0.5 rounded text-[11px] font-semibold ${bm.cls}`;
+        } else {
+          boardBadgeEl.className = 'hidden px-2 py-0.5 rounded text-[11px] font-semibold';
+        }
+      }
       const indEl = document.getElementById('quote-industry');
       if (meta.industry && !isBoard) {
         indEl.textContent = meta.industry;
@@ -3152,6 +3231,7 @@
             <td class="py-2 px-4 font-medium text-on-surface">
               <span>${escapeHtml(m.stock_name || m.symbol)}</span>
               <span class="font-mono text-[11px] text-on-surface-variant ml-1.5">${escapeHtml(m.symbol)}</span>
+              <span class="ml-1">${renderStockBoardBadge(m.symbol)}</span>
             </td>
             <td class="py-2 px-3 text-right font-mono tabular-nums font-medium ${clr}">${price != null ? fmtNum(price) : '-'}</td>
             <td class="py-2 px-3 text-right font-mono tabular-nums font-semibold ${clr}">${fmtSignedPct(pct)}</td>
