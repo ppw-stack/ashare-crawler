@@ -262,6 +262,45 @@ if (testCase === 'sidebar_fallback') {
     console.error(err);
     process.exit(1);
   });
+} else if (testCase === 'sidebar_auto_select_race') {
+  const industry = [
+    { board_code: 'BK0100', board_name: '白酒', board_type: 'industry' },
+    { board_code: 'BK0101', board_name: '银行', board_type: 'industry' },
+    { board_code: 'BK0102', board_name: '半导体', board_type: 'industry' }
+  ];
+  const pending = [];
+  sandbox.URLSearchParams = URLSearchParams;
+  sandbox.fetch = (url) => new Promise((resolve) => {
+    const u = new URL('http://localhost' + url);
+    if (u.pathname !== '/api/boards') throw new Error('unexpected url: ' + url);
+    pending.push(() => resolve({
+      ok: true,
+      status: 200,
+      json: async () => ({ boards: industry, count: industry.length, total: industry.length, has_more: false }),
+    }));
+  });
+  sandbox.settleNextBoardList = () => pending.pop()();
+
+  (async () => {
+    const outcome = await vm.runInContext(`
+      (async () => {
+        loadKlineAndQuote = async () => {};
+        loadBoardMembers = async () => {};
+        state.sidebarTab = 'industry';
+        // One auto-select load in flight; the user picks a different board before it responds.
+        const inflight = loadSidebarItems('', false, true);
+        await selectBoard('BK0102', { symbol: 'BK0102', name: '半导体', isBoard: true, boardType: 'industry' });
+        const seqAtUserPick = state.selectionSeq;
+        settleNextBoardList();
+        await inflight;
+        return { seqAtUserPick, finalSeq: state.selectionSeq, active: state.activeBoardCode };
+      })()
+    `, ctx);
+    console.log(JSON.stringify(outcome));
+  })().catch(err => {
+    console.error(err);
+    process.exit(1);
+  });
 } else if (testCase === 'sidebar_failure') {
   sandbox.URLSearchParams = URLSearchParams;
   const stock = { symbol: '600000.SH', name: '浦发银行', latest_close: 9.1, latest_pct_change: 0.5 };
@@ -948,6 +987,14 @@ def test_sidebar_loads_complete_stocks_industry_and_concept_lists():
     assert all_con["loaded"] == 3
     assert "已展示全部 3 个" in all_con["footer"]
     assert "BK0202" in all_con["html"]
+
+
+def test_sidebar_stale_auto_select_does_not_reselect_board():
+    """乱序返回的旧板块列表响应不得覆盖用户已手动切换的板块。"""
+    out = _run_ui_case("sidebar_auto_select_race")
+
+    assert out["active"] == "BK0102"
+    assert out["finalSeq"] == out["seqAtUserPick"]
 
 
 def test_sidebar_non_append_failure_clears_stale_cache_and_totals():
