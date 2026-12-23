@@ -32,6 +32,7 @@ def _make_bars(closes: list[float]) -> list[KlineBar]:
 
 
 def test_parse_indicators_param_dedup_and_validation():
+    """Empty input yields no indicators; names are lowercased and deduplicated; unknown names raise."""
     assert parse_indicators_param(None) == []
     assert parse_indicators_param("  ") == []
     assert parse_indicators_param("MACD, kdj , macd, BOLL, rsi") == ["macd", "kdj", "boll", "rsi"]
@@ -40,6 +41,7 @@ def test_parse_indicators_param_dedup_and_validation():
 
 
 def test_compute_indicators_macd_kdj_rsi_boll_values():
+    """MACD, KDJ, RSI and BOLL on a steadily rising series, including BOLL's 20-bar minimum."""
     # 30 steadily rising bars so directional properties are deterministic
     bars = _make_bars([10.0 + i * 0.5 for i in range(30)])
     rows = compute_indicators(bars, ["macd", "kdj", "rsi", "boll"])
@@ -69,6 +71,7 @@ def test_compute_indicators_macd_kdj_rsi_boll_values():
 
 
 def test_compute_indicators_flat_series_avoids_zero_division():
+    """A flat series (high == low) does not divide by zero and yields neutral indicator values."""
     bars = _make_bars([10.0] * 25)
     for b in bars:
         b.high = 10.0
