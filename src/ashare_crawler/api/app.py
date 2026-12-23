@@ -1,6 +1,7 @@
 """FastAPI application, lifespan wiring, and REST endpoints."""
 
 import asyncio
+import math
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -291,7 +292,7 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
         source_mode = "computed"
         result = None
         if use_stored:
-            result = _c().duckdb_store.query_stock_cyq(
+            stored_result = _c().duckdb_store.query_stock_cyq(
                 symbol=norm_symbol,
                 adjust=adjust,
                 start_date=start,
@@ -299,8 +300,36 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
                 limit=limit,
                 include_distribution=include_distribution,
             )
-            if result is not None:
-                source_mode = "database"
+            if stored_result is not None and stored_result.items:
+                current_bars = _c().duckdb_store.query_klines_with_ma(
+                    symbol=norm_symbol,
+                    period=KlinePeriod.DAILY,
+                    adjust=adjust,
+                    start_date=start,
+                    end_date=end,
+                    ma_periods=[],
+                    limit=limit,
+                )
+                current_close_by_date = {
+                    b.trade_date: round(b.close, 4) for b in current_bars
+                }
+                is_consistent = (
+                    bool(current_bars)
+                    and stored_result.items[-1].trade_date == current_bars[-1].trade_date
+                    and all(
+                        item.trade_date in current_close_by_date
+                        and math.isclose(
+                            item.close,
+                            current_close_by_date[item.trade_date],
+                            rel_tol=0.0,
+                            abs_tol=1e-4,
+                        )
+                        for item in stored_result.items
+                    )
+                )
+                if is_consistent:
+                    result = stored_result
+                    source_mode = "database"
 
         if result is None:
             if start is not None:

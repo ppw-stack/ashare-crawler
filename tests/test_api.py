@@ -642,3 +642,155 @@ async def test_sync_klines_automatically_computes_and_stores_cyq(tmp_path):
         assert len(stored.distribution) > 0
     finally:
         container.duckdb_store.close()
+
+
+async def test_cyq_stale_close_fallback_and_skipped_day_cleanup(tmp_path):
+    from datetime import timedelta
+
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        duckdb_path=tmp_path / "data" / "ashare.duckdb",
+        parquet_dir=tmp_path / "data" / "parquet",
+        scheduler_enabled=False,
+    )
+    container = build_container(settings)
+    bars = [
+        KlineBar(
+            symbol="600519.SH",
+            period=KlinePeriod.DAILY,
+            adjust=AdjustType.QFQ,
+            trade_date=date(2026, 6, 1) + timedelta(days=i),
+            open=100.0 + i,
+            high=101.0 + i,
+            low=99.0 + i,
+            close=100.5 + i,
+            volume=50000.0,
+            amount=5000000.0,
+            turnover_rate=3.0,
+            source="tencent",
+        )
+        for i in range(10)
+    ]
+    container.parquet_store.save_klines(bars)
+    container.duckdb_store.refresh_views()
+    await container.sync_service.sync_cyq(symbols=["600519.SH"], adjusts=[AdjustType.QFQ])
+
+    app = create_app(custom_container=container)
+    with TestClient(app) as client:
+        # Initially served from DuckDB
+        res1 = client.get("/api/cyq?symbol=600519.SH&limit=10").json()
+        assert res1["source"] == "database"
+        assert res1["items"][-1]["close"] == 109.5
+
+        # Rewrite K-lines with adjusted prices without updating stock_cyq
+        rewritten = [
+            bar.model_copy(
+                update={
+                    "open": bar.open * 0.5,
+                    "high": bar.high * 0.5,
+                    "low": bar.low * 0.5,
+                    "close": bar.close * 0.5,
+                }
+            )
+            for bar in bars
+        ]
+        container.parquet_store.save_klines(rewritten)
+        container.duckdb_store.refresh_views()
+
+        # Endpoint detects close mismatch and recomputes on-the-fly
+        res2 = client.get("/api/cyq?symbol=600519.SH&limit=10").json()
+        assert res2["source"] == "computed"
+        assert res2["items"][-1]["close"] == 54.75
+
+        # Overwrite bars with missing turnover_rate and recompute CYQ -> stale DB rows are deleted
+        no_tr_bars = [bar.model_copy(update={"turnover_rate": None}) for bar in rewritten]
+        container.parquet_store.save_klines(no_tr_bars)
+        container.duckdb_store.refresh_views()
+        await container.sync_service.sync_cyq(symbols=["600519.SH"], adjusts=[AdjustType.QFQ])
+
+        assert container.duckdb_store.query_stock_cyq("600519.SH", AdjustType.QFQ, limit=20) is None
+
+
+async def test_sync_cyq_paginates_full_range_and_logs_failures(tmp_path):
+    from datetime import timedelta
+
+    import pytest
+    from loguru import logger
+
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        duckdb_path=tmp_path / "data" / "ashare.duckdb",
+        parquet_dir=tmp_path / "data" / "parquet",
+        scheduler_enabled=False,
+    )
+    container = build_container(settings)
+    try:
+        # Simulate >5000 bars across two pages to verify _load_bars_for_cyq does not truncate
+        total_bars = 5005
+        start_d = date(2005, 1, 1)
+        all_bars = [
+            KlineBar(
+                symbol="600519.SH",
+                period=KlinePeriod.DAILY,
+                adjust=AdjustType.QFQ,
+                trade_date=start_d + timedelta(days=i),
+                open=10.0,
+                high=11.0,
+                low=9.5,
+                close=10.5,
+                volume=1000.0,
+                amount=10000.0,
+                turnover_rate=2.0,
+                source="tencent",
+            )
+            for i in range(total_bars)
+        ]
+
+        def fake_query(
+            symbol,
+            period=KlinePeriod.DAILY,
+            adjust=AdjustType.QFQ,
+            start_date=None,
+            end_date=None,
+            ma_periods=None,
+            limit=500,
+        ):
+            filtered = [
+                b
+                for b in all_bars
+                if (start_date is None or b.trade_date >= start_date)
+                and (end_date is None or b.trade_date <= end_date)
+            ]
+            return filtered[-limit:]
+
+        container.duckdb_store.query_klines_with_ma = fake_query  # type: ignore[method-assign]
+        loaded = container.sync_service._load_bars_for_cyq(
+            symbol="600519.SH",
+            adjust=AdjustType.QFQ,
+            min_dt=None,
+            max_dt=None,
+            window=210,
+        )
+        assert len(loaded) == total_bars
+        assert loaded[0].trade_date == all_bars[0].trade_date
+        assert loaded[-1].trade_date == all_bars[-1].trade_date
+
+        # Verify sync_cyq logs structured context + exception and marks job failed on error
+        captured_logs: list[str] = []
+        sink_id = logger.add(captured_logs.append, level="ERROR")
+        try:
+            with pytest.raises(ValueError, match="window"):
+                await container.sync_service.sync_cyq(
+                    symbols=["600519.SH"],
+                    adjusts=[AdjustType.QFQ],
+                    window=0,
+                )
+        finally:
+            logger.remove(sink_id)
+
+        assert any("cyq sync failed | job_id=" in msg and "targets=1" in msg for msg in captured_logs)
+        jobs = container.duckdb_store.query_jobs(limit=5)
+        assert jobs[0]["job_type"] == "cyq"
+        assert jobs[0]["status"] == "failed"
+    finally:
+        container.duckdb_store.close()

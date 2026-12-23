@@ -423,6 +423,66 @@ class SyncService:
             "failed": failed,
         }
 
+    def _load_bars_for_cyq(
+        self,
+        symbol: str,
+        adjust: AdjustType,
+        min_dt: date | None,
+        max_dt: date | None,
+        window: int,
+    ) -> list[KlineBar]:
+        """Load daily K-lines for CYQ calculation without truncating warmup bars at page limits."""
+        page_size = 5000
+        warmup_calendar_days = int(window * 1.8) + 45
+        warmup_start = (
+            min_dt - timedelta(days=warmup_calendar_days) if min_dt is not None else None
+        )
+        bars_by_date: dict[date, KlineBar] = {}
+        page_end = max_dt
+        while True:
+            page = self.duckdb_store.query_klines_with_ma(
+                symbol=symbol,
+                period=KlinePeriod.DAILY,
+                adjust=adjust,
+                start_date=warmup_start,
+                end_date=page_end,
+                ma_periods=[],
+                limit=page_size,
+            )
+            if not page:
+                break
+            for bar in page:
+                bars_by_date[bar.trade_date] = bar
+            if len(page) < page_size:
+                break
+            earliest = min(b.trade_date for b in page)
+            if warmup_start is not None and earliest <= warmup_start:
+                break
+            page_end = earliest - timedelta(days=1)
+
+        if min_dt is not None and window > 1:
+            preceding = sum(1 for dt in bars_by_date if dt < min_dt)
+            missing_warmup = (window - 1) - preceding
+            if missing_warmup > 0:
+                older_end = (
+                    min(bars_by_date) - timedelta(days=1)
+                    if bars_by_date
+                    else min_dt - timedelta(days=1)
+                )
+                extra = self.duckdb_store.query_klines_with_ma(
+                    symbol=symbol,
+                    period=KlinePeriod.DAILY,
+                    adjust=adjust,
+                    start_date=None,
+                    end_date=older_end,
+                    ma_periods=[],
+                    limit=missing_warmup,
+                )
+                for bar in extra:
+                    bars_by_date[bar.trade_date] = bar
+
+        return [bars_by_date[dt] for dt in sorted(bars_by_date)]
+
     def _compute_and_store_cyq_for_targets(
         self,
         targets: Mapping[tuple[str, AdjustType], tuple[date | None, date | None]],
@@ -435,20 +495,14 @@ class SyncService:
         total_written = 0
         pending_records = []
         flush_threshold = 500
-        warmup_calendar_days = int(window * 1.8) + 45
 
         for (sym, adj), (min_dt, max_dt) in targets.items():
-            warmup_start = (
-                min_dt - timedelta(days=warmup_calendar_days) if min_dt is not None else None
-            )
-            bars = self.duckdb_store.query_klines_with_ma(
+            bars = self._load_bars_for_cyq(
                 symbol=sym,
-                period=KlinePeriod.DAILY,
                 adjust=adj,
-                start_date=warmup_start,
-                end_date=max_dt,
-                ma_periods=[],
-                limit=5000,
+                min_dt=min_dt,
+                max_dt=max_dt,
+                window=window,
             )
             if not bars:
                 continue
@@ -462,6 +516,16 @@ class SyncService:
                 bins=bins,
                 decay=decay,
             )
+            target_dates = {
+                b.trade_date
+                for b in bars
+                if (min_dt is None or b.trade_date >= min_dt)
+                and (max_dt is None or b.trade_date <= max_dt)
+            }
+            computed_dates = {r.summary.trade_date for r in records}
+            skipped_dates = sorted(target_dates - computed_dates)
+            if skipped_dates and hasattr(self.duckdb_store, "delete_stock_cyq_dates"):
+                self.duckdb_store.delete_stock_cyq_dates(sym, adj, skipped_dates)
             if not records:
                 continue
             pending_records.extend(records)
@@ -483,7 +547,13 @@ class SyncService:
         bins: int = DEFAULT_CYQ_BINS,
         decay: float = DEFAULT_CYQ_DECAY,
     ) -> dict[str, Any]:
-        """Batch-compute and persist CYQ records from locally stored daily K-lines."""
+        """Batch-compute and persist CYQ records from locally stored daily K-lines.
+
+        Raises:
+            ValueError: If any symbol or CYQ parameter (``window``, ``bins``, ``decay``) is invalid.
+            Exception: Re-raises any computation or persistence failure after logging and
+                marking the sync job as failed.
+        """
         if symbols:
             target_symbols = [
                 Symbol.from_any(s).standard for s in symbols if not is_board_code(s)
@@ -526,6 +596,9 @@ class SyncService:
                 "cyq_rows": written,
             }
         except Exception as exc:
+            logger.opt(exception=exc).error(
+                "cyq sync failed | job_id={} targets={}", job_id, len(targets)
+            )
             self.duckdb_store.update_job(
                 job_id,
                 status="failed",

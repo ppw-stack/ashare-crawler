@@ -2,7 +2,7 @@
 
 import json
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
@@ -1217,6 +1217,26 @@ class DuckDBStore:
                     missing_turnover_bars = excluded.missing_turnover_bars,
                     turnover_coverage = excluded.turnover_coverage,
                     updated_at = excluded.updated_at
+                """,
+                rows,
+            )
+        return len(rows)
+
+    def delete_stock_cyq_dates(
+        self,
+        symbol: str,
+        adjust: AdjustType,
+        trade_dates: Sequence[date],
+    ) -> int:
+        """Delete stored CYQ rows for specific (symbol, adjust, trade_date) keys."""
+        if not trade_dates:
+            return 0
+        rows = [(symbol, adjust.value, dt) for dt in trade_dates]
+        with self._lock:
+            self._conn.executemany(
+                """
+                DELETE FROM stock_cyq
+                WHERE symbol = ? AND adjust = ? AND trade_date = ?
                 """,
                 rows,
             )

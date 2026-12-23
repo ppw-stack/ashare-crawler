@@ -333,7 +333,18 @@ def calculate_cyq_records(
     bins: int = DEFAULT_CYQ_BINS,
     decay: float = DEFAULT_CYQ_DECAY,
 ) -> list[CyqRecord]:
-    """Compute per-day CYQ records (summary + distribution + window quality) for persistence."""
+    """Compute per-day CYQ records (summary + distribution + window quality) for persistence.
+
+    Raises:
+        ValueError: If ``window < 1``, ``bins < 2`` or ``decay < 0``.
+    """
+    if window < 1:
+        raise ValueError(f"window must be >= 1, got {window}")
+    if bins < 2:
+        raise ValueError(f"bins must be >= 2, got {bins}")
+    if decay < 0:
+        raise ValueError(f"decay must be >= 0, got {decay}")
+
     if not bars:
         return []
 

@@ -203,3 +203,20 @@ def test_calculate_cyq_records_outputs_per_day_distribution():
     assert records[-1].summary.trade_date == bars[-1].trade_date
     assert all(len(r.distribution) > 0 for r in records)
     assert all(r.data_quality.total_input_bars == 10 for r in records)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "name"),
+    [
+        ({"window": 0}, "window"),
+        ({"bins": 1}, "bins"),
+        ({"decay": -0.5}, "decay"),
+    ],
+)
+def test_calculate_cyq_records_rejects_out_of_range_parameters(kwargs, name):
+    bars = [_make_bar(i, open_=10.0, high=11.0, low=9.5, close=10.5) for i in range(5)]
+
+    with pytest.raises(ValueError, match=name):
+        calculate_cyq_records(bars, symbol="600519.SH", adjust=AdjustType.QFQ, **kwargs)
+    with pytest.raises(ValueError, match=name):
+        calculate_cyq_records([], symbol="600519.SH", adjust=AdjustType.QFQ, **kwargs)
