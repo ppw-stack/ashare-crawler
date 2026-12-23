@@ -237,8 +237,8 @@ async def test_router_load_balance_round_robin_and_skips_cooling():
 
 @pytest.mark.asyncio
 async def test_router_default_load_balance_pool_skips_unsafe_providers():
-    assert FailoverRouter.LOAD_BALANCE_POOLS["kline"] == ["tencent", "sina", "eastmoney", "exchange"]
-    assert FailoverRouter.LOAD_BALANCE_POOLS["realtime"] == ["sina", "tencent", "eastmoney", "xueqiu"]
+    assert FailoverRouter.LOAD_BALANCE_POOLS["kline"] == ["tencent", "eastmoney", "exchange"]
+    assert FailoverRouter.LOAD_BALANCE_POOLS["realtime"] == ["tencent", "eastmoney", "xueqiu"]
     assert FailoverRouter.LOAD_BALANCE_POOLS["boards"] == ["ths"]
     assert FailoverRouter.LOAD_BALANCE_POOLS["board_members"] == ["ths"]
     assert FailoverRouter.LOAD_BALANCE_POOLS["board_kline"] == ["ths"]
@@ -249,7 +249,7 @@ async def test_router_default_load_balance_pool_skips_unsafe_providers():
     assert "ths" in FailoverRouter.DEFAULT_PRIORITIES["boards"]
 
     async with httpx.AsyncClient() as client:
-        names = ["tencent", "sina", "eastmoney", "baostock", "exchange"]
+        names = ["tencent", "eastmoney", "baostock", "exchange"]
         providers: dict[str, BaseProvider] = {}
         for name in names:
             p = _HealthyFallbackProvider(client=client)
@@ -258,7 +258,7 @@ async def test_router_default_load_balance_pool_skips_unsafe_providers():
 
         router = FailoverRouter(providers=providers)
 
-        expected = ["tencent", "sina", "eastmoney", "exchange"]
+        expected = ["tencent", "eastmoney", "exchange"]
         sources = []
         for _ in range(len(expected)):
             bars = await router.execute(

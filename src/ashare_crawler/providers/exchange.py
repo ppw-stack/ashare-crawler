@@ -24,8 +24,8 @@ from ashare_crawler.providers.base import (
     ProviderError,
     RateLimitError,
     UnsupportedProviderError,
+    resample_daily_bars,
 )
-from ashare_crawler.providers.sina import resample_daily_bars
 
 _UA = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "

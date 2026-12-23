@@ -664,19 +664,12 @@ async def test_sync_board_members_uses_ths_only_by_default(tmp_path):
                     board_type=BoardType.INDUSTRY,
                     source="eastmoney",
                 ),
-                ConceptBoard(
-                    board_code="sina_new_jrhy",
-                    board_name="金融行业",
-                    board_type=BoardType.INDUSTRY,
-                    source="sina",
-                ),
             ]
         )
         async with httpx.AsyncClient() as client:
             p_ths = _FakeMemberProvider("ths", client=client)
-            p_sina = _FakeMemberProvider("sina", client=client)
             p_em = _FakeMemberProvider("eastmoney", client=client)
-            router = FailoverRouter(providers={"ths": p_ths, "sina": p_sina, "eastmoney": p_em})
+            router = FailoverRouter(providers={"ths": p_ths, "eastmoney": p_em})
             service = SyncService(
                 router=router,
                 parquet_store=pq_store,
@@ -688,18 +681,12 @@ async def test_sync_board_members_uses_ths_only_by_default(tmp_path):
             res = await service.sync_board_members()
             assert res["status"] == "completed"
             assert p_ths.calls == ["ths_881155"]
-            assert p_sina.calls == []
             assert p_em.calls == []
 
             # Explicit preferred_provider="eastmoney" still selects BK* boards
             res_em = await service.sync_board_members(preferred_provider="eastmoney")
             assert res_em["status"] == "completed"
             assert p_em.calls == ["BK0475"]
-
-            # Explicit preferred_provider="sina" still selects sina_* boards
-            res_sina = await service.sync_board_members(preferred_provider="sina")
-            assert res_sina["status"] == "completed"
-            assert p_sina.calls == ["sina_new_jrhy"]
     finally:
         db_store.close()
 

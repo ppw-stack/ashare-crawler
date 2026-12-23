@@ -593,15 +593,8 @@ class SyncService:
                 for b in boards
                 if str(b["board_code"]).startswith("BK")
             ]
-            sina_targets = [
-                (b["board_code"], BoardType(b.get("board_type") or "concept"))
-                for b in boards
-                if str(b["board_code"]).startswith("sina_")
-            ]
             if preferred_provider == "eastmoney":
                 targets = bk_targets
-            elif preferred_provider == "sina":
-                targets = sina_targets
             else:
                 if not ths_targets:
                     await self.sync_boards_and_heat(
@@ -653,8 +646,6 @@ class SyncService:
                         eff_provider = "ths"
                     elif code.startswith("BK"):
                         eff_provider = "eastmoney"
-                    elif code.startswith("sina_"):
-                        eff_provider = "sina"
                 try:
                     members = await self.router.execute(
                         "board_members",

@@ -63,9 +63,9 @@ class FailoverRouter:
     """Routes requests across prioritized providers with automatic failover."""
 
     DEFAULT_PRIORITIES: dict[str, list[str]] = {
-        "stock_list": ["eastmoney", "sina", "exchange", "baostock"],
-        "kline": ["tencent", "sina", "eastmoney", "baostock", "exchange"],
-        "realtime": ["sina", "tencent", "eastmoney", "xueqiu", "exchange"],
+        "stock_list": ["eastmoney", "exchange", "baostock"],
+        "kline": ["tencent", "eastmoney", "baostock", "exchange"],
+        "realtime": ["tencent", "eastmoney", "xueqiu", "exchange"],
         "adj_factor": ["eastmoney", "baostock"],
         "boards": ["ths"],
         "board_members": ["ths"],

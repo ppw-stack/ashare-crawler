@@ -14,8 +14,6 @@ from ashare_crawler.providers import (
     EastmoneyProvider,
     ExchangeProvider,
     ProviderError,
-    RateLimitError,
-    SinaProvider,
     TencentProvider,
     THSProvider,
     UnsupportedProviderError,
@@ -87,50 +85,47 @@ async def test_eastmoney_kline_and_realtime():
             assert quotes[0].price == 1525.0
 
 
-@pytest.mark.asyncio
-async def test_sina_realtime_and_weekly_resample():
-    sina_hq = (
-        'var hq_str_sh600519="贵州茅台,1512.00,1510.00,1525.00,1530.00,1508.00,'
-        '0,0,1200000,1800000000,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,2026-12-15,15:00:00,00";'
-    ).encode("gbk")
+def test_resample_daily_bars_weekly():
+    from ashare_crawler.models.market import KlineBar
+    from ashare_crawler.providers.base import resample_daily_bars
 
-    with respx.mock(assert_all_called=True) as mock:
-        mock.get("https://hq.sinajs.cn/list=sh600519").mock(
-            return_value=httpx.Response(200, content=sina_hq)
-        )
-        mock.get(
-            "https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData"
-        ).mock(
-            return_value=httpx.Response(
-                200,
-                json=[
-                    {"day": "2026-12-07", "open": "1500", "high": "1510", "low": "1490", "close": "1505", "volume": "100000"},
-                    {"day": "2026-12-08", "open": "1506", "high": "1520", "low": "1500", "close": "1515", "volume": "200000"},
-                ],
-            )
-        )
-        mock.get("https://finance.sina.com.cn/realstock/company/sh600519/qfq.js").mock(
-            return_value=httpx.Response(200, text='var sh600519qfq={"total":0,"data":[]};')
-        )
-
-        async with httpx.AsyncClient() as client:
-            sina = SinaProvider(client=client, rate_per_sec=100.0)
-            quotes = await sina.fetch_realtime(["600519.SH"])
-            assert len(quotes) == 1
-            assert quotes[0].price == 1525.0
-
-            weekly = await sina.fetch_kline(
-                "600519.SH",
-                KlinePeriod.WEEKLY,
-                date(2026, 12, 1),
-                date(2026, 12, 16),
-            )
-            assert len(weekly) == 1
-            assert weekly[0].period == KlinePeriod.WEEKLY
-            assert weekly[0].open == 1500.0
-            assert weekly[0].close == 1515.0
-            assert weekly[0].high == 1520.0
-            assert weekly[0].low == 1490.0
+    daily = [
+        KlineBar(
+            symbol="600519.SH",
+            period=KlinePeriod.DAILY,
+            adjust=AdjustType.NONE,
+            trade_date=date(2026, 12, 7),
+            open=1500.0,
+            high=1510.0,
+            low=1490.0,
+            close=1505.0,
+            volume=1000.0,
+            amount=1500000.0,
+            source="exchange",
+        ),
+        KlineBar(
+            symbol="600519.SH",
+            period=KlinePeriod.DAILY,
+            adjust=AdjustType.NONE,
+            trade_date=date(2026, 12, 8),
+            open=1506.0,
+            high=1520.0,
+            low=1500.0,
+            close=1515.0,
+            volume=2000.0,
+            amount=3020000.0,
+            source="exchange",
+        ),
+    ]
+    weekly = resample_daily_bars(daily, KlinePeriod.WEEKLY)
+    assert len(weekly) == 1
+    assert weekly[0].period == KlinePeriod.WEEKLY
+    assert weekly[0].open == 1500.0
+    assert weekly[0].close == 1515.0
+    assert weekly[0].high == 1520.0
+    assert weekly[0].low == 1490.0
+    assert weekly[0].volume == 3000.0
+    assert weekly[0].amount == 4520000.0
 
 
 @pytest.mark.asyncio
@@ -311,145 +306,6 @@ async def test_eastmoney_industry_concept_boards_and_members():
 
             members = await em.fetch_board_members("BK0477", BoardType.INDUSTRY)
             assert [m.symbol for m in members] == ["600519.SH", "000858.SZ"]
-
-
-@pytest.mark.asyncio
-async def test_sina_boards_fallback():
-    sina_hy = 'var S_Finance_bankuai_sinaindustry = {"new_jrhy":"new_jrhy,金融行业,100,12.5,0.2,1.65,1000,2000,sh601318,2.1,50.0,1.0,中国平安"};'.encode("gbk")
-    with respx.mock(assert_all_called=True) as mock:
-        mock.get("https://vip.stock.finance.sina.com.cn/q/view/newSinaHy.php").mock(
-            return_value=httpx.Response(200, content=sina_hy)
-        )
-        async with httpx.AsyncClient() as client:
-            sina = SinaProvider(client=client, rate_per_sec=100.0)
-            boards = await sina.fetch_boards(BoardType.INDUSTRY)
-            assert len(boards) == 1
-            assert boards[0].board_name == "金融行业"
-            assert boards[0].board_type == BoardType.INDUSTRY
-            assert boards[0].pct_change == 1.65
-            assert boards[0].leading_stock == "中国平安"
-
-
-@pytest.mark.asyncio
-async def test_sina_stock_list_board_members_and_adjust():
-    with respx.mock(assert_all_called=True) as mock:
-        mock.get(
-            "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData",
-            params__contains={"node": "hs_a"},
-        ).mock(
-            return_value=httpx.Response(
-                200,
-                json=[
-                    {"symbol": "sh600519", "code": "600519", "name": "贵州茅台"},
-                    {"symbol": "bj920000", "code": "920000", "name": "安徽凤凰"},
-                ],
-            )
-        )
-        mock.get(
-            "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData",
-            params__contains={"node": "gn_gtk"},
-        ).mock(
-            return_value=httpx.Response(
-                200,
-                json=[
-                    {"symbol": "sh600438", "code": "600438", "name": "通威股份"},
-                ],
-            )
-        )
-        mock.get(
-            "https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData"
-        ).mock(
-            return_value=httpx.Response(
-                200,
-                json=[
-                    {"day": "2026-06-25", "open": "1200", "high": "1220", "low": "1190", "close": "1212.1", "volume": "100000"},
-                    {"day": "2026-06-26", "open": "1160", "high": "1180", "low": "1150", "close": "1168.63", "volume": "100000"},
-                ],
-            )
-        )
-        mock.get("https://finance.sina.com.cn/realstock/company/sh600519/qfq.js").mock(
-            return_value=httpx.Response(
-                200,
-                text='var sh600519qfq={"total":2,"data":[{"d":"2026-06-26","f":"1.0"},{"d":"2025-12-19","f":"1.0236675985693"}]};',
-            )
-        )
-        mock.get("https://finance.sina.com.cn/realstock/company/sh600519/hfq.js").mock(
-            return_value=httpx.Response(
-                200,
-                text='var sh600519hfq={"total":2,"data":[{"d":"2026-06-26","f":"8.88"},{"d":"2025-12-19","f":"8.67"}]};',
-            )
-        )
-
-        async with httpx.AsyncClient() as client:
-            sina = SinaProvider(client=client, rate_per_sec=100.0)
-            stocks = await sina.fetch_stock_list()
-            assert [s.symbol for s in stocks] == ["600519.SH", "920000.BJ"]
-
-            members = await sina.fetch_board_members("sina_gn_gtk", BoardType.CONCEPT)
-            assert len(members) == 1
-            assert members[0].board_code == "sina_gn_gtk"
-            assert members[0].symbol == "600438.SH"
-
-            qfq = await sina.fetch_kline(
-                "600519.SH", KlinePeriod.DAILY, date(2026, 6, 1), date(2026, 6, 30), AdjustType.QFQ
-            )
-            assert qfq[0].close == 1184.08
-            assert qfq[1].close == 1168.63
-
-            hfq = await sina.fetch_kline(
-                "600519.SH", KlinePeriod.DAILY, date(2026, 6, 1), date(2026, 6, 30), AdjustType.HFQ
-            )
-            assert hfq[0].close == round(1212.1 * 8.67, 2)
-            assert hfq[1].close == round(1168.63 * 8.88, 2)
-
-
-@pytest.mark.asyncio
-async def test_sina_adjust_factor_cache_and_failures():
-    with respx.mock(assert_all_called=True) as mock:
-        factor_route = mock.get(
-            "https://finance.sina.com.cn/realstock/company/sh600519/qfq.js"
-        ).mock(
-            return_value=httpx.Response(
-                200,
-                text='var sh600519qfq={"data":[{"d":"2026-06-26","f":"1.0"}]};',
-            )
-        )
-        async with httpx.AsyncClient() as client:
-            sina = SinaProvider(client=client, rate_per_sec=100.0)
-            first = await sina._fetch_adjust_factors("sh600519", AdjustType.QFQ)
-            second = await sina._fetch_adjust_factors("sh600519", AdjustType.QFQ)
-            assert first == second == [(date(2026, 6, 26), 1.0)]
-            assert factor_route.call_count == 1
-
-    with respx.mock(assert_all_called=True) as mock:
-        mock.get("https://finance.sina.com.cn/realstock/company/sh600519/qfq.js").mock(
-            return_value=httpx.Response(429)
-        )
-        async with httpx.AsyncClient() as client:
-            sina = SinaProvider(client=client, rate_per_sec=100.0)
-            with pytest.raises(RateLimitError):
-                await sina._fetch_adjust_factors("sh600519", AdjustType.QFQ)
-
-    with respx.mock(assert_all_called=True) as mock:
-        mock.get("https://finance.sina.com.cn/realstock/company/sh600519/qfq.js").mock(
-            return_value=httpx.Response(200, text="not a json payload")
-        )
-        async with httpx.AsyncClient() as client:
-            sina = SinaProvider(client=client, rate_per_sec=100.0)
-            with pytest.raises(ProviderError):
-                await sina._fetch_adjust_factors("sh600519", AdjustType.QFQ)
-
-
-@pytest.mark.asyncio
-async def test_sina_board_members_empty_raises():
-    with respx.mock(assert_all_called=True) as mock:
-        mock.get(
-            "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData"
-        ).mock(return_value=httpx.Response(200, text="null"))
-        async with httpx.AsyncClient() as client:
-            sina = SinaProvider(client=client, rate_per_sec=100.0)
-            with pytest.raises(ProviderError):
-                await sina.fetch_board_members("sina_gn_gtk", BoardType.CONCEPT)
 
 
 @pytest.mark.asyncio

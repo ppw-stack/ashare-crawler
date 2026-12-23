@@ -24,7 +24,6 @@ from ashare_crawler.providers import (
     ExchangeProvider,
     FailoverRouter,
     ProviderError,
-    SinaProvider,
     TencentProvider,
     THSProvider,
     XueqiuProvider,
@@ -83,7 +82,6 @@ def build_container(settings: Settings) -> AppContainer:
     )
     providers = {
         "eastmoney": EastmoneyProvider(client=client, rate_per_sec=settings.default_rate_limit),
-        "sina": SinaProvider(client=client, rate_per_sec=settings.default_rate_limit),
         "tencent": TencentProvider(client=client, rate_per_sec=settings.default_rate_limit),
         "xueqiu": XueqiuProvider(
             client=client,
