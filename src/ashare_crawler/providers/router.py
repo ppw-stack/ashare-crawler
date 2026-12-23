@@ -18,9 +18,10 @@ T = TypeVar("T")
 
 # Providers kept out of default round-robin pools (still available as priority fallbacks):
 # - baostock kline calls are serialized by a process-global lock
+# - eastmoney kline frequently disconnects under high-concurrency batch syncs
 # - exchange realtime fetches one symbol per HTTP request (no batching)
 _LOAD_BALANCE_EXCLUSIONS: dict[str, frozenset[str]] = {
-    "kline": frozenset({"baostock"}),
+    "kline": frozenset({"baostock", "eastmoney"}),
     "realtime": frozenset({"exchange"}),
 }
 
@@ -64,7 +65,7 @@ class FailoverRouter:
 
     DEFAULT_PRIORITIES: dict[str, list[str]] = {
         "stock_list": ["exchange"],
-        "kline": ["eastmoney"],
+        "kline": ["tencent", "eastmoney"],
         "realtime": ["eastmoney", "tencent", "xueqiu"],
         "adj_factor": ["eastmoney", "baostock"],
         "boards": ["ths"],
