@@ -79,6 +79,18 @@ def _benefit_ratio(
     return max(0.0, min(1.0, below / total))
 
 
+def _data_quality(bars: Sequence[KlineBar]) -> CyqDataQuality:
+    """Summarize turnover coverage of ``bars``."""
+    total_input = len(bars)
+    valid_tr = sum(1 for b in bars if b.turnover_rate is not None and b.turnover_rate > 0.0)
+    return CyqDataQuality(
+        total_input_bars=total_input,
+        valid_turnover_bars=valid_tr,
+        missing_turnover_bars=total_input - valid_tr,
+        turnover_coverage=round(valid_tr / total_input, 4) if total_input > 0 else 0.0,
+    )
+
+
 def _compute_single_day(
     window_bars: Sequence[KlineBar],
     *,
@@ -112,15 +124,18 @@ def _compute_single_day(
         prices = [min_price + i * step for i in range(n_bins)]
         xdata = [0.0] * n_bins
 
-    for bar in window_bars:
+    # Walk newest to oldest. A bar's chips are worth ``turnover * decay_factor``, where the
+    # factor is the product of the retain ratios of every newer bar in the window. Folding the
+    # decay into this per-bar factor avoids multiplying the whole grid once per bar.
+    decay_factor = 1.0
+    for bar in reversed(window_bars):
         raw_tr = bar.turnover_rate
         if raw_tr is None or raw_tr <= 0.0:
             continue
 
         turnover = min(1.0, raw_tr / 100.0)
-        retain = max(0.0, 1.0 - turnover * decay)
-        for i in range(n_bins):
-            xdata[i] *= retain
+        chip_weight = turnover * decay_factor
+        decay_factor *= max(0.0, 1.0 - turnover * decay)
 
         low = max(min_price, bar.low)
         high = min(max_price, bar.high)
@@ -133,14 +148,14 @@ def _compute_single_day(
         if n_bins == 1 or math.isclose(high, low, rel_tol=0.0, abs_tol=1e-9):
             idx = int(round((avg - min_price) / step))
             idx = max(0, min(n_bins - 1, idx))
-            xdata[idx] += turnover
+            xdata[idx] += chip_weight
             continue
 
         low_idx = max(0, min(n_bins - 1, int(math.floor((low - min_price) / step))))
         high_idx = max(0, min(n_bins - 1, int(math.ceil((high - min_price) / step))))
 
         if low_idx == high_idx:
-            xdata[low_idx] += turnover
+            xdata[low_idx] += chip_weight
             continue
 
         # Triangular density peaking at `avg` over [low, high], normalized to sum == turnover
@@ -164,9 +179,9 @@ def _compute_single_day(
         if w_sum <= 0.0:
             # Fallback when [low, high] falls strictly between two grid points
             idx = max(0, min(n_bins - 1, int(round((avg - min_price) / step))))
-            xdata[idx] += turnover
+            xdata[idx] += chip_weight
         else:
-            scale = turnover / w_sum
+            scale = chip_weight / w_sum
             for idx, w in day_weights:
                 xdata[idx] += w * scale
 
@@ -227,18 +242,25 @@ def calculate_cyq(
     ``bars`` should include up to ``window - 1`` warmup bars preceding the first
     requested output date. Bars with missing or non-positive ``turnover_rate`` are
     skipped during chip accumulation and counted in ``data_quality``.
+
+    Raises:
+        ValueError: If ``window < 1``, ``bins < 2``, ``decay < 0`` or ``limit < 0``.
     """
+    if window < 1:
+        raise ValueError(f"window must be >= 1, got {window}")
+    if bins < 2:
+        raise ValueError(f"bins must be >= 2, got {bins}")
+    if decay < 0:
+        raise ValueError(f"decay must be >= 0, got {decay}")
+    if limit < 0:
+        raise ValueError(f"limit must be >= 0, got {limit}")
+
     if not bars:
         return CyqResult(
             items=[],
             distribution_date=None,
             distribution=[],
-            data_quality=CyqDataQuality(
-                total_input_bars=0,
-                valid_turnover_bars=0,
-                missing_turnover_bars=0,
-                turnover_coverage=0.0,
-            ),
+            data_quality=_data_quality(bars),
         )
 
     ordered = sorted(bars, key=lambda b: b.trade_date)
@@ -260,22 +282,13 @@ def calculate_cyq(
             items=[],
             distribution_date=None,
             distribution=[],
-            data_quality=CyqDataQuality(
-                total_input_bars=0,
-                valid_turnover_bars=0,
-                missing_turnover_bars=0,
-                turnover_coverage=0.0,
-            ),
+            data_quality=_data_quality(ordered),
         )
 
     # Quality stats cover all bars actually used across the requested calculation windows
     first_used = max(0, target_indices[0] - window + 1)
     last_used = target_indices[-1]
-    used_slice = ordered[first_used : last_used + 1]
-    total_input = len(used_slice)
-    valid_tr = sum(1 for b in used_slice if b.turnover_rate is not None and b.turnover_rate > 0.0)
-    missing_tr = total_input - valid_tr
-    coverage = round(valid_tr / total_input, 4) if total_input > 0 else 0.0
+    quality = _data_quality(ordered[first_used : last_used + 1])
 
     items: list[CyqSummary] = []
     latest_dist: list[CyqBin] = []
@@ -299,10 +312,5 @@ def calculate_cyq(
         items=items,
         distribution_date=latest_dist_date,
         distribution=latest_dist,
-        data_quality=CyqDataQuality(
-            total_input_bars=total_input,
-            valid_turnover_bars=valid_tr,
-            missing_turnover_bars=missing_tr,
-            turnover_coverage=coverage,
-        ),
+        data_quality=quality,
     )

@@ -138,6 +138,38 @@ def test_cyq_all_missing_turnover_returns_empty_items():
     assert result.data_quality.turnover_coverage == 0.0
 
 
+@pytest.mark.parametrize(
+    ("kwargs", "name"),
+    [
+        ({"window": 0}, "window"),
+        ({"bins": 1}, "bins"),
+        ({"decay": -0.5}, "decay"),
+        ({"limit": -1}, "limit"),
+    ],
+)
+def test_cyq_rejects_out_of_range_parameters(kwargs, name):
+    bars = [_make_bar(i, open_=10.0, high=11.0, low=9.5, close=10.5) for i in range(5)]
+
+    with pytest.raises(ValueError, match=name):
+        calculate_cyq(bars, **kwargs)
+
+
+def test_cyq_empty_target_range_reports_input_quality():
+    # 2026-01-10 is a Saturday: no bar falls inside the requested range, but input was supplied
+    bars = [
+        _make_bar(i, open_=10.0, high=11.0, low=9.5, close=10.5, turnover_rate=turnover_rate)
+        for i, turnover_rate in enumerate([5.0, None, 5.0, 0.0])
+    ]
+
+    result = calculate_cyq(bars, start_date=date(2026, 1, 10), end_date=date(2026, 1, 11))
+
+    assert result.items == []
+    assert result.data_quality.total_input_bars == 4
+    assert result.data_quality.valid_turnover_bars == 2
+    assert result.data_quality.missing_turnover_bars == 2
+    assert result.data_quality.turnover_coverage == 0.5
+
+
 def test_cyq_empty_input():
     result = calculate_cyq([])
     assert result.items == []
