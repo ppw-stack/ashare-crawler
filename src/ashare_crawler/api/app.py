@@ -366,6 +366,11 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
                 if is_consistent:
                     result = stored_result
                     source_mode = "database"
+                else:
+                    logger.warning(
+                        "stored_cyq_inconsistent fallback=computed operation=get_cyq "
+                        f"symbol={norm_symbol} adjust={adjust.value}"
+                    )
 
         if result is None:
             if start is not None:
