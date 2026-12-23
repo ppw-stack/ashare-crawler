@@ -36,6 +36,7 @@ from ashare_crawler.services.cyq import (
     calculate_cyq,
 )
 from ashare_crawler.services.indicators import (
+    INDICATOR_COLUMNS,
     INDICATOR_WARMUP_BARS,
     compute_indicators,
     parse_indicators_param,
@@ -63,7 +64,7 @@ class AppContainer:
 class SyncTriggerRequest(BaseModel):
     action: str = Field(
         ...,
-        pattern="^(stock_list|kline|realtime|boards|board_members|board_kline|intraday|retry_failed|cyq)$",
+        pattern="^(stock_list|kline|realtime|boards|board_members|board_kline|intraday|retry_failed|cyq|indicators)$",
     )
     symbols: list[str] = Field(default_factory=lambda: ["600519.SH", "000001.SZ"])
     periods: list[KlinePeriod] = Field(default_factory=lambda: [KlinePeriod.DAILY])
@@ -251,23 +252,54 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
 
         eff_adjust = AdjustType.NONE if is_board_code(norm_symbol) else adjust
         if indicator_names:
-            fetch_limit = limit + INDICATOR_WARMUP_BARS
-            raw_bars = _c().duckdb_store.query_klines_with_ma(
+            bars = _c().duckdb_store.query_klines_with_ma(
                 symbol=norm_symbol,
                 period=period,
                 adjust=eff_adjust,
-                start_date=None,
+                start_date=start,
                 end_date=end,
                 ma_periods=ma_periods,
-                limit=fetch_limit,
+                limit=limit,
             )
-            ind_rows = compute_indicators(raw_bars, indicator_names)
-            paired = [
-                (b, ind)
-                for b, ind in zip(raw_bars, ind_rows, strict=True)
-                if start is None or b.trade_date >= start
-            ][-limit:]
-            items = [{**b.model_dump(mode="json"), **ind} for b, ind in paired]
+            stored_ind: dict[date, dict[str, float | None]] = {}
+            if bars and hasattr(_c().duckdb_store, "query_indicators"):
+                stored_ind = _c().duckdb_store.query_indicators(
+                    symbol=norm_symbol,
+                    period=period,
+                    adjust=eff_adjust,
+                    start_date=bars[0].trade_date,
+                    end_date=bars[-1].trade_date,
+                    limit=len(bars),
+                )
+            if bars and all(b.trade_date in stored_ind for b in bars):
+                selected_cols = [
+                    col for name in indicator_names for col in INDICATOR_COLUMNS[name]
+                ]
+                items = [
+                    {
+                        **b.model_dump(mode="json"),
+                        **{col: stored_ind[b.trade_date].get(col) for col in selected_cols},
+                    }
+                    for b in bars
+                ]
+            else:
+                fetch_limit = limit + INDICATOR_WARMUP_BARS
+                raw_bars = _c().duckdb_store.query_klines_with_ma(
+                    symbol=norm_symbol,
+                    period=period,
+                    adjust=eff_adjust,
+                    start_date=None,
+                    end_date=end,
+                    ma_periods=ma_periods,
+                    limit=fetch_limit,
+                )
+                ind_rows = compute_indicators(raw_bars, indicator_names)
+                paired = [
+                    (b, ind)
+                    for b, ind in zip(raw_bars, ind_rows, strict=True)
+                    if start is None or b.trade_date >= start
+                ][-limit:]
+                items = [{**b.model_dump(mode="json"), **ind} for b, ind in paired]
         else:
             bars = _c().duckdb_store.query_klines_with_ma(
                 symbol=norm_symbol,
@@ -627,6 +659,19 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
                     adjusts=requested_adjusts,
                     start_date=req.start_date,
                     end_date=req.end_date,
+                )
+            if req.action == "indicators":
+                symbols_arg = (
+                    req.symbols
+                    if ("symbols" in req.model_fields_set and req.symbols and req.symbols != ["ALL"])
+                    else None
+                )
+                requested_periods = req.periods if "periods" in req.model_fields_set else None
+                requested_adjusts = [req.adjust] if req.adjust is not None else None
+                return await svc.sync_indicators(
+                    symbols=symbols_arg,
+                    periods=requested_periods,
+                    adjusts=requested_adjusts,
                 )
             return await svc.sync_boards(
                 board_type=req.board_type,

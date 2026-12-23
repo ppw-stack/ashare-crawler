@@ -3,12 +3,14 @@
 import asyncio
 import time
 import uuid
+from collections import defaultdict
 from collections.abc import Mapping
 from datetime import date, timedelta
 from typing import Any
 
 import duckdb
 import httpx
+import pyarrow.parquet as pq
 from loguru import logger
 
 from ashare_crawler.models.market import (
@@ -32,6 +34,12 @@ from ashare_crawler.services.cyq import (
     DEFAULT_CYQ_DECAY,
     DEFAULT_CYQ_WINDOW,
     calculate_cyq_records,
+)
+from ashare_crawler.services.indicators import (
+    ALL_INDICATOR_COLUMNS,
+    SUPPORTED_INDICATORS,
+    build_indicator_rows_from_series,
+    compute_indicators_from_series,
 )
 from ashare_crawler.storage.duckdb_store import DuckDBStore
 from ashare_crawler.storage.parquet_store import ParquetStore
@@ -149,7 +157,9 @@ class SyncService:
         failed = 0
         bars_written = 0
         cyq_rows = 0
+        indicator_rows = 0
         cyq_targets: dict[tuple[str, AdjustType], tuple[date, date]] = {}
+        indicator_targets: set[tuple[str, KlinePeriod, AdjustType]] = set()
         errors: list[str] = []
 
         pending_tasks: list[tuple[str, KlinePeriod, AdjustType, date]] = []
@@ -246,6 +256,8 @@ class SyncService:
                                 self.duckdb_store.clear_sync_failure(
                                     "kline", sym, period=period.value, adjust=adj.value
                                 )
+                                if bars:
+                                    indicator_targets.add((sym, period, adj))
                                 if period == KlinePeriod.DAILY and bars and not is_board_code(sym):
                                     min_dt = min(b.trade_date for b in bars)
                                     max_dt = max(b.trade_date for b in bars)
@@ -387,6 +399,21 @@ class SyncService:
             await asyncio.to_thread(self.duckdb_store.refresh_views)
 
         if (
+            indicator_targets
+            and hasattr(self.parquet_store, "save_indicators")
+            and hasattr(self.parquet_store, "kline_files")
+        ):
+            try:
+                indicator_rows = await asyncio.to_thread(
+                    self._compute_and_store_indicators_for_targets,
+                    indicator_targets,
+                )
+                if indicator_rows > 0:
+                    await asyncio.to_thread(self.duckdb_store.refresh_views)
+            except (OSError, ValueError, RuntimeError) as exc:
+                logger.warning(f"Post-kline automatic indicator calculation failed: {exc}")
+
+        if (
             cyq_targets
             and hasattr(self.duckdb_store, "upsert_stock_cyq")
             and hasattr(self.duckdb_store, "query_klines_with_ma")
@@ -401,6 +428,8 @@ class SyncService:
 
         status = "completed" if failed == 0 else ("partial" if completed > 0 else "failed")
         msg = _format_summary()
+        if indicator_rows > 0:
+            msg += f", indicators={indicator_rows}"
         if cyq_rows > 0:
             msg += f", cyq={cyq_rows}"
         if errors:
@@ -417,6 +446,7 @@ class SyncService:
             "job_id": job_id,
             "status": status,
             "bars_written": bars_written,
+            "indicator_rows": indicator_rows,
             "cyq_rows": cyq_rows,
             "completed": completed,
             "skipped": skipped,
@@ -603,6 +633,203 @@ class SyncService:
                 job_id,
                 status="failed",
                 failed_items=len(targets),
+                message=str(exc),
+                finished=True,
+            )
+            raise
+
+    def _compute_and_store_indicators_for_partition(
+        self,
+        period: KlinePeriod,
+        adjust: AdjustType,
+        symbols: set[str] | None = None,
+    ) -> int:
+        """Compute and persist technical indicators for one `(period, adjust)` slice from Parquet."""
+        files = self.parquet_store.kline_files(period=period, adjust=adjust)
+        if not files:
+            return 0
+
+        filters: list[tuple[str, str, Any]] = [
+            ("period", "=", period.value),
+            ("adjust", "=", adjust.value),
+        ]
+        if symbols is not None and len(symbols) <= 500:
+            filters.append(("symbol", "in", sorted(symbols)))
+
+        series_by_symbol: dict[str, dict[date, tuple[float, float, float]]] = defaultdict(dict)
+        for path in files:
+            tbl = pq.read_table(
+                path,
+                columns=["symbol", "period", "adjust", "trade_date", "high", "low", "close"],
+                filters=filters,
+            )
+            if tbl.num_rows == 0:
+                continue
+            sym_col = tbl.column("symbol").to_pylist()
+            dt_col = tbl.column("trade_date").to_pylist()
+            high_col = tbl.column("high").to_pylist()
+            low_col = tbl.column("low").to_pylist()
+            close_col = tbl.column("close").to_pylist()
+            for sym, dt, hi, lo, cl in zip(
+                sym_col, dt_col, high_col, low_col, close_col, strict=True
+            ):
+                sym_str = str(sym)
+                if symbols is not None and sym_str not in symbols:
+                    continue
+                if dt is None or hi is None or lo is None or cl is None:
+                    continue
+                series_by_symbol[sym_str][dt] = (float(hi), float(lo), float(cl))
+
+        if not series_by_symbol:
+            return 0
+
+        period_val = period.value
+        adjust_val = adjust.value
+
+        # Full-partition rebuild: pack compact per-year columnar buffers to minimize memory and
+        # replace each year partition atomically in one pass.
+        if symbols is None and hasattr(self.parquet_store, "replace_indicator_partition"):
+            col_names = ("symbol", "period", "adjust", "trade_date", *ALL_INDICATOR_COLUMNS)
+            year_buffers: dict[int, dict[str, list[Any]]] = {}
+            for sym in sorted(series_by_symbol):
+                by_date = series_by_symbol[sym]
+                dates = sorted(by_date)
+                highs = [by_date[d][0] for d in dates]
+                lows = [by_date[d][1] for d in dates]
+                closes = [by_date[d][2] for d in dates]
+                computed = compute_indicators_from_series(
+                    highs, lows, closes, SUPPORTED_INDICATORS
+                )
+                for dt, vals in zip(dates, computed, strict=True):
+                    buf = year_buffers.get(dt.year)
+                    if buf is None:
+                        buf = {c: [] for c in col_names}
+                        year_buffers[dt.year] = buf
+                    buf["symbol"].append(sym)
+                    buf["period"].append(period_val)
+                    buf["adjust"].append(adjust_val)
+                    buf["trade_date"].append(dt)
+                    for col in ALL_INDICATOR_COLUMNS:
+                        buf[col].append(vals[col])
+
+            written = 0
+            for year in sorted(year_buffers):
+                written += self.parquet_store.replace_indicator_partition(
+                    period_val, year, adjust_val, year_buffers[year]
+                )
+            return written
+
+        rows: list[dict[str, Any]] = []
+        for sym in sorted(series_by_symbol):
+            by_date = series_by_symbol[sym]
+            dates = sorted(by_date)
+            highs = [by_date[d][0] for d in dates]
+            lows = [by_date[d][1] for d in dates]
+            closes = [by_date[d][2] for d in dates]
+            rows.extend(
+                build_indicator_rows_from_series(
+                    symbol=sym,
+                    period=period_val,
+                    adjust=adjust_val,
+                    trade_dates=dates,
+                    highs=highs,
+                    lows=lows,
+                    closes=closes,
+                )
+            )
+        return self.parquet_store.save_indicators(rows)
+
+    def _compute_and_store_indicators_for_targets(
+        self,
+        targets: set[tuple[str, KlinePeriod, AdjustType]],
+    ) -> int:
+        """Compute and upsert indicators for the given `(symbol, period, adjust)` targets."""
+        grouped: dict[tuple[KlinePeriod, AdjustType], set[str]] = defaultdict(set)
+        for sym, period, adj in targets:
+            grouped[(period, adj)].add(sym)
+
+        total_written = 0
+        for (period, adj), syms in sorted(
+            grouped.items(), key=lambda item: (item[0][0].value, item[0][1].value)
+        ):
+            total_written += self._compute_and_store_indicators_for_partition(
+                period=period,
+                adjust=adj,
+                symbols=syms,
+            )
+        return total_written
+
+    async def sync_indicators(
+        self,
+        symbols: list[str] | None = None,
+        periods: list[KlinePeriod] | None = None,
+        adjusts: list[AdjustType] | None = None,
+    ) -> dict[str, Any]:
+        """Batch-compute and persist technical indicators (MACD/KDJ/RSI/BOLL) to Parquet."""
+        target_symbols: set[str] | None = None
+        if symbols:
+            target_symbols = {normalize_kline_symbol(s) for s in symbols}
+
+        target_periods = (
+            list(periods)
+            if periods
+            else [KlinePeriod.DAILY, KlinePeriod.WEEKLY, KlinePeriod.MONTHLY]
+        )
+        target_adjusts = list(adjusts) if adjusts else list(ALL_ADJUST_TYPES)
+        partitions = [(p, a) for p in target_periods for a in target_adjusts]
+
+        job_id = f"ind-{uuid.uuid4().hex[:8]}"
+        self.duckdb_store.create_job(job_id, "indicators", len(partitions))
+        total_written = 0
+        completed = 0
+        try:
+            for period, adj in partitions:
+                written = await asyncio.to_thread(
+                    self._compute_and_store_indicators_for_partition,
+                    period,
+                    adj,
+                    target_symbols,
+                )
+                total_written += written
+                completed += 1
+                await asyncio.to_thread(
+                    self.duckdb_store.update_job,
+                    job_id,
+                    completed_items=completed,
+                    message=(
+                        f"progress: {period.value}/{adj.value} "
+                        f"({completed}/{len(partitions)}), rows={total_written}"
+                    ),
+                )
+
+            if total_written > 0:
+                await asyncio.to_thread(self.duckdb_store.refresh_views)
+
+            self.duckdb_store.update_job(
+                job_id,
+                status="completed",
+                completed_items=completed,
+                message=f"indicator_rows={total_written}, partitions={len(partitions)}",
+                finished=True,
+            )
+            return {
+                "job_id": job_id,
+                "status": "completed",
+                "partitions": len(partitions),
+                "indicator_rows": total_written,
+            }
+        except Exception as exc:
+            logger.opt(exception=exc).error(
+                "indicator sync failed | job_id={} completed={}/{}",
+                job_id,
+                completed,
+                len(partitions),
+            )
+            self.duckdb_store.update_job(
+                job_id,
+                status="failed",
+                completed_items=completed,
+                failed_items=max(1, len(partitions) - completed),
                 message=str(exc),
                 finished=True,
             )
