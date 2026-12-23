@@ -2,7 +2,8 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#ffffff" />
   <title>Fluke · 股票多平台数据爬取与管理平台</title>
   <link href="/static/fonts.css" rel="stylesheet" />
   <link href="/static/material-symbols.css" rel="stylesheet" />
@@ -61,26 +62,53 @@
     ::-webkit-scrollbar-track { background: transparent; }
     ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 3px; }
     ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+
+    /* ---------- Mobile shell (Stitch mobile redesign) ---------- */
+    .no-scrollbar { scrollbar-width: none; -ms-overflow-style: none; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .scroll-row > * { flex-shrink: 0; }
+    .pb-safe { padding-bottom: env(safe-area-inset-bottom); }
+    @media (max-width: 1023px) {
+      body { padding-bottom: calc(64px + env(safe-area-inset-bottom)); }
+      body[data-page="kline"] .hide-on-kline-mobile { display: none !important; }
+      body[data-page="scraping"] .show-on-kline-mobile { display: none !important; }
+      body.sheet-open { overflow: hidden; }
+    }
+    @media (min-width: 1024px) {
+      .show-on-kline-mobile { display: none !important; }
+    }
+    @media (max-width: 639px) {
+      /* Prevent iOS auto-zoom on focus */
+      input[type="text"], input[type="date"], select { font-size: 16px !important; }
+    }
   </style>
 </head>
-<body class="bg-background text-on-surface min-h-screen antialiased flex flex-col selection:bg-primary-fixed selection:text-primary">
+<body data-page="scraping" class="bg-background text-on-surface min-h-screen antialiased flex flex-col selection:bg-primary-fixed selection:text-primary">
 
   <!-- Top Navigation Header -->
   <header class="sticky top-0 z-50 w-full bg-surface-container-lowest border-b border-outline-variant shadow-sm">
     <div class="w-full max-w-[1440px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
       <!-- Brand -->
-      <div class="flex items-center gap-3 min-w-0">
+      <div id="brand-block" class="hide-on-kline-mobile flex items-center gap-3 min-w-0">
         <div class="w-8 h-8 rounded-lg bg-primary-container flex items-center justify-center text-on-primary shrink-0 shadow-sm">
           <span class="material-symbols-outlined text-[19px]">candlestick_chart</span>
         </div>
         <div class="flex items-baseline gap-2.5 min-w-0">
-          <span class="text-[17px] font-bold tracking-tight text-on-surface truncate">Fluke · 股票多平台数据引擎</span>
+          <span class="text-[17px] font-bold tracking-tight text-on-surface truncate"><span class="sm:hidden">Fluke</span><span class="hidden sm:inline">Fluke · 股票多平台数据引擎</span></span>
           <span class="hidden xl:inline-block text-[11px] font-medium text-on-surface-variant bg-surface-container-low px-2 py-0.5 rounded border border-outline-variant">股票多平台数据爬取与管理平台 · DuckDB + Parquet</span>
         </div>
       </div>
 
+      <!-- Mobile: current symbol selector (K-line page only) -->
+      <button id="mobile-symbol-btn" type="button" onclick="openStockSheet()" aria-label="切换标的"
+        class="show-on-kline-mobile min-w-0 flex-1 flex items-center gap-1.5 h-11 -ml-1 px-1 rounded-lg active:bg-surface-container-low text-left">
+        <span class="text-[17px] font-bold tracking-tight text-on-surface truncate" id="mobile-symbol-name">贵州茅台</span>
+        <span class="font-mono text-[12px] text-on-surface-variant tabular-nums shrink-0" id="mobile-symbol-code">600519.SH</span>
+        <span class="material-symbols-outlined text-[20px] text-on-surface-variant shrink-0">arrow_drop_down</span>
+      </button>
+
       <!-- Segmented Page Tabs -->
-      <nav class="flex items-center gap-1 sm:gap-2 bg-surface-container-low p-1 rounded-lg border border-outline-variant shrink-0">
+      <nav class="hidden lg:flex items-center gap-1 sm:gap-2 bg-surface-container-low p-1 rounded-lg border border-outline-variant shrink-0">
         <button id="nav-scraping" onclick="switchPage('scraping')" type="button"
           class="px-3 py-1 rounded-md text-[13px] font-semibold transition-all flex items-center gap-1.5 bg-surface-container-lowest text-primary shadow-sm">
           <span class="material-symbols-outlined text-[16px]">cloud_sync</span>
@@ -95,70 +123,89 @@
 
       <!-- Right Controls -->
       <div class="flex items-center gap-2.5 shrink-0">
-        <div id="health-pill" class="hidden md:flex items-center gap-2 px-2.5 py-1 rounded-full bg-secondary-container/60 text-on-secondary-container border border-secondary/20">
+        <button type="button" onclick="openStockSheet()" aria-label="搜索标的"
+          class="show-on-kline-mobile w-10 h-10 rounded-full flex items-center justify-center text-on-surface-variant active:bg-surface-container-low">
+          <span class="material-symbols-outlined text-[22px]">search</span>
+        </button>
+        <div id="health-pill" class="hide-on-kline-mobile flex items-center gap-2 px-2.5 py-1 rounded-full bg-secondary-container/60 text-on-secondary-container border border-secondary/20">
           <span class="relative flex h-2 w-2">
             <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-secondary opacity-75"></span>
             <span class="relative inline-flex rounded-full h-2 w-2 bg-secondary"></span>
           </span>
-          <span class="font-mono text-[11px] font-medium tabular-nums" id="health-pill-text">DuckDB + Parquet 就绪</span>
+          <span class="font-mono text-[11px] font-medium tabular-nums truncate max-w-[165px] sm:max-w-none" id="health-pill-text">DuckDB + Parquet 就绪</span>
         </div>
         <button id="global-refresh-btn" onclick="refreshCurrentPage()" type="button"
-          class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-surface-container-lowest border border-outline-variant text-on-surface text-[13px] font-medium hover:bg-surface-container-low active:scale-[0.98] transition-all shadow-sm">
-          <span class="material-symbols-outlined text-[16px] text-on-surface-variant" id="refresh-icon">refresh</span>
+          aria-label="刷新状态"
+          class="inline-flex items-center justify-center gap-1.5 w-10 h-10 sm:w-auto sm:h-8 px-0 sm:px-3 rounded-full sm:rounded-lg sm:bg-surface-container-lowest sm:border border-outline-variant text-on-surface text-[13px] font-medium hover:bg-surface-container-low active:scale-[0.98] transition-all sm:shadow-sm">
+          <span class="material-symbols-outlined text-[20px] sm:text-[16px] text-on-surface-variant" id="refresh-icon">refresh</span>
           <span class="hidden sm:inline">刷新状态</span>
         </button>
       </div>
     </div>
   </header>
 
+  <!-- Mobile Bottom Navigation -->
+  <nav aria-label="页面切换" class="lg:hidden fixed bottom-0 inset-x-0 z-50 bg-surface-container-lowest/95 backdrop-blur border-t border-outline-variant pb-safe">
+    <div class="grid grid-cols-2 h-16 px-6 gap-6">
+      <button type="button" id="mnav-scraping" onclick="switchPage('scraping')" class="mnav-btn my-2 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors bg-primary-fixed text-primary">
+        <span class="material-symbols-outlined text-[22px]">cloud_sync</span>
+        <span>数据抓取</span>
+      </button>
+      <button type="button" id="mnav-kline" onclick="switchPage('kline')" class="mnav-btn my-2 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors text-on-surface-variant">
+        <span class="material-symbols-outlined text-[22px]">monitoring</span>
+        <span>K线分析</span>
+      </button>
+    </div>
+  </nav>
+
   <!-- ==================== VIEW 1: 数据抓取与调度 ==================== -->
-  <main id="view-scraping" class="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-5 space-y-5">
+  <main id="view-scraping" class="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-4 sm:py-5 space-y-4 sm:space-y-5">
 
     <!-- Section 1: Storage KPI Strip -->
-    <section aria-label="存储引擎概览" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-      <div class="bg-surface-container-lowest border border-outline-variant rounded-xl p-4 shadow-sm hover:border-outline transition-colors">
+    <section aria-label="存储引擎概览" class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+      <div class="bg-surface-container-lowest border border-outline-variant rounded-xl p-3.5 sm:p-4 shadow-sm hover:border-outline transition-colors min-w-0">
         <div class="flex items-center justify-between mb-1.5">
-          <span class="text-[12px] font-semibold text-on-surface-variant">股票池数量</span>
+          <span class="text-[11px] sm:text-[12px] font-semibold text-on-surface-variant truncate">股票池数量</span>
           <span class="material-symbols-outlined text-primary-container">database</span>
         </div>
         <div class="flex items-baseline gap-1.5">
-          <span class="font-mono text-[24px] font-semibold text-on-surface tabular-nums" id="stat-stocks">-</span>
+          <span class="font-mono text-[20px] sm:text-[24px] font-semibold text-on-surface tabular-nums" id="stat-stocks">-</span>
           <span class="text-[12px] text-on-surface-variant">只</span>
         </div>
         <p class="text-[11px] text-on-surface-variant mt-1">沪深京全市场标的</p>
       </div>
 
-      <div class="bg-surface-container-lowest border border-outline-variant rounded-xl p-4 shadow-sm hover:border-outline transition-colors">
+      <div class="bg-surface-container-lowest border border-outline-variant rounded-xl p-3.5 sm:p-4 shadow-sm hover:border-outline transition-colors min-w-0">
         <div class="flex items-center justify-between mb-1.5">
-          <span class="text-[12px] font-semibold text-on-surface-variant">Parquet K线条数</span>
+          <span class="text-[11px] sm:text-[12px] font-semibold text-on-surface-variant truncate">Parquet K线条数</span>
           <span class="material-symbols-outlined text-primary-container">candlestick_chart</span>
         </div>
         <div class="flex items-baseline gap-1.5">
-          <span class="font-mono text-[24px] font-semibold text-on-surface tabular-nums" id="stat-klines">-</span>
+          <span class="font-mono text-[20px] sm:text-[24px] font-semibold text-on-surface tabular-nums" id="stat-klines">-</span>
           <span class="text-[12px] text-on-surface-variant">条</span>
         </div>
         <p class="text-[11px] text-on-surface-variant mt-1 font-mono truncate" id="stat-parquet-dir">Parquet 分区存储</p>
       </div>
 
-      <div class="bg-surface-container-lowest border border-outline-variant rounded-xl p-4 shadow-sm hover:border-outline transition-colors">
+      <div class="bg-surface-container-lowest border border-outline-variant rounded-xl p-3.5 sm:p-4 shadow-sm hover:border-outline transition-colors min-w-0">
         <div class="flex items-center justify-between mb-1.5">
-          <span class="text-[12px] font-semibold text-on-surface-variant">Parquet 分时条数</span>
+          <span class="text-[11px] sm:text-[12px] font-semibold text-on-surface-variant truncate">Parquet 分时条数</span>
           <span class="material-symbols-outlined text-primary-container">show_chart</span>
         </div>
         <div class="flex items-baseline gap-1.5">
-          <span class="font-mono text-[24px] font-semibold text-on-surface tabular-nums" id="stat-intraday">-</span>
+          <span class="font-mono text-[20px] sm:text-[24px] font-semibold text-on-surface tabular-nums" id="stat-intraday">-</span>
           <span class="text-[12px] text-on-surface-variant">条</span>
         </div>
         <p class="text-[11px] text-on-surface-variant mt-1">1 分钟分时 Parquet 分区</p>
       </div>
 
-      <div class="bg-surface-container-lowest border border-outline-variant rounded-xl p-4 shadow-sm hover:border-outline transition-colors">
+      <div class="bg-surface-container-lowest border border-outline-variant rounded-xl p-3.5 sm:p-4 shadow-sm hover:border-outline transition-colors min-w-0">
         <div class="flex items-center justify-between mb-1.5">
-          <span class="text-[12px] font-semibold text-on-surface-variant">行业 / 概念板块</span>
+          <span class="text-[11px] sm:text-[12px] font-semibold text-on-surface-variant truncate">行业 / 概念板块</span>
           <span class="material-symbols-outlined text-tertiary">category</span>
         </div>
         <div class="flex items-baseline gap-1.5">
-          <span class="font-mono text-[24px] font-semibold text-on-surface tabular-nums" id="stat-boards">-</span>
+          <span class="font-mono text-[20px] sm:text-[24px] font-semibold text-on-surface tabular-nums" id="stat-boards">-</span>
           <span class="text-[12px] text-on-surface-variant">个</span>
         </div>
         <p class="text-[11px] text-on-surface-variant mt-1" id="stat-boards-sub">含行业与概念板块</p>
@@ -166,18 +213,22 @@
     </section>
 
     <!-- Section 2: 7:5 Two-Column Core Workbench -->
-    <section class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+    <section class="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-start">
 
       <!-- Left (7 cols): Providers Health & Failover -->
       <div class="lg:col-span-7 bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm overflow-hidden">
-        <div class="px-5 py-3.5 border-b border-outline-variant flex flex-wrap items-center justify-between gap-2">
+        <div class="px-4 sm:px-5 py-3.5 border-b border-outline-variant flex flex-wrap items-center justify-between gap-2">
           <div class="flex items-center gap-2">
             <span class="material-symbols-outlined text-primary-container">dns</span>
             <h2 class="text-[15px] font-semibold text-on-surface">数据源健康与主备熔断状态</h2>
           </div>
           <span class="font-mono text-[11px] text-on-surface-variant bg-surface-container-low px-2 py-0.5 rounded border border-outline-variant" id="providers-summary">5 个接入源 · 自动故障转移</span>
         </div>
-        <div class="overflow-x-auto">
+        <!-- Mobile: provider list -->
+        <div id="providers-list" class="md:hidden divide-y divide-outline-variant">
+          <div class="py-8 text-center text-on-surface-variant text-xs">加载数据源状态中...</div>
+        </div>
+        <div class="hidden md:block overflow-x-auto">
           <table class="w-full text-left border-collapse">
             <thead>
               <tr class="border-b border-outline-variant bg-surface-container-low/70 text-[11px] font-semibold text-on-surface-variant">
@@ -196,19 +247,19 @@
       </div>
 
       <!-- Right (5 cols): Manual Sync Trigger -->
-      <div class="lg:col-span-5 bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm p-5 space-y-4">
+      <div class="lg:col-span-5 bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm p-4 sm:p-5 space-y-4">
         <div class="flex items-center justify-between border-b border-outline-variant pb-3">
           <div class="flex items-center gap-2">
             <span class="material-symbols-outlined text-primary-container">play_circle</span>
             <h2 class="text-[15px] font-semibold text-on-surface">手动同步任务触发器</h2>
           </div>
-          <span class="font-mono text-[11px] text-on-surface-variant">POST /api/sync/trigger</span>
+          <span class="hidden sm:inline font-mono text-[11px] text-on-surface-variant">POST /api/sync/trigger</span>
         </div>
 
         <!-- Action Pills -->
         <div>
           <label class="block text-[11px] font-semibold text-on-surface-variant mb-1.5">任务类型</label>
-          <div class="grid grid-cols-2 sm:grid-cols-3 gap-1.5 bg-surface-container-low p-1 rounded-lg border border-outline-variant" id="sync-action-group">
+          <div class="grid grid-cols-3 gap-1.5 bg-surface-container-low p-1 rounded-lg border border-outline-variant" id="sync-action-group">
             <button type="button" data-action="kline" onclick="selectSyncAction('kline')"
               class="sync-action-btn py-1.5 px-2 rounded-md text-[12px] font-semibold bg-surface-container-lowest text-primary shadow-sm transition-all">K线数据</button>
             <button type="button" data-action="intraday" onclick="selectSyncAction('intraday')"
@@ -226,7 +277,7 @@
 
         <!-- Symbols -->
         <div id="field-symbols">
-          <div class="flex items-center justify-between mb-1">
+          <div class="flex flex-wrap items-center justify-between gap-1.5 mb-1.5">
             <label for="sync-symbols" class="text-[11px] font-semibold text-on-surface-variant">标的代码（支持股票/板块代码，逗号分隔）</label>
             <div class="flex items-center gap-1.5">
               <button type="button" onclick="fillSyncSymbols('600519.SH, 000001.SZ')"
@@ -236,7 +287,7 @@
             </div>
           </div>
           <input id="sync-symbols" type="text" value="600519.SH, 000001.SZ" placeholder="例如: 600519.SH, 000001.SZ, BK0477 或 ALL"
-            class="w-full h-9 px-3 rounded-lg border border-outline-variant bg-surface-container-lowest font-mono text-[13px] text-on-surface focus:outline-none focus:border-primary-container focus:ring-2 focus:ring-primary-container/15" />
+            class="w-full h-11 sm:h-9 px-3 rounded-lg border border-outline-variant bg-surface-container-lowest font-mono text-[13px] text-on-surface focus:outline-none focus:border-primary-container focus:ring-2 focus:ring-primary-container/15" />
         </div>
 
         <!-- Board Options (for boards / board_members) -->
@@ -244,7 +295,7 @@
           <div>
             <label for="sync-board-type" class="block text-[11px] font-semibold text-on-surface-variant mb-1">板块类型</label>
             <select id="sync-board-type"
-              class="w-full h-9 px-2.5 rounded-lg border border-outline-variant bg-surface-container-lowest text-[12px] text-on-surface focus:outline-none focus:border-primary-container focus:ring-2 focus:ring-primary-container/15">
+              class="w-full h-11 sm:h-9 px-2.5 rounded-lg border border-outline-variant bg-surface-container-lowest text-[12px] text-on-surface focus:outline-none focus:border-primary-container focus:ring-2 focus:ring-primary-container/15">
               <option value="">全部（行业 + 概念）</option>
               <option value="industry">仅行业板块</option>
               <option value="concept">仅概念板块</option>
@@ -253,7 +304,7 @@
           <div>
             <label for="sync-board-codes" class="block text-[11px] font-semibold text-on-surface-variant mb-1">指定板块代码（可选，逗号分隔）</label>
             <input id="sync-board-codes" type="text" placeholder="留空同步全部，如 BK0477, BK0800"
-              class="w-full h-9 px-2.5 rounded-lg border border-outline-variant bg-surface-container-lowest font-mono text-[12px] text-on-surface focus:outline-none focus:border-primary-container focus:ring-2 focus:ring-primary-container/15" />
+              class="w-full h-11 sm:h-9 px-2.5 rounded-lg border border-outline-variant bg-surface-container-lowest font-mono text-[12px] text-on-surface focus:outline-none focus:border-primary-container focus:ring-2 focus:ring-primary-container/15" />
           </div>
         </div>
 
@@ -288,12 +339,12 @@
             <div>
               <label for="sync-start-date" class="block text-[11px] font-semibold text-on-surface-variant mb-1">开始日期（可选）</label>
               <input id="sync-start-date" type="date"
-                class="w-full h-9 px-2.5 rounded-lg border border-outline-variant bg-surface-container-lowest font-mono text-[12px] text-on-surface focus:outline-none focus:border-primary-container focus:ring-2 focus:ring-primary-container/15" />
+                class="w-full h-11 sm:h-9 px-2.5 rounded-lg border border-outline-variant bg-surface-container-lowest font-mono text-[12px] text-on-surface focus:outline-none focus:border-primary-container focus:ring-2 focus:ring-primary-container/15" />
             </div>
             <div>
               <label for="sync-end-date" class="block text-[11px] font-semibold text-on-surface-variant mb-1">结束日期（可选）</label>
               <input id="sync-end-date" type="date"
-                class="w-full h-9 px-2.5 rounded-lg border border-outline-variant bg-surface-container-lowest font-mono text-[12px] text-on-surface focus:outline-none focus:border-primary-container focus:ring-2 focus:ring-primary-container/15" />
+                class="w-full h-11 sm:h-9 px-2.5 rounded-lg border border-outline-variant bg-surface-container-lowest font-mono text-[12px] text-on-surface focus:outline-none focus:border-primary-container focus:ring-2 focus:ring-primary-container/15" />
             </div>
           </div>
         </div>
@@ -303,7 +354,7 @@
           <div>
             <label for="sync-provider" class="block text-[11px] font-semibold text-on-surface-variant mb-1">首选数据源</label>
             <select id="sync-provider"
-              class="w-full h-9 px-2.5 rounded-lg border border-outline-variant bg-surface-container-lowest text-[12px] text-on-surface focus:outline-none focus:border-primary-container focus:ring-2 focus:ring-primary-container/15">
+              class="w-full h-11 sm:h-9 px-2.5 rounded-lg border border-outline-variant bg-surface-container-lowest text-[12px] text-on-surface focus:outline-none focus:border-primary-container focus:ring-2 focus:ring-primary-container/15">
               <option value="">自动故障转移（推荐）</option>
               <option value="eastmoney">东方财富 (eastmoney)</option>
               <option value="tencent">腾讯财经 (tencent)</option>
@@ -313,7 +364,7 @@
               <option value="exchange">沪深交易所 (exchange)</option>
             </select>
           </div>
-          <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12px] text-on-surface-variant pb-1.5">
+          <div class="flex flex-wrap items-center gap-x-4 sm:gap-x-3 gap-y-2 sm:gap-y-1.5 text-[13px] sm:text-[12px] text-on-surface-variant pb-1.5">
             <label class="inline-flex items-center gap-1.5 cursor-pointer" title="从上次断点增量拉取">
               <input id="sync-incremental" type="checkbox" checked class="rounded text-primary-container focus:ring-primary-container" />
               <span>增量同步</span>
@@ -331,7 +382,7 @@
 
         <!-- Primary CTA -->
         <button id="sync-submit-btn" onclick="triggerSync()" type="button"
-          class="w-full h-10 rounded-lg bg-primary-container hover:bg-primary text-on-primary text-[13px] font-semibold shadow-sm active:scale-[0.99] transition-all flex items-center justify-center gap-2">
+          class="w-full h-12 sm:h-10 rounded-xl sm:rounded-lg bg-primary-container hover:bg-primary text-on-primary text-[15px] sm:text-[13px] font-semibold shadow-sm active:scale-[0.99] transition-all flex items-center justify-center gap-2">
           <span class="material-symbols-outlined text-[18px]">rocket_launch</span>
           <span id="sync-submit-label">立即执行同步任务</span>
         </button>
@@ -343,27 +394,31 @@
 
     <!-- Section 3: Sync Jobs Queue & Logs -->
     <section class="bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm overflow-hidden">
-      <div class="px-5 py-3.5 border-b border-outline-variant flex flex-wrap items-center justify-between gap-3">
+      <div class="px-4 sm:px-5 py-3.5 border-b border-outline-variant flex flex-wrap items-center justify-between gap-3">
         <div class="flex items-center gap-2">
           <span class="material-symbols-outlined text-primary-container">receipt_long</span>
           <h2 class="text-[15px] font-semibold text-on-surface">同步任务执行队列与日志</h2>
           <span class="font-mono text-[11px] text-on-surface-variant bg-surface-container-low px-2 py-0.5 rounded" id="jobs-count-badge">0 条</span>
         </div>
-        <div class="flex flex-wrap items-center gap-2.5">
-          <div class="inline-flex items-center bg-surface-container-low p-0.5 rounded-lg border border-outline-variant text-[12px]">
+        <div class="w-full sm:w-auto flex flex-wrap items-center gap-2.5">
+          <div class="w-full sm:w-auto inline-flex items-center bg-surface-container-low p-0.5 rounded-lg border border-outline-variant text-[12px] [&>button]:flex-1 sm:[&>button]:flex-none">
             <button type="button" onclick="setJobFilter('all')" data-filter="all" class="job-filter-btn px-2.5 py-1 rounded bg-surface-container-lowest text-primary font-semibold shadow-sm">全部</button>
             <button type="button" onclick="setJobFilter('running')" data-filter="running" class="job-filter-btn px-2.5 py-1 rounded text-on-surface-variant hover:text-on-surface">运行中</button>
             <button type="button" onclick="setJobFilter('completed')" data-filter="completed" class="job-filter-btn px-2.5 py-1 rounded text-on-surface-variant hover:text-on-surface">已完成</button>
             <button type="button" onclick="setJobFilter('failed')" data-filter="failed" class="job-filter-btn px-2.5 py-1 rounded text-on-surface-variant hover:text-on-surface">失败</button>
           </div>
-          <div class="relative">
+          <div class="relative w-full sm:w-auto">
             <span class="material-symbols-outlined text-[15px] text-outline absolute left-2.5 top-1/2 -translate-y-1/2">search</span>
             <input id="jobs-search" oninput="renderJobs()" type="text" placeholder="搜索 Job ID / 类型 / 详情"
-              class="h-8 pl-8 pr-3 w-48 sm:w-56 rounded-lg border border-outline-variant bg-surface-container-lowest text-[12px] text-on-surface placeholder:text-outline focus:outline-none focus:border-primary-container" />
+              class="h-10 sm:h-8 pl-8 pr-3 w-full sm:w-56 rounded-lg border border-outline-variant bg-surface-container-lowest text-[12px] text-on-surface placeholder:text-outline focus:outline-none focus:border-primary-container" />
           </div>
         </div>
       </div>
-      <div class="overflow-x-auto max-h-[380px]">
+      <!-- Mobile: job cards -->
+      <div id="jobs-cards" class="md:hidden p-3 space-y-2.5">
+        <div class="py-8 text-center text-on-surface-variant text-[12px]">加载任务记录中...</div>
+      </div>
+      <div class="hidden md:block overflow-x-auto max-h-[380px]">
         <table class="w-full text-left border-collapse">
           <thead class="sticky top-0 z-10 bg-surface-container-low border-b border-outline-variant text-[11px] font-semibold text-on-surface-variant">
             <tr>
@@ -385,15 +440,23 @@
   </main>
 
   <!-- ==================== VIEW 2: K线与行情分析 ==================== -->
-  <div id="view-kline" class="hidden flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-5 flex flex-col lg:flex-row gap-4">
+  <div id="view-kline" class="hidden flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-4 sm:py-5 flex flex-col lg:flex-row gap-4">
 
     <!-- Left Sidebar: 股票池 / 行业板块 / 概念板块 -->
-    <div class="w-full lg:w-[280px] shrink-0 lg:relative">
-      <aside class="w-full lg:absolute lg:inset-0 bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm flex flex-col overflow-hidden">
+    <!-- On < lg this becomes a bottom sheet opened from the header symbol selector -->
+    <div id="stock-sheet" class="hidden fixed inset-0 z-[70] lg:block lg:relative lg:inset-auto lg:z-auto w-full lg:w-[280px] shrink-0">
+      <div class="lg:hidden absolute inset-0 bg-on-surface/40" onclick="closeStockSheet()"></div>
+      <aside role="dialog" aria-label="选择标的" class="absolute inset-x-0 bottom-0 h-[82vh] rounded-t-2xl pb-safe lg:pb-0 lg:inset-0 lg:h-auto lg:rounded-xl w-full bg-surface-container-lowest border border-outline-variant shadow-2xl lg:shadow-sm flex flex-col overflow-hidden">
         <div class="p-3 border-b border-outline-variant space-y-2.5 shrink-0">
-          <div class="flex items-center justify-between">
-            <h2 class="text-[14px] font-semibold text-on-surface" id="sidebar-title">股票与板块标的</h2>
-            <span class="font-mono text-[11px] text-on-surface-variant bg-surface-container-low px-1.5 py-0.5 rounded" id="sidebar-stock-count">-</span>
+          <div class="lg:hidden flex justify-center -mt-1"><span class="w-10 h-1 rounded-full bg-outline/50"></span></div>
+          <div class="flex items-center justify-between gap-2">
+            <h2 class="text-[16px] lg:text-[14px] font-semibold text-on-surface" id="sidebar-title">股票与板块标的</h2>
+            <div class="flex items-center gap-1">
+              <span class="font-mono text-[11px] text-on-surface-variant bg-surface-container-low px-1.5 py-0.5 rounded" id="sidebar-stock-count">-</span>
+              <button type="button" onclick="closeStockSheet()" aria-label="关闭" class="lg:hidden w-9 h-9 -mr-1 rounded-full flex items-center justify-center text-on-surface-variant active:bg-surface-container-low">
+                <span class="material-symbols-outlined text-[20px]">close</span>
+              </button>
+            </div>
           </div>
           <div class="grid grid-cols-3 gap-1 bg-surface-container-low p-0.5 rounded-lg border border-outline-variant text-[11px]">
             <button type="button" data-stab="stock" onclick="setSidebarTab('stock')"
@@ -406,7 +469,7 @@
           <div class="relative">
             <span class="material-symbols-outlined text-[16px] text-outline absolute left-2.5 top-1/2 -translate-y-1/2">search</span>
             <input id="stock-search" type="text" placeholder="搜索代码/简称/BK板块，回车直达"
-              class="w-full h-8 pl-8 pr-2.5 text-[12px] bg-surface-container-lowest border border-outline-variant rounded-lg text-on-surface placeholder:text-outline focus:outline-none focus:border-primary-container focus:ring-2 focus:ring-primary-container/15" />
+              class="w-full h-10 lg:h-8 pl-8 pr-2.5 text-[12px] bg-surface-container-lowest border border-outline-variant rounded-lg text-on-surface placeholder:text-outline focus:outline-none focus:border-primary-container focus:ring-2 focus:ring-primary-container/15" />
           </div>
         </div>
         <div id="sidebar-list-header" class="grid grid-cols-12 px-3 py-2 bg-surface-container-low/70 border-b border-outline-variant text-[11px] font-semibold text-on-surface-variant shrink-0">
@@ -414,7 +477,7 @@
           <div class="col-span-4 text-right" id="sidebar-col2-label">最新价</div>
           <div class="col-span-3 text-right" id="sidebar-col3-label">涨跌幅</div>
         </div>
-        <div id="stock-list" class="flex-1 min-h-0 divide-y divide-outline-variant/60 max-h-[320px] lg:max-h-none overflow-y-auto">
+        <div id="stock-list" class="flex-1 min-h-0 divide-y divide-outline-variant/60 overflow-y-auto overscroll-contain">
           <div class="p-6 text-center text-xs text-on-surface-variant">加载列表中...</div>
         </div>
         <div id="sidebar-list-footer" class="hidden shrink-0 border-t border-outline-variant bg-surface-container-low/50 px-3 py-2 text-[11px] text-on-surface-variant flex items-center justify-between gap-2"></div>
@@ -436,14 +499,14 @@
               <span class="hidden px-2 py-0.5 rounded bg-primary-fixed text-on-primary-fixed-variant text-[11px] font-medium" id="quote-industry"></span>
             </div>
             <div class="flex items-baseline gap-3 mt-1">
-              <span class="font-mono text-[26px] font-semibold tabular-nums text-on-surface" id="quote-price">--</span>
+              <span class="font-mono text-[30px] sm:text-[26px] font-semibold tabular-nums text-on-surface" id="quote-price">--</span>
               <span class="font-mono text-[14px] font-medium tabular-nums text-on-surface-variant" id="quote-change">--</span>
             </div>
           </div>
 
           <!-- Intraday Stats & Actions -->
-          <div class="flex flex-wrap items-center gap-4">
-            <div class="grid grid-cols-4 gap-x-5 gap-y-1.5 text-[12px]">
+          <div class="w-full sm:w-auto flex flex-wrap items-center gap-4">
+            <div class="w-full sm:w-auto grid grid-cols-3 sm:grid-cols-4 gap-x-4 sm:gap-x-5 gap-y-2 sm:gap-y-1.5 text-[13px] sm:text-[12px] pt-3 sm:pt-0 border-t sm:border-t-0 border-outline-variant">
               <div>
                 <span class="block text-[11px] text-on-surface-variant">今开</span>
                 <span class="font-mono font-medium tabular-nums" id="quote-open">-</span>
@@ -468,15 +531,15 @@
                 <span class="block text-[11px] text-on-surface-variant">成交额</span>
                 <span class="font-mono font-medium tabular-nums" id="quote-amount">-</span>
               </div>
-              <div class="col-span-2">
+              <div class="col-span-3 sm:col-span-2">
                 <span class="block text-[11px] text-on-surface-variant">数据源 / 更新时间</span>
-                <span class="font-mono text-[11px] text-on-surface truncate block max-w-[170px]" id="quote-source">-</span>
+                <span class="font-mono text-[11px] text-on-surface truncate block max-w-full sm:max-w-[170px]" id="quote-source">-</span>
               </div>
             </div>
 
-            <div class="flex items-center gap-2">
+            <div class="w-full sm:w-auto flex items-center gap-2">
               <button onclick="syncCurrentSymbolKline()" id="btn-sync-kline" type="button"
-                class="h-8 px-3 rounded-lg bg-primary-container hover:bg-primary text-on-primary text-[12px] font-medium flex items-center gap-1.5 active:scale-[0.98] transition shadow-sm">
+                class="w-full sm:w-auto justify-center h-11 sm:h-8 px-3 rounded-xl sm:rounded-lg bg-primary-container hover:bg-primary text-on-primary text-[12px] font-medium flex items-center gap-1.5 active:scale-[0.98] transition shadow-sm">
                 <span class="material-symbols-outlined text-[15px]">sync</span>
                 <span id="btn-sync-kline-label">同步最新K线</span>
               </button>
@@ -489,16 +552,18 @@
       <!-- 2. TradingView Lightweight Charts K-Line Card -->
       <section class="bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm p-4 flex flex-col gap-3">
         <!-- Toolbar -->
-        <div class="flex flex-wrap items-center justify-between gap-2.5 pb-3 border-b border-outline-variant">
-          <div class="flex flex-wrap items-center gap-2.5">
+        <div class="flex flex-col lg:flex-row lg:flex-wrap lg:items-center justify-between gap-2.5 pb-3 border-b border-outline-variant">
+          <div class="flex flex-col lg:flex-row lg:flex-wrap lg:items-center gap-2.5 min-w-0">
             <!-- Period Tabs -->
-            <div class="inline-flex items-center bg-surface-container-low p-0.5 rounded-lg border border-outline-variant">
+            <div class="flex lg:inline-flex items-center bg-surface-container-low p-0.5 rounded-lg border border-outline-variant [&>button]:flex-1 lg:[&>button]:flex-none [&>button]:py-1.5 lg:[&>button]:py-1">
               <button type="button" data-period="intraday" onclick="setKlinePeriod('intraday')" class="period-tab px-2.5 py-1 rounded text-[12px] font-medium text-on-surface-variant hover:text-on-surface">分时</button>
               <button type="button" data-period="1d" onclick="setKlinePeriod('1d')" class="period-tab px-2.5 py-1 rounded text-[12px] font-semibold bg-surface-container-lowest text-primary shadow-sm">日线</button>
               <button type="button" data-period="1w" onclick="setKlinePeriod('1w')" class="period-tab px-2.5 py-1 rounded text-[12px] font-medium text-on-surface-variant hover:text-on-surface">周线</button>
               <button type="button" data-period="1M" onclick="setKlinePeriod('1M')" class="period-tab px-2.5 py-1 rounded text-[12px] font-medium text-on-surface-variant hover:text-on-surface">月线</button>
             </div>
 
+            <!-- Secondary controls: horizontal scroll row on mobile -->
+            <div class="scroll-row no-scrollbar flex items-center gap-2 overflow-x-auto -mx-4 px-4 sm:mx-0 sm:px-0 lg:flex-wrap lg:overflow-visible lg:gap-2.5">
             <!-- Intraday Date Controls (shown only in intraday mode) -->
             <div id="intraday-controls" class="hidden flex flex-wrap items-center gap-2">
               <div class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-surface-container-low border border-outline-variant">
@@ -550,9 +615,10 @@
               <button type="button" data-sub="kdj" onclick="setSubIndicator('kdj')" class="sub-pill px-2 py-1 rounded text-[11px] font-medium text-on-surface-variant hover:text-on-surface">KDJ</button>
               <button type="button" data-sub="rsi" onclick="setSubIndicator('rsi')" class="sub-pill px-2 py-1 rounded text-[11px] font-medium text-on-surface-variant hover:text-on-surface">RSI</button>
             </div>
+            </div>
           </div>
 
-          <div class="flex items-center gap-2">
+          <div class="scroll-row no-scrollbar flex items-center gap-2 overflow-x-auto -mx-4 px-4 sm:mx-0 sm:px-0 lg:overflow-visible">
             <!-- Date Window Quick Zoom -->
             <div id="kline-window-group" class="inline-flex items-center bg-surface-container-low p-0.5 rounded-lg border border-outline-variant">
               <button type="button" data-window="3m" onclick="setChartWindow('3m')" class="window-pill px-2 py-1 rounded text-[11px] font-medium text-on-surface-variant hover:text-on-surface">近3月</button>
@@ -574,10 +640,10 @@
         </div>
 
         <!-- Chart Container with Floating Legend, Empty State & Optional CYQ Side Panel -->
-        <div class="relative w-full h-[440px] bg-surface-container-lowest rounded-lg border border-outline-variant/70 overflow-hidden flex">
+        <div class="relative w-full h-[400px] sm:h-[440px] bg-surface-container-lowest rounded-lg border border-outline-variant/70 overflow-hidden flex">
           <div class="relative flex-1 min-w-0 h-full">
             <!-- Floating OHLCV + MA Crosshair Legend -->
-            <div id="chart-legend" class="pointer-events-none absolute top-2.5 left-3 z-20 max-w-[calc(100%-84px)] bg-surface-container-lowest/90 backdrop-blur-sm border border-outline-variant/80 rounded-lg px-3 py-1.5 shadow-sm flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] tabular-nums">
+            <div id="chart-legend" class="pointer-events-none absolute top-2 left-2 sm:top-2.5 sm:left-3 z-20 max-w-[calc(100%-72px)] sm:max-w-[calc(100%-84px)] bg-surface-container-lowest/90 backdrop-blur-sm border border-outline-variant/80 rounded-lg px-2 sm:px-3 py-1 sm:py-1.5 shadow-sm flex flex-wrap items-center gap-x-2 sm:gap-x-3 gap-y-0.5 sm:gap-y-1 font-mono text-[10px] sm:text-[11px] tabular-nums">
               <span class="text-on-surface-variant">悬停 K 线查看 OHLCV 与均线数值</span>
             </div>
 
@@ -598,10 +664,16 @@
           </div>
 
           <!-- Optional Right-Side CYQ Chip Distribution Panel (Individual Stocks, Daily K-Line) -->
-          <aside id="cyq-panel" class="hidden w-[256px] shrink-0 h-full border-l border-outline-variant/80 bg-surface-container-lowest flex flex-col">
-            <div class="px-3 py-1.5 border-b border-outline-variant/70 flex items-center justify-between gap-2 text-[11px]">
+          <aside id="cyq-panel" class="hidden absolute inset-y-0 right-0 z-[25] w-[176px] shadow-xl bg-surface-container-lowest/95 backdrop-blur-sm sm:static sm:z-auto sm:w-[256px] sm:shadow-none sm:bg-surface-container-lowest sm:backdrop-blur-none shrink-0 h-full border-l border-outline-variant/80 flex flex-col">
+            <div class="px-2.5 sm:px-3 py-1.5 border-b border-outline-variant/70 flex items-center justify-between gap-1.5 text-[11px]">
               <span class="font-semibold text-on-surface">筹码分布</span>
-              <span id="cyq-date-label" class="font-mono text-on-surface-variant tabular-nums">--</span>
+              <div class="flex items-center gap-1">
+                <span id="cyq-date-label" class="font-mono text-on-surface-variant tabular-nums">--</span>
+                <button type="button" onclick="toggleCyqPanel()" aria-label="关闭筹码面板"
+                  class="sm:hidden w-6 h-6 -mr-1 rounded-full flex items-center justify-center text-on-surface-variant active:bg-surface-container-low">
+                  <span class="material-symbols-outlined text-[15px]">close</span>
+                </button>
+              </div>
             </div>
             <div class="relative flex-1 min-h-0 bg-surface-container-lowest">
               <canvas id="cyq-canvas" class="w-full h-full block"></canvas>
@@ -614,7 +686,7 @@
                 暂无筹码数据
               </div>
             </div>
-            <div class="shrink-0 border-t border-outline-variant/80 bg-surface-container-low/40 px-3 py-2 text-[11px] font-mono tabular-nums space-y-1.5">
+            <div class="shrink-0 border-t border-outline-variant/80 bg-surface-container-low/40 px-2.5 sm:px-3 py-2 text-[10px] sm:text-[11px] font-mono tabular-nums space-y-1 sm:space-y-1.5">
               <div>
                 <div class="flex items-center justify-between">
                   <span class="font-sans text-on-surface-variant">获利比例</span>
@@ -695,25 +767,33 @@
       <section class="grid grid-cols-1 gap-4">
         <!-- Industry & Concept Boards (shown in stock mode) -->
         <div id="boards-card" class="bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm overflow-hidden">
-          <div class="px-4 py-3 border-b border-outline-variant flex flex-wrap items-center justify-between gap-2">
-            <div class="flex items-center gap-2">
-              <span class="material-symbols-outlined text-primary-container text-[17px]">category</span>
-              <h3 class="text-[14px] font-semibold text-on-surface">行业与概念板块</h3>
+          <div class="px-4 py-3 border-b border-outline-variant flex flex-wrap items-center justify-between gap-2.5">
+            <div class="w-full sm:w-auto flex items-center justify-between sm:justify-start gap-2">
+              <div class="flex items-center gap-2">
+                <span class="material-symbols-outlined text-primary-container text-[17px]">category</span>
+                <h3 class="text-[14px] font-semibold text-on-surface">行业与概念板块</h3>
+              </div>
               <div class="inline-flex rounded-md bg-surface-container-low p-0.5 text-[11px]">
-                <button type="button" onclick="setBoardFilter('')" id="bf-all" class="px-2 py-0.5 rounded bg-surface-container-lowest text-primary font-semibold shadow-sm">全部</button>
-                <button type="button" onclick="setBoardFilter('industry')" id="bf-industry" class="px-2 py-0.5 rounded text-on-surface-variant hover:text-on-surface">行业</button>
-                <button type="button" onclick="setBoardFilter('concept')" id="bf-concept" class="px-2 py-0.5 rounded text-on-surface-variant hover:text-on-surface">概念</button>
+                <button type="button" onclick="setBoardFilter('')" id="bf-all" class="px-2.5 sm:px-2 py-1 sm:py-0.5 rounded bg-surface-container-lowest text-primary font-semibold shadow-sm">全部</button>
+                <button type="button" onclick="setBoardFilter('industry')" id="bf-industry" class="px-2.5 sm:px-2 py-1 sm:py-0.5 rounded text-on-surface-variant hover:text-on-surface">行业</button>
+                <button type="button" onclick="setBoardFilter('concept')" id="bf-concept" class="px-2.5 sm:px-2 py-1 sm:py-0.5 rounded text-on-surface-variant hover:text-on-surface">概念</button>
               </div>
             </div>
-            <div class="flex items-center gap-2">
+            <div class="w-full sm:w-auto flex flex-wrap items-center gap-2">
               <input id="board-search" type="text" placeholder="搜板块..." oninput="scheduleBoardSearch()"
-                class="w-24 sm:w-32 px-2 py-1 text-[11px] bg-surface-container-low border border-outline-variant rounded-md focus:outline-none focus:border-primary" />
-              <button type="button" onclick="quickSyncBoards()" class="text-[11px] text-primary hover:underline font-medium">同步板块</button>
-              <button type="button" onclick="quickSyncBoardKlines()" class="text-[11px] text-primary hover:underline font-medium">同步板块K线</button>
-              <button type="button" onclick="quickSyncBoardMembers()" class="text-[11px] text-on-surface-variant hover:text-primary font-medium">同步成分股</button>
+                class="flex-1 sm:flex-none sm:w-32 h-9 sm:h-auto px-2.5 sm:px-2 py-1 text-[11px] bg-surface-container-low border border-outline-variant rounded-lg sm:rounded-md focus:outline-none focus:border-primary" />
+              <div class="flex items-center gap-2.5 shrink-0">
+                <button type="button" onclick="quickSyncBoards()" class="text-[11px] text-primary hover:underline font-medium">同步板块</button>
+                <button type="button" onclick="quickSyncBoardKlines()" class="text-[11px] text-primary hover:underline font-medium">同步板块K线</button>
+                <button type="button" onclick="quickSyncBoardMembers()" class="text-[11px] text-on-surface-variant hover:text-primary font-medium">同步成分股</button>
+              </div>
             </div>
           </div>
-          <div class="overflow-x-auto max-h-64">
+          <!-- Mobile: boards list -->
+          <div id="boards-list" class="md:hidden divide-y divide-outline-variant/60 max-h-[360px] overflow-y-auto">
+            <div class="py-6 text-center text-[12px] text-on-surface-variant">暂无板块数据</div>
+          </div>
+          <div class="hidden md:block overflow-x-auto max-h-64">
             <table class="w-full text-left border-collapse text-[12px]">
               <thead class="sticky top-0 bg-surface-container-low text-[11px] font-semibold text-on-surface-variant border-b border-outline-variant">
                 <tr>
@@ -734,7 +814,7 @@
 
         <!-- Board Constituent Stocks List (shown in industry/concept board mode) -->
         <div id="board-members-card" class="hidden bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm overflow-hidden">
-          <div class="px-4 py-3 border-b border-outline-variant flex flex-wrap items-center justify-between gap-2">
+          <div class="px-4 py-3 border-b border-outline-variant flex flex-wrap items-center justify-between gap-2.5">
             <div class="flex flex-wrap items-center gap-2 min-w-0">
               <span class="material-symbols-outlined text-primary-container text-[17px]">format_list_bulleted</span>
               <h3 class="text-[14px] font-semibold text-on-surface truncate" id="board-members-title">成分股列表</h3>
@@ -744,14 +824,20 @@
               <button type="button" id="btn-back-to-boards-list" onclick="returnToBoardsList()"
                 class="hidden px-2 py-0.5 rounded-md bg-surface-container-low text-on-surface-variant hover:text-on-surface text-[11px] font-medium transition">返回板块列表</button>
             </div>
-            <div class="flex items-center gap-2">
+            <div class="w-full sm:w-auto flex flex-wrap items-center gap-2">
               <input id="board-members-search" type="text" placeholder="搜成分股..." oninput="renderBoardMembersTable()"
-                class="w-28 sm:w-36 px-2 py-1 text-[11px] bg-surface-container-low border border-outline-variant rounded-md focus:outline-none focus:border-primary" />
-              <button type="button" onclick="syncActiveBoardMembers()" class="text-[11px] text-primary hover:underline font-medium">同步成分股</button>
-              <button type="button" onclick="quickSyncBoardKlines()" class="text-[11px] text-on-surface-variant hover:text-primary font-medium">同步板块K线</button>
+                class="flex-1 sm:flex-none sm:w-36 h-9 sm:h-auto px-2.5 sm:px-2 py-1 text-[11px] bg-surface-container-low border border-outline-variant rounded-lg sm:rounded-md focus:outline-none focus:border-primary" />
+              <div class="flex items-center gap-2.5 shrink-0">
+                <button type="button" onclick="syncActiveBoardMembers()" class="text-[11px] text-primary hover:underline font-medium">同步成分股</button>
+                <button type="button" onclick="quickSyncBoardKlines()" class="text-[11px] text-on-surface-variant hover:text-primary font-medium">同步板块K线</button>
+              </div>
             </div>
           </div>
-          <div class="overflow-x-auto max-h-80">
+          <!-- Mobile: board members list -->
+          <div id="board-members-list" class="md:hidden divide-y divide-outline-variant/60 max-h-[380px] overflow-y-auto">
+            <div class="py-6 text-center text-[12px] text-on-surface-variant">请点击顶部选择板块查看成分股</div>
+          </div>
+          <div class="hidden md:block overflow-x-auto max-h-80">
             <table class="w-full text-left border-collapse text-[12px]">
               <thead class="sticky top-0 bg-surface-container-low text-[11px] font-semibold text-on-surface-variant border-b border-outline-variant">
                 <tr>
@@ -905,8 +991,36 @@
     const escapeHtml = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
     // ==================== NAVIGATION ====================
+    function updateMobileSymbolHeader(name, code) {
+      const nameEl = document.getElementById('mobile-symbol-name');
+      const codeEl = document.getElementById('mobile-symbol-code');
+      if (nameEl) nameEl.textContent = name || code || '-';
+      if (codeEl) codeEl.textContent = code || '';
+    }
+
+    function openStockSheet() {
+      const sheet = document.getElementById('stock-sheet');
+      if (!sheet) return;
+      sheet.classList.remove('hidden');
+      if (document.body && document.body.classList) {
+        document.body.classList.add('sheet-open');
+      }
+    }
+
+    function closeStockSheet() {
+      const sheet = document.getElementById('stock-sheet');
+      if (sheet) sheet.classList.add('hidden');
+      if (document.body && document.body.classList) {
+        document.body.classList.remove('sheet-open');
+      }
+    }
+
     function switchPage(page) {
       state.page = page;
+      if (document.body && document.body.dataset) {
+        document.body.dataset.page = page;
+      }
+      closeStockSheet();
       document.getElementById('view-scraping').classList.toggle('hidden', page !== 'scraping');
       document.getElementById('view-kline').classList.toggle('hidden', page !== 'kline');
 
@@ -916,6 +1030,13 @@
       const inactiveCls = 'px-3 py-1 rounded-md text-[13px] font-medium transition-all flex items-center gap-1.5 text-on-surface-variant hover:text-on-surface';
       navScraping.className = page === 'scraping' ? activeCls : inactiveCls;
       navKline.className = page === 'kline' ? activeCls : inactiveCls;
+
+      const mnavScraping = document.getElementById('mnav-scraping');
+      const mnavKline = document.getElementById('mnav-kline');
+      const mActiveCls = 'mnav-btn my-2 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors bg-primary-fixed text-primary';
+      const mInactiveCls = 'mnav-btn my-2 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors text-on-surface-variant';
+      if (mnavScraping) mnavScraping.className = page === 'scraping' ? mActiveCls : mInactiveCls;
+      if (mnavKline) mnavKline.className = page === 'kline' ? mActiveCls : mInactiveCls;
 
       if (page === 'kline') {
         initTVChart();
@@ -1040,8 +1161,10 @@
       const list = sortRows(tableCache.providers, 'providers');
       updateSortIcons('providers');
       const tbody = document.getElementById('providers-tbody');
+      const mobileList = document.getElementById('providers-list');
       if (!list.length) {
         tbody.innerHTML = '<tr><td colspan="5" class="py-6 text-center text-on-surface-variant text-xs">暂无数据源注册</td></tr>';
+        if (mobileList) mobileList.innerHTML = '<div class="py-6 text-center text-on-surface-variant text-xs">暂无数据源注册</div>';
         return;
       }
       tbody.innerHTML = list.map(p => {
@@ -1074,6 +1197,41 @@
           </tr>
         `;
       }).join('');
+
+      if (mobileList) {
+        mobileList.innerHTML = list.map(p => {
+          const isHealthy = p.state === 'healthy';
+          const total = Number(p.total_requests || 0);
+          const ok = Number(p.success_count || 0);
+          const fail = Number(p.failure_count || 0);
+          const rate = total > 0 ? ((ok / total) * 100) : null;
+          const dotCls = isHealthy ? 'bg-secondary' : 'bg-up';
+          const pillHtml = !isHealthy
+            ? `<span class="px-2 py-0.5 rounded-md bg-up-bg text-up font-mono text-[11px] font-medium whitespace-nowrap">熔断 ${p.cooldown_remaining_sec || 0}s</span>`
+            : rate !== null
+              ? `<span class="px-2 py-0.5 rounded-md ${rate >= 95 ? 'bg-secondary-container text-on-secondary-container' : 'bg-tertiary-fixed text-on-tertiary-fixed-variant'} font-mono text-[11px] font-medium tabular-nums">${rate.toFixed(1)}%</span>`
+              : `<span class="px-2 py-0.5 rounded-md bg-secondary-container text-on-secondary-container font-mono text-[11px] font-medium">健康</span>`;
+          const capCount = Object.values(p.capabilities || {}).filter(Boolean).length;
+          const subLine = p.last_error
+            ? `<div class="text-[11px] font-mono text-up truncate mt-0.5">${escapeHtml(p.last_error)}</div>`
+            : `<div class="text-[11px] font-mono text-on-surface-variant mt-0.5">${escapeHtml(p.name)} · ${capCount} 项能力</div>`;
+          return `
+            <div class="px-4 py-3 flex items-center justify-between gap-3">
+              <div class="flex items-start gap-2.5 min-w-0">
+                <span class="w-2 h-2 rounded-full mt-1.5 shrink-0 ${dotCls}"></span>
+                <div class="min-w-0">
+                  <div class="text-[14px] font-medium text-on-surface truncate">${PROVIDER_LABELS[p.name] || escapeHtml(p.name)}</div>
+                  ${subLine}
+                </div>
+              </div>
+              <div class="flex items-center gap-2 shrink-0">
+                <span class="font-mono text-[11px] tabular-nums text-on-surface-variant">${fmtInt(total)}<span class="mx-0.5">/</span><span class="${fail > 0 ? 'text-up font-semibold' : ''}">${fmtInt(fail)}</span></span>
+                ${pillHtml}
+              </div>
+            </div>
+          `;
+        }).join('');
+      }
     }
 
     async function loadProviders() {
@@ -1087,6 +1245,8 @@
         renderProvidersTable();
       } catch (err) {
         document.getElementById('providers-tbody').innerHTML = `<tr><td colspan="5" class="py-6 text-center text-up text-xs">加载失败: ${escapeHtml(err.message)}</td></tr>`;
+        const mobileList = document.getElementById('providers-list');
+        if (mobileList) mobileList.innerHTML = `<div class="py-6 text-center text-up text-xs">加载失败: ${escapeHtml(err.message)}</div>`;
       }
     }
 
@@ -1095,8 +1255,8 @@
       document.querySelectorAll('.sync-action-btn').forEach(btn => {
         const active = btn.dataset.action === action;
         btn.className = active
-          ? 'sync-action-btn py-1.5 px-2 rounded-md text-[12px] font-semibold bg-surface-container-lowest text-primary shadow-sm transition-all'
-          : 'sync-action-btn py-1.5 px-2 rounded-md text-[12px] font-medium text-on-surface-variant hover:text-on-surface transition-all';
+          ? 'sync-action-btn py-2 sm:py-1.5 px-2 rounded-md text-[12px] font-semibold bg-surface-container-lowest text-primary shadow-sm transition-all'
+          : 'sync-action-btn py-2 sm:py-1.5 px-2 rounded-md text-[12px] font-medium text-on-surface-variant hover:text-on-surface transition-all';
       });
       const needsSymbols = action === 'kline' || action === 'intraday';
       const needsKline = action === 'kline' || action === 'board_kline';
@@ -1202,6 +1362,8 @@
         renderJobs();
       } catch (err) {
         document.getElementById('jobs-tbody').innerHTML = `<tr><td colspan="7" class="py-6 text-center text-up">加载任务日志失败: ${escapeHtml(err.message)}</td></tr>`;
+        const mobileCards = document.getElementById('jobs-cards');
+        if (mobileCards) mobileCards.innerHTML = `<div class="py-6 text-center text-up text-[12px]">加载任务日志失败: ${escapeHtml(err.message)}</div>`;
       }
     }
 
@@ -1210,8 +1372,8 @@
       document.querySelectorAll('.job-filter-btn').forEach(btn => {
         const active = btn.dataset.filter === f;
         btn.className = active
-          ? 'job-filter-btn px-2.5 py-1 rounded bg-surface-container-lowest text-primary font-semibold shadow-sm'
-          : 'job-filter-btn px-2.5 py-1 rounded text-on-surface-variant hover:text-on-surface';
+          ? 'job-filter-btn px-2.5 py-1.5 sm:py-1 rounded bg-surface-container-lowest text-primary font-semibold shadow-sm'
+          : 'job-filter-btn px-2.5 py-1.5 sm:py-1 rounded text-on-surface-variant hover:text-on-surface';
       });
       renderJobs();
     }
@@ -1245,22 +1407,38 @@
       });
       updateSortIcons('jobs');
       const tbody = document.getElementById('jobs-tbody');
+      const mobileCards = document.getElementById('jobs-cards');
       if (!sortedJobs.length) {
         tbody.innerHTML = '<tr><td colspan="7" class="py-8 text-center text-on-surface-variant">暂无匹配的同步任务记录</td></tr>';
+        if (mobileCards) mobileCards.innerHTML = '<div class="py-8 text-center text-on-surface-variant text-[12px]">暂无匹配的同步任务记录</div>';
         return;
       }
 
-      tbody.innerHTML = sortedJobs.map(j => {
+      const JOB_TYPE_LABELS = {
+        kline: 'K线同步',
+        intraday: '分时同步',
+        board_kline: '板块K线',
+        stock_list: '股票列表',
+        boards: '行业/概念板块',
+        board_members: '板块成分股'
+      };
+
+      const rowsData = sortedJobs.map(j => {
         const st = (j.status || '').toLowerCase();
         let badge = `<span class="px-2 py-0.5 rounded bg-surface-container-low text-on-surface-variant font-mono text-[11px]">${escapeHtml(j.status)}</span>`;
+        let barColor = 'bg-outline';
         if (st === 'completed' || st === 'success') {
           badge = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-secondary-container text-on-secondary-container font-mono text-[11px] font-medium"><span class="w-1.5 h-1.5 rounded-full bg-secondary"></span>已完成</span>`;
+          barColor = 'bg-secondary';
         } else if (st === 'running') {
           badge = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-primary-fixed text-primary font-mono text-[11px] font-medium"><span class="w-1.5 h-1.5 rounded-full bg-primary animate-pulse"></span>运行中</span>`;
+          barColor = 'bg-primary-container';
         } else if (st === 'partial') {
           badge = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-tertiary-fixed text-on-tertiary-fixed-variant font-mono text-[11px] font-medium"><span class="w-1.5 h-1.5 rounded-full bg-tertiary"></span>部分成功</span>`;
+          barColor = 'bg-tertiary';
         } else if (st === 'failed') {
           badge = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-up-bg text-up font-mono text-[11px] font-medium"><span class="w-1.5 h-1.5 rounded-full bg-up"></span>失败</span>`;
+          barColor = 'bg-up';
         }
 
         let durationStr = '-';
@@ -1270,8 +1448,10 @@
         }
 
         const createdShort = j.created_at ? String(j.created_at).replace('T', ' ').slice(0, 19) : '-';
+        return { j, st, badge, barColor, durationStr, createdShort };
+      });
 
-        return `
+      tbody.innerHTML = rowsData.map(({ j, badge, durationStr, createdShort }) => `
           <tr class="hover:bg-surface-container-low/50 transition-colors">
             <td class="py-2.5 px-4 font-mono text-on-surface font-medium">${escapeHtml(j.job_id)}</td>
             <td class="py-2.5 px-3 font-mono text-on-surface-variant">${escapeHtml(j.job_type)}</td>
@@ -1284,8 +1464,37 @@
             <td class="py-2.5 px-3 text-right font-mono tabular-nums text-on-surface-variant">${durationStr}</td>
             <td class="py-2.5 px-4 text-right font-mono tabular-nums text-on-surface-variant">${escapeHtml(createdShort)}</td>
           </tr>
-        `;
-      }).join('');
+        `).join('');
+
+      if (mobileCards) {
+        mobileCards.innerHTML = rowsData.map(({ j, st, badge, barColor, durationStr, createdShort }) => {
+          const total = Number(j.total_items || 0);
+          const done = Number(j.completed_items || 0);
+          const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : (st === 'running' ? 35 : 0);
+          const typeLabel = JOB_TYPE_LABELS[j.job_type] || j.job_type;
+          const timeCompact = createdShort.length >= 16 ? createdShort.slice(5, 19) : createdShort;
+          return `
+            <div class="rounded-xl border border-outline-variant bg-surface-container-lowest p-3.5 space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[13px] font-semibold text-on-surface truncate">${escapeHtml(typeLabel)}</span>
+                ${badge}
+              </div>
+              ${(st === 'running' || total > 0) ? `
+              <div class="h-1.5 w-full rounded-full bg-surface-container-low overflow-hidden">
+                <div class="h-full rounded-full ${barColor} transition-all" style="width: ${pct}%"></div>
+              </div>` : ''}
+              <div class="flex items-center justify-between gap-2 font-mono text-[11px] tabular-nums text-on-surface-variant">
+                <span class="truncate">#${escapeHtml(j.job_id)} · ${fmtInt(j.completed_items)}/${fmtInt(j.total_items)}${j.failed_items > 0 ? ` <span class="text-up">(失${j.failed_items})</span>` : ''}</span>
+                <span class="shrink-0 font-medium text-on-surface">${durationStr}</span>
+              </div>
+              <div class="flex items-center justify-between gap-2 text-[11px] text-on-surface-variant">
+                <span class="truncate font-mono">${escapeHtml(j.message || '-')}</span>
+                <span class="shrink-0 font-mono tabular-nums">${escapeHtml(timeCompact)}</span>
+              </div>
+            </div>
+          `;
+        }).join('');
+      }
     }
 
     // ==================== PAGE 2: K-LINE & TRADINGVIEW ====================
@@ -1784,7 +1993,7 @@
       };
       return `
         <button type="button" onclick='selectBoard(${escapeHtml(JSON.stringify(b.board_code))}, ${escapeHtml(JSON.stringify(meta))})'
-          class="w-full grid grid-cols-12 items-center px-3 py-2.5 text-left transition-colors border-l-2 ${active ? 'bg-primary-fixed/45 border-primary' : 'hover:bg-surface-container-low/70 border-transparent'}">
+          class="w-full grid grid-cols-12 items-center px-3 py-3 lg:py-2.5 text-left transition-colors border-l-2 ${active ? 'bg-primary-fixed/45 border-primary' : 'hover:bg-surface-container-low/70 border-transparent'}">
           <div class="col-span-5 min-w-0 pr-1">
             <div class="text-[13px] ${active ? 'font-semibold' : 'font-medium'} text-on-surface truncate">${escapeHtml(b.board_name)}</div>
             <div class="font-mono text-[11px] text-on-surface-variant tabular-nums truncate">${escapeHtml(b.board_code)}</div>
@@ -1850,7 +2059,7 @@
       const clr = latestPct != null ? pctColorClass(latestPct) : 'text-on-surface-variant';
       return `
         <button type="button" onclick='selectSymbol(${JSON.stringify(s.symbol)}, ${JSON.stringify(s)})'
-          class="w-full grid grid-cols-12 items-center px-3 py-2.5 text-left transition-colors border-l-2 ${active ? 'bg-primary-fixed/45 border-primary' : 'hover:bg-surface-container-low/70 border-transparent'}">
+          class="w-full grid grid-cols-12 items-center px-3 py-3 lg:py-2.5 text-left transition-colors border-l-2 ${active ? 'bg-primary-fixed/45 border-primary' : 'hover:bg-surface-container-low/70 border-transparent'}">
           <div class="col-span-5 min-w-0 pr-1">
             <div class="text-[13px] ${active ? 'font-semibold' : 'font-medium'} text-on-surface truncate">${escapeHtml(s.name || s.symbol)}</div>
             <div class="font-mono text-[11px] text-on-surface-variant tabular-nums truncate">${escapeHtml(s.symbol)}</div>
@@ -1886,6 +2095,7 @@
     }
 
     async function selectSymbol(symbol, meta = null) {
+      closeStockSheet();
       state.currentSymbol = symbol;
       if (meta) {
         state.currentStockMeta = meta;
@@ -2225,8 +2435,10 @@
       // Update basic header immediately
       const meta = state.currentStockMeta || {};
       const rt = isBoard ? null : state.realtimeMap[sym];
-      document.getElementById('quote-name').textContent = (rt && rt.name) || meta.name || sym;
+      const displayName = (rt && rt.name) || meta.name || sym;
+      document.getElementById('quote-name').textContent = displayName;
       document.getElementById('quote-symbol').textContent = sym;
+      updateMobileSymbolHeader(displayName, sym);
       document.getElementById('quote-market').textContent = marketName(sym, meta.market);
       const indEl = document.getElementById('quote-industry');
       if (meta.industry && !isBoard) {
@@ -2314,6 +2526,9 @@
       syncCyqControlsVisibility();
       if (state.cyqVisible) {
         await loadCyqData();
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => renderCyqCanvas());
+        }
       }
     }
 
@@ -2568,7 +2783,7 @@
       const src = rt || lastBar;
       if (!src) {
         priceEl.textContent = '--';
-        priceEl.className = 'font-mono text-[26px] font-semibold tabular-nums text-on-surface';
+        priceEl.className = 'font-mono text-[30px] sm:text-[26px] font-semibold tabular-nums text-on-surface';
         chgEl.textContent = '--';
         chgEl.className = 'font-mono text-[14px] font-medium tabular-nums text-on-surface-variant';
         ['quote-open', 'quote-high', 'quote-low', 'quote-prev', 'quote-volume', 'quote-amount', 'quote-source'].forEach(id => {
@@ -2585,7 +2800,7 @@
 
       const isBoard = isBoardSymbol(state.currentSymbol);
       priceEl.textContent = isBoard ? fmtNum(price) : `¥${fmtNum(price)}`;
-      priceEl.className = `font-mono text-[26px] font-semibold tabular-nums ${clr}`;
+      priceEl.className = `font-mono text-[30px] sm:text-[26px] font-semibold tabular-nums ${clr}`;
       chgEl.textContent = `${chgAmt != null ? (chgAmt > 0 ? '+' : '') + fmtNum(chgAmt) + ' ' : ''}(${fmtSignedPct(pct)})`;
       chgEl.className = `font-mono text-[14px] font-medium tabular-nums ${clr}`;
 
@@ -2933,8 +3148,8 @@
         if (!el) return;
         const active = (k === 'all' && val === '') || k === val;
         el.className = active
-          ? 'px-2 py-0.5 rounded bg-surface-container-lowest text-primary font-semibold shadow-sm'
-          : 'px-2 py-0.5 rounded text-on-surface-variant hover:text-on-surface';
+          ? 'px-2.5 sm:px-2 py-1 sm:py-0.5 rounded bg-surface-container-lowest text-primary font-semibold shadow-sm'
+          : 'px-2.5 sm:px-2 py-1 sm:py-0.5 rounded text-on-surface-variant hover:text-on-surface';
       });
       loadBoards();
     }
@@ -2942,6 +3157,7 @@
     function renderBoardsTable() {
       const boards = sortRows(tableCache.boards, 'boards');
       updateSortIcons('boards');
+      const mobileList = document.getElementById('boards-list');
       document.getElementById('boards-tbody').innerHTML = boards.length
         ? boards.map(b => {
             const isInd = b.board_type === 'industry';
@@ -2975,6 +3191,42 @@
             </tr>`;
           }).join('')
         : '<tr><td colspan="6" class="py-6 text-center text-on-surface-variant">暂无板块数据，点击右上角“同步板块”获取</td></tr>';
+
+      if (mobileList) {
+        mobileList.innerHTML = boards.length
+          ? boards.map(b => {
+              const isInd = b.board_type === 'industry';
+              const activeRow = b.board_code === state.currentSymbol;
+              const pctNum = b.pct_change != null ? Number(b.pct_change) : null;
+              const pillCls = pctNum == null || pctNum === 0
+                ? 'bg-surface-container-low text-on-surface-variant'
+                : (pctNum > 0 ? 'bg-up-bg text-up' : 'bg-down-bg text-down');
+              const badge = isInd
+                ? '<span class="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 text-[10px] font-medium">行业</span>'
+                : '<span class="px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 text-[10px] font-medium">概念</span>';
+              const meta = {
+                symbol: b.board_code,
+                name: b.board_name,
+                market: isInd ? 'INDUSTRY' : 'CONCEPT',
+                industry: isInd ? '行业板块' : '概念板块',
+                isBoard: true,
+                boardType: b.board_type
+              };
+              return `
+                <button type="button" onclick='selectBoard(${escapeHtml(JSON.stringify(b.board_code))}, ${escapeHtml(JSON.stringify(meta))})'
+                  class="w-full px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors ${activeRow ? 'bg-primary-fixed/40' : 'active:bg-surface-container-low'}">
+                  <div class="min-w-0">
+                    <div class="flex items-center gap-1.5">
+                      <span class="text-[14px] font-medium text-on-surface truncate">${escapeHtml(b.board_name)}</span>
+                      ${badge}
+                    </div>
+                    <div class="font-mono text-[11px] text-on-surface-variant mt-0.5 truncate">${escapeHtml(b.board_code)}${b.leading_stock ? ` · 领涨 ${escapeHtml(b.leading_stock)}` : ''}</div>
+                  </div>
+                  <span class="shrink-0 min-w-[68px] text-center px-2.5 py-1 rounded-lg font-mono text-[12px] font-semibold tabular-nums ${pillCls}">${fmtSignedPct(b.pct_change)}</span>
+                </button>`;
+            }).join('')
+          : '<div class="py-6 text-center text-[12px] text-on-surface-variant">暂无板块数据，点击“同步板块”获取</div>';
+      }
     }
 
     let boardSearchTimer = null;
@@ -3037,11 +3289,13 @@
 
     function renderBoardMembersTable() {
       const tbody = document.getElementById('board-members-tbody');
+      const mobileList = document.getElementById('board-members-list');
       const countEl = document.getElementById('board-members-count');
       if (!tbody) return;
       if (!state.activeBoardCode) {
         if (countEl) countEl.textContent = '0 只';
         tbody.innerHTML = '<tr><td colspan="5" class="py-6 text-center text-on-surface-variant">请从左侧选择一个板块查看成分股</td></tr>';
+        if (mobileList) mobileList.innerHTML = '<div class="py-6 text-center text-[12px] text-on-surface-variant">请点击顶部选择板块查看成分股</div>';
         return;
       }
       const q = (document.getElementById('board-members-search')?.value || '').trim().toLowerCase();
@@ -3067,6 +3321,11 @@
         tbody.innerHTML = raw.length
           ? '<tr><td colspan="5" class="py-6 text-center text-on-surface-variant">未找到匹配的成分股</td></tr>'
           : '<tr><td colspan="5" class="py-6 text-center text-on-surface-variant">暂无成分股，请点击右上角“同步成分股”获取</td></tr>';
+        if (mobileList) {
+          mobileList.innerHTML = raw.length
+            ? '<div class="py-6 text-center text-[12px] text-on-surface-variant">未找到匹配的成分股</div>'
+            : '<div class="py-6 text-center text-[12px] text-on-surface-variant">暂无成分股，请点击“同步成分股”获取</div>';
+        }
         return;
       }
       tbody.innerHTML = sorted.map(m => {
@@ -3094,6 +3353,37 @@
           </tr>
         `;
       }).join('');
+
+      if (mobileList) {
+        mobileList.innerHTML = sorted.map(m => {
+          const activeRow = m.symbol === state.currentSymbol;
+          const rt = state.realtimeMap[m.symbol];
+          const price = rt && rt.price != null ? rt.price : m.price;
+          const pct = rt && rt.pct_change != null ? rt.pct_change : m.pct_change;
+          const pctNum = pct != null ? Number(pct) : null;
+          const clr = pctColorClass(pct);
+          const pillCls = pctNum == null || pctNum === 0
+            ? 'bg-surface-container-low text-on-surface-variant'
+            : (pctNum > 0 ? 'bg-up-bg text-up' : 'bg-down-bg text-down');
+          const meta = {
+            symbol: m.symbol,
+            name: m.stock_name || m.symbol,
+            industry: m.industry || ''
+          };
+          return `
+            <button type="button" onclick='selectSymbol(${escapeHtml(JSON.stringify(m.symbol))}, ${escapeHtml(JSON.stringify(meta))})'
+              class="w-full px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors ${activeRow ? 'bg-primary-fixed/40' : 'active:bg-surface-container-low'}">
+              <div class="min-w-0">
+                <div class="text-[14px] font-medium text-on-surface truncate">${escapeHtml(m.stock_name || m.symbol)}</div>
+                <div class="font-mono text-[11px] text-on-surface-variant mt-0.5 truncate">${escapeHtml(m.symbol)}${m.industry ? ` · ${escapeHtml(m.industry)}` : ''}</div>
+              </div>
+              <div class="flex items-center gap-2.5 shrink-0">
+                <span class="font-mono text-[13px] font-semibold tabular-nums ${clr}">${price != null ? fmtNum(price) : '-'}</span>
+                <span class="min-w-[66px] text-center px-2 py-1 rounded-lg font-mono text-[12px] font-semibold tabular-nums ${pillCls}">${fmtSignedPct(pct)}</span>
+              </div>
+            </button>`;
+        }).join('');
+      }
     }
 
     async function loadBoardMembers(boardCode, boardName) {
@@ -3103,11 +3393,13 @@
       const title = document.getElementById('board-members-title');
       const countEl = document.getElementById('board-members-count');
       const tbody = document.getElementById('board-members-tbody');
+      const mobileList = document.getElementById('board-members-list');
       const searchEl = document.getElementById('board-members-search');
       if (searchEl) searchEl.value = '';
       if (title) title.textContent = `${state.activeBoardName} (${boardCode}) 成分股列表`;
       if (countEl) countEl.textContent = '加载中...';
       if (tbody) tbody.innerHTML = '<tr><td colspan="5" class="py-6 text-center text-on-surface-variant">正在加载成分股...</td></tr>';
+      if (mobileList) mobileList.innerHTML = '<div class="py-6 text-center text-[12px] text-on-surface-variant">正在加载成分股...</div>';
       try {
         const res = await fetch(`/api/boards/${encodeURIComponent(boardCode)}/members?limit=500`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -3263,6 +3555,11 @@
           }
         }
       }
+    });
+
+    // Close mobile stock sheet on Escape
+    window.addEventListener('keydown', e => {
+      if (e.key === 'Escape') closeStockSheet();
     });
 
     // Initial load
