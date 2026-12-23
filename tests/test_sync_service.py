@@ -2,6 +2,7 @@ import asyncio
 from datetime import UTC, date, datetime
 from unittest.mock import AsyncMock, patch
 
+import duckdb
 import httpx
 import pytest
 
@@ -534,9 +535,7 @@ async def test_sync_intraday_stops_flushing_after_storage_error(tmp_path):
     pq_store.save_intraday = failing_save
     try:
         with pytest.raises(OSError):
-            await service.sync_intraday(
-                symbols=[f"{i:06d}.SH" for i in range(50)], flush_batch_size=1
-            )
+            await service.sync_intraday(symbols=[f"{i:06d}.SH" for i in range(50)], flush_batch_size=1)
 
         # The first flush, then only the single retry by the final flush.
         assert len(writes) == 2
@@ -839,6 +838,7 @@ async def test_sync_board_klines_fails_when_no_ths_boards_can_be_loaded(tmp_path
 @pytest.mark.asyncio
 async def test_retry_failed_items_clamps_non_positive_max_attempts(tmp_path):
     """A caller passing max_attempts <= 0 must not silently treat every failure as capped."""
+
     async def fetch(symbol: str) -> list[IntradayBar]:
         raise ProviderError("THS request failed (502)")
 
@@ -857,15 +857,18 @@ async def test_retry_failed_items_clamps_non_positive_max_attempts(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_retry_failed_items_continues_when_sub_sync_raises(tmp_path):
-    """A raised sub-sync is logged with its group and counted as failed; later groups still run."""
+@pytest.mark.parametrize(
+    "error", [OSError("disk full"), ProviderError("All providers failed"), duckdb.Error("lock")]
+)
+async def test_retry_failed_items_continues_when_sub_sync_fails(tmp_path, error):
+    """An expected sub-sync failure is logged with its group and counted as failed; later groups still run."""
     _, db_store, service, _ = _intraday_service(tmp_path, lambda _s: None)
     try:
         db_store.record_sync_failure("board_members", "ths_881155", "502")
         db_store.record_sync_failure("intraday", "600519.SH", "502")
         db_store.record_sync_failure("unknown_job", "600519.SH", "502")
 
-        members = AsyncMock(side_effect=RuntimeError("storage exploded"))
+        members = AsyncMock(side_effect=error)
         intraday = AsyncMock(return_value={"job_id": "sub-intraday", "completed": 1, "failed": 0})
         service.sync_board_members = members  # type: ignore[method-assign]
         service.sync_intraday = intraday  # type: ignore[method-assign]
@@ -883,6 +886,29 @@ async def test_retry_failed_items_continues_when_sub_sync_raises(tmp_path):
         assert "board_members" in log_args
         skipped = [c.args for c in svc_logger.warning.call_args_list]
         assert any("unsupported job_type" in args[0] and "unknown_job" in args for args in skipped)
+    finally:
+        db_store.close()
+        await _aclose(service)
+
+
+@pytest.mark.asyncio
+async def test_retry_failed_items_propagates_unexpected_sub_sync_errors(tmp_path):
+    """A programming error in a sub-sync is not hidden behind a "failed" group count."""
+    _, db_store, service, _ = _intraday_service(tmp_path, lambda _s: None)
+    try:
+        db_store.record_sync_failure("board_members", "ths_881155", "502")
+        db_store.record_sync_failure("intraday", "600519.SH", "502")
+
+        members = AsyncMock(side_effect=TypeError("programming error in storage"))
+        intraday = AsyncMock(return_value={"job_id": "sub-intraday", "completed": 1, "failed": 0})
+        service.sync_board_members = members  # type: ignore[method-assign]
+        service.sync_intraday = intraday  # type: ignore[method-assign]
+
+        with pytest.raises(TypeError, match="programming error in storage"):
+            await service.retry_failed_items(max_attempts=3)
+
+        members.assert_awaited_once()
+        intraday.assert_not_awaited()
     finally:
         db_store.close()
         await _aclose(service)

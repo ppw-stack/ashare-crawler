@@ -7,6 +7,8 @@ import uuid
 from datetime import date, timedelta
 from typing import Any
 
+import duckdb
+import httpx
 from loguru import logger
 
 from ashare_crawler.models.market import (
@@ -27,6 +29,18 @@ from ashare_crawler.providers.base import BaseProvider, ProviderError
 from ashare_crawler.providers.router import FailoverRouter
 from ashare_crawler.storage.duckdb_store import DuckDBStore
 from ashare_crawler.storage.parquet_store import ParquetStore
+
+# A raised sub-sync of ``retry_failed_items`` is counted as a failed group only for these
+# expected failures (upstream errors, timeouts, disk/Parquet/DuckDB errors, invalid data).
+# Anything else, such as a programming error or cancellation, propagates.
+_RETRY_SUB_SYNC_ERRORS = (
+    ProviderError,
+    httpx.HTTPError,
+    TimeoutError,
+    OSError,
+    ValueError,
+    duckdb.Error,
+)
 
 # Failures that are expected while syncing intraday bars (upstream errors, timeouts,
 # disk/Parquet write errors, invalid data). Anything else, such as a programming error
@@ -1326,13 +1340,14 @@ class SyncService:
     ) -> dict[str, Any]:
         """Run one grouped sub-sync of ``retry_failed_items``.
 
-        A raised exception is logged with its group context and returned as a
-        failed result so the remaining groups still run; the sub-syncs already
-        record per-target failures in ``sync_failures``.
+        An expected error (see ``_RETRY_SUB_SYNC_ERRORS``) is logged with its group
+        context and returned as a failed result so the remaining groups still run; the
+        sub-syncs already record per-target failures in ``sync_failures``. Unexpected
+        errors propagate.
         """
         try:
             return await sync_method(**kwargs)
-        except Exception:
+        except _RETRY_SUB_SYNC_ERRORS:
             logger.exception(
                 "retry_failed sub-sync raised: job_id={}, group={}, targets={}",
                 parent_job_id,
