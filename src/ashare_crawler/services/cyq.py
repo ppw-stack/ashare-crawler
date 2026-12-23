@@ -9,6 +9,9 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from datetime import date
+from typing import Any
+
+import numpy as np
 
 from ashare_crawler.models.market import (
     AdjustType,
@@ -372,3 +375,305 @@ def calculate_cyq_records(
             )
         )
     return records
+
+
+def _quantile_price_np(prices: np.ndarray, cdf: np.ndarray, target: float) -> float:
+    """Vectorized-array equivalent of ``_quantile_price``."""
+    n = int(prices.size)
+    if n == 0:
+        return 0.0
+    if target <= 0.0:
+        return float(prices[0])
+    if target >= float(cdf[-1]):
+        return float(prices[-1])
+    lo = int(np.searchsorted(cdf, target, side="left"))
+    if lo == 0:
+        return float(prices[0])
+    if lo >= n:
+        return float(prices[-1])
+    prev_c = float(cdf[lo - 1])
+    curr_c = float(cdf[lo])
+    if curr_c <= prev_c:
+        return float(prices[lo])
+    ratio = (target - prev_c) / (curr_c - prev_c)
+    return float(prices[lo - 1]) + ratio * (float(prices[lo]) - float(prices[lo - 1]))
+
+
+def _benefit_ratio_np(prices: np.ndarray, weights: np.ndarray, total: float, close: float) -> float:
+    """Vectorized-array equivalent of ``_benefit_ratio``."""
+    n = int(prices.size)
+    if total <= 0.0 or n == 0:
+        return 0.0
+    if close < float(prices[0]):
+        return 0.0
+    if close >= float(prices[-1]):
+        return 1.0
+    idx = int(np.searchsorted(prices, close, side="right"))
+    below = float(weights[:idx].sum()) if idx > 0 else 0.0
+    if 0 < idx < n:
+        p_prev = float(prices[idx - 1])
+        p_curr = float(prices[idx])
+        if p_curr > p_prev:
+            frac = (close - p_prev) / (p_curr - p_prev)
+            below += float(weights[idx]) * max(0.0, min(1.0, frac))
+    return max(0.0, min(1.0, below / total))
+
+
+def calculate_cyq_rows_from_series(
+    *,
+    symbol: str,
+    adjust: str,
+    trade_dates: Sequence[date],
+    opens: Sequence[float],
+    highs: Sequence[float],
+    lows: Sequence[float],
+    closes: Sequence[float],
+    turnover_rates: Sequence[float | None],
+    start_date: date | None = None,
+    end_date: date | None = None,
+    window: int = DEFAULT_CYQ_WINDOW,
+    bins: int = DEFAULT_CYQ_BINS,
+    decay: float = DEFAULT_CYQ_DECAY,
+) -> tuple[list[tuple[Any, ...]], list[date]]:
+    """Fast NumPy-vectorized CYQ batch calculator returning DuckDB-ready row tuples.
+
+    Returns ``(rows, skipped_dates)`` where each tuple matches ``stock_cyq`` columns
+    excluding ``updated_at`` (filled on upsert), and ``skipped_dates`` are target dates
+    with no valid chips (e.g. missing turnover across the entire window).
+    """
+    if window < 1:
+        raise ValueError(f"window must be >= 1, got {window}")
+    if bins < 2:
+        raise ValueError(f"bins must be >= 2, got {bins}")
+    if decay < 0:
+        raise ValueError(f"decay must be >= 0, got {decay}")
+
+    n_total = len(trade_dates)
+    if n_total == 0:
+        return [], []
+
+    opens_arr = np.asarray(opens, dtype=np.float64)
+    highs_arr = np.asarray(highs, dtype=np.float64)
+    lows_arr = np.asarray(lows, dtype=np.float64)
+    closes_arr = np.asarray(closes, dtype=np.float64)
+    tr_arr = np.fromiter(
+        (0.0 if (v is None or v <= 0.0) else float(v) for v in turnover_rates),
+        dtype=np.float64,
+        count=n_total,
+    )
+    valid_tr_prefix = np.empty(n_total + 1, dtype=np.int64)
+    valid_tr_prefix[0] = 0
+    np.cumsum(tr_arr > 0.0, out=valid_tr_prefix[1:])
+
+    rows: list[tuple[Any, ...]] = []
+    skipped_dates: list[date] = []
+
+    for idx in range(n_total):
+        dt = trade_dates[idx]
+        if start_date is not None and dt < start_date:
+            continue
+        if end_date is not None and dt > end_date:
+            continue
+
+        win_start = max(0, idx - window + 1)
+        win_len = idx - win_start + 1
+        valid_tr_count = int(valid_tr_prefix[idx + 1] - valid_tr_prefix[win_start])
+        if valid_tr_count == 0:
+            skipped_dates.append(dt)
+            continue
+
+        hi_w = highs_arr[win_start : idx + 1]
+        lo_w = lows_arr[win_start : idx + 1]
+        pos_hi = hi_w[hi_w > 0.0]
+        pos_lo = lo_w[lo_w > 0.0]
+        if pos_hi.size == 0 or pos_lo.size == 0:
+            skipped_dates.append(dt)
+            continue
+
+        max_price = float(np.max(pos_hi))
+        min_price = float(np.min(pos_lo))
+        if max_price < min_price:
+            skipped_dates.append(dt)
+            continue
+
+        if math.isclose(max_price, min_price, rel_tol=0.0, abs_tol=1e-9):
+            step = 0.01
+            n_bins = 1
+            prices = np.array([min_price], dtype=np.float64)
+        else:
+            n_bins = max(2, bins)
+            step = max(0.01, (max_price - min_price) / (n_bins - 1))
+            n_bins = max(2, int(math.ceil((max_price - min_price) / step)) + 1)
+            prices = min_price + np.arange(n_bins, dtype=np.float64) * step
+
+        # Slice window in reverse chronological order (newest -> oldest) and keep positive turnover
+        tr_rev = tr_arr[win_start : idx + 1][::-1]
+        pos_mask = tr_rev > 0.0
+        to = np.minimum(1.0, tr_rev[pos_mask] / 100.0)
+        retain = np.maximum(0.0, 1.0 - to * decay)
+        decay_factors = np.empty_like(retain)
+        decay_factors[0] = 1.0
+        if retain.size > 1:
+            np.cumprod(retain[:-1], out=decay_factors[1:])
+        chip_weights = to * decay_factors
+
+        active = chip_weights > 0.0
+        if not np.any(active):
+            skipped_dates.append(dt)
+            continue
+        chip_weights = chip_weights[active]
+
+        op_rev = opens_arr[win_start : idx + 1][::-1][pos_mask][active]
+        hi_rev = hi_w[::-1][pos_mask][active]
+        lo_rev = lo_w[::-1][pos_mask][active]
+        cl_rev = closes_arr[win_start : idx + 1][::-1][pos_mask][active]
+
+        low_c = np.clip(lo_rev, min_price, max_price)
+        high_c = np.clip(hi_rev, min_price, max_price)
+        swap = high_c < low_c
+        if np.any(swap):
+            tmp = low_c[swap].copy()
+            low_c[swap] = high_c[swap]
+            high_c[swap] = tmp
+        avg_c = np.clip((op_rev + hi_rev + lo_rev + cl_rev) * 0.25, low_c, high_c)
+
+        xdata = np.zeros(n_bins, dtype=np.float64)
+        if n_bins == 1:
+            xdata[0] = float(chip_weights.sum())
+        else:
+            flat_bar = np.isclose(high_c, low_c, rtol=0.0, atol=1e-9)
+            if np.any(flat_bar):
+                f_idx = np.clip(
+                    np.rint((avg_c[flat_bar] - min_price) / step).astype(np.int64),
+                    0,
+                    n_bins - 1,
+                )
+                np.add.at(xdata, f_idx, chip_weights[flat_bar])
+
+            non_flat = ~flat_bar
+            if np.any(non_flat):
+                lo_nf = low_c[non_flat][:, None]
+                hi_nf = high_c[non_flat][:, None]
+                avg_nf = avg_c[non_flat][:, None]
+                cw_nf = chip_weights[non_flat]
+
+                p_row = prices[None, :]
+                left_span = np.maximum(avg_nf - lo_nf, 1e-9)
+                right_span = np.maximum(hi_nf - avg_nf, 1e-9)
+                in_left = (p_row >= lo_nf) & (p_row <= avg_nf)
+                in_right = (p_row > avg_nf) & (p_row <= hi_nf)
+                weights_mat = np.where(
+                    in_left,
+                    (p_row - lo_nf) / left_span,
+                    np.where(in_right, (hi_nf - p_row) / right_span, 0.0),
+                )
+                w_sums = weights_mat.sum(axis=1)
+                good = w_sums > 0.0
+                if np.any(good):
+                    xdata += (cw_nf[good] / w_sums[good]) @ weights_mat[good]
+                bad = ~good
+                if np.any(bad):
+                    b_idx = np.clip(
+                        np.rint((avg_c[non_flat][bad] - min_price) / step).astype(np.int64),
+                        0,
+                        n_bins - 1,
+                    )
+                    np.add.at(xdata, b_idx, cw_nf[bad])
+
+        total = float(xdata.sum())
+        if total <= 0.0:
+            skipped_dates.append(dt)
+            continue
+
+        pcts = xdata / total
+        cdf = np.cumsum(pcts)
+        avg_cost = float(np.dot(prices, pcts))
+        close_val = float(closes_arr[idx])
+        benefit = _benefit_ratio_np(prices, xdata, total, close_val)
+        c90_low = _quantile_price_np(prices, cdf, 0.05)
+        c90_high = _quantile_price_np(prices, cdf, 0.95)
+        c70_low = _quantile_price_np(prices, cdf, 0.15)
+        c70_high = _quantile_price_np(prices, cdf, 0.85)
+        conc_90 = (c90_high - c90_low) / (c90_high + c90_low) if (c90_high + c90_low) > 0 else 0.0
+        conc_70 = (c70_high - c70_low) / (c70_high + c70_low) if (c70_high + c70_low) > 0 else 0.0
+
+        dist_mask = pcts > 1e-6
+        dist_json = "[" + ",".join(
+            f"[{round(float(p), 4)},{round(float(w), 6)}]"
+            for p, w in zip(prices[dist_mask], pcts[dist_mask], strict=True)
+        ) + "]"
+
+        rows.append(
+            (
+                symbol,
+                adjust,
+                dt,
+                round(close_val, 4),
+                round(benefit, 6),
+                round(avg_cost, 4),
+                round(c90_low, 4),
+                round(c90_high, 4),
+                round(conc_90, 6),
+                round(c70_low, 4),
+                round(c70_high, 4),
+                round(conc_70, 6),
+                dist_json,
+                win_len,
+                valid_tr_count,
+                win_len - valid_tr_count,
+                round(valid_tr_count / win_len, 4),
+            )
+        )
+
+    return rows, skipped_dates
+
+
+def compute_cyq_worker_task(
+    task: tuple[
+        str,
+        str,
+        list[date],
+        list[float],
+        list[float],
+        list[float],
+        list[float],
+        list[float | None],
+        date | None,
+        date | None,
+        int,
+        int,
+        float,
+    ],
+) -> tuple[str, list[tuple[Any, ...]], list[date]]:
+    """Top-level picklable worker entry point for multi-process CYQ batch computation."""
+    (
+        symbol,
+        adjust,
+        dates,
+        opens,
+        highs,
+        lows,
+        closes,
+        trs,
+        min_dt,
+        max_dt,
+        window,
+        bins,
+        decay,
+    ) = task
+    rows, skipped = calculate_cyq_rows_from_series(
+        symbol=symbol,
+        adjust=adjust,
+        trade_dates=dates,
+        opens=opens,
+        highs=highs,
+        lows=lows,
+        closes=closes,
+        turnover_rates=trs,
+        start_date=min_dt,
+        end_date=max_dt,
+        window=window,
+        bins=bins,
+        decay=decay,
+    )
+    return symbol, rows, skipped

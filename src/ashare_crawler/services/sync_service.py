@@ -1,10 +1,13 @@
 """Orchestrates multi-platform fetching, checkpoints, and DuckDB/Parquet persistence."""
 
 import asyncio
+import multiprocessing
+import os
 import time
 import uuid
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from concurrent.futures import ProcessPoolExecutor
 from datetime import date, timedelta
 from typing import Any
 
@@ -34,6 +37,7 @@ from ashare_crawler.services.cyq import (
     DEFAULT_CYQ_DECAY,
     DEFAULT_CYQ_WINDOW,
     calculate_cyq_records,
+    compute_cyq_worker_task,
 )
 from ashare_crawler.services.indicators import (
     ALL_INDICATOR_COLUMNS,
@@ -513,6 +517,180 @@ class SyncService:
 
         return [bars_by_date[dt] for dt in sorted(bars_by_date)]
 
+    def _compute_and_store_cyq_fast(
+        self,
+        targets: Mapping[tuple[str, AdjustType], tuple[date | None, date | None]],
+        *,
+        window: int = DEFAULT_CYQ_WINDOW,
+        bins: int = DEFAULT_CYQ_BINS,
+        decay: float = DEFAULT_CYQ_DECAY,
+        progress_cb: Callable[[int, int], None] | None = None,
+    ) -> int:
+        """Fast batch CYQ computation reading Parquet directly and parallelizing NumPy math."""
+        by_adjust: dict[AdjustType, dict[str, tuple[date | None, date | None]]] = defaultdict(dict)
+        for (sym, adj), dt_range in targets.items():
+            by_adjust[adj][sym] = dt_range
+
+        total_written = 0
+        done_targets = 0
+        pending_rows: list[tuple[Any, ...]] = []
+        flush_rows_threshold = 25_000
+        warmup_calendar_days = int(window * 1.8) + 60
+        max_workers = min(10, max(1, (os.cpu_count() or 4) - 1))
+        has_delete = hasattr(self.duckdb_store, "delete_stock_cyq_dates")
+
+        for adj, sym_ranges in by_adjust.items():
+            min_starts = [r[0] for r in sym_ranges.values()]
+            max_ends = [r[1] for r in sym_ranges.values()]
+            start_year = (
+                (min(d for d in min_starts if d is not None) - timedelta(days=warmup_calendar_days)).year
+                if all(d is not None for d in min_starts)
+                else None
+            )
+            end_year = (
+                max(d for d in max_ends if d is not None).year
+                if all(d is not None for d in max_ends)
+                else None
+            )
+
+            files = self.parquet_store.kline_files(
+                period=KlinePeriod.DAILY,
+                adjust=adj,
+                start_year=start_year,
+                end_year=end_year,
+            )
+            if not files:
+                done_targets += len(sym_ranges)
+                if progress_cb is not None:
+                    progress_cb(done_targets, total_written)
+                continue
+
+            target_sym_set = set(sym_ranges)
+            filters: list[tuple[str, str, Any]] = [
+                ("period", "=", KlinePeriod.DAILY.value),
+                ("adjust", "=", adj.value),
+            ]
+            if len(target_sym_set) <= 500:
+                filters.append(("symbol", "in", sorted(target_sym_set)))
+
+            series_by_symbol: dict[
+                str, dict[date, tuple[float, float, float, float, float | None]]
+            ] = defaultdict(dict)
+            for path in files:
+                tbl = pq.read_table(
+                    path,
+                    columns=[
+                        "symbol",
+                        "period",
+                        "adjust",
+                        "trade_date",
+                        "open",
+                        "high",
+                        "low",
+                        "close",
+                        "turnover_rate",
+                    ],
+                    filters=filters,
+                )
+                if tbl.num_rows == 0:
+                    continue
+                sym_col = tbl.column("symbol").to_pylist()
+                dt_col = tbl.column("trade_date").to_pylist()
+                op_col = tbl.column("open").to_pylist()
+                hi_col = tbl.column("high").to_pylist()
+                lo_col = tbl.column("low").to_pylist()
+                cl_col = tbl.column("close").to_pylist()
+                tr_col = tbl.column("turnover_rate").to_pylist()
+                for sym, dt, op, hi, lo, cl, tr in zip(
+                    sym_col, dt_col, op_col, hi_col, lo_col, cl_col, tr_col, strict=True
+                ):
+                    sym_str = str(sym)
+                    if sym_str not in target_sym_set:
+                        continue
+                    if dt is None or op is None or hi is None or lo is None or cl is None:
+                        continue
+                    series_by_symbol[sym_str][dt] = (
+                        float(op),
+                        float(hi),
+                        float(lo),
+                        float(cl),
+                        None if tr is None else float(tr),
+                    )
+
+            adj_val = adj.value
+            worker_tasks = []
+            empty_syms = 0
+            for sym_name, (min_dt, max_dt) in sorted(sym_ranges.items(), key=lambda item: item[0]):
+                by_date = series_by_symbol.get(sym_name)
+                if not by_date:
+                    empty_syms += 1
+                    continue
+                dates = sorted(by_date)
+                worker_tasks.append(
+                    (
+                        sym_name,
+                        adj_val,
+                        dates,
+                        [by_date[d][0] for d in dates],
+                        [by_date[d][1] for d in dates],
+                        [by_date[d][2] for d in dates],
+                        [by_date[d][3] for d in dates],
+                        [by_date[d][4] for d in dates],
+                        min_dt,
+                        max_dt,
+                        window,
+                        bins,
+                        decay,
+                    )
+                )
+
+            done_targets += empty_syms
+            if progress_cb is not None and empty_syms > 0:
+                progress_cb(done_targets, total_written)
+
+            # Release raw dict before spawning worker processes to minimize memory footprint
+            series_by_symbol.clear()
+
+            if len(worker_tasks) >= 64 and max_workers > 1:
+                mp_ctx = multiprocessing.get_context("spawn")
+                with ProcessPoolExecutor(max_workers=max_workers, mp_context=mp_ctx) as pool:
+                    results_iter = pool.map(compute_cyq_worker_task, worker_tasks, chunksize=8)
+                    for sym_name, rows, skipped in results_iter:
+                        if skipped and has_delete:
+                            self.duckdb_store.delete_stock_cyq_dates(sym_name, adj, skipped)
+                        if rows:
+                            pending_rows.extend(rows)
+                        done_targets += 1
+                        if len(pending_rows) >= flush_rows_threshold:
+                            total_written += self.duckdb_store.upsert_stock_cyq_rows(pending_rows)
+                            pending_rows.clear()
+                            if progress_cb is not None:
+                                progress_cb(done_targets, total_written)
+                        elif progress_cb is not None and done_targets % 200 == 0:
+                            progress_cb(done_targets, total_written)
+            else:
+                for task in worker_tasks:
+                    sym_name, rows, skipped = compute_cyq_worker_task(task)
+                    if skipped and has_delete:
+                        self.duckdb_store.delete_stock_cyq_dates(sym_name, adj, skipped)
+                    if rows:
+                        pending_rows.extend(rows)
+                    done_targets += 1
+                    if len(pending_rows) >= flush_rows_threshold:
+                        total_written += self.duckdb_store.upsert_stock_cyq_rows(pending_rows)
+                        pending_rows.clear()
+                        if progress_cb is not None:
+                            progress_cb(done_targets, total_written)
+                    elif progress_cb is not None and done_targets % 200 == 0:
+                        progress_cb(done_targets, total_written)
+
+        if pending_rows:
+            total_written += self.duckdb_store.upsert_stock_cyq_rows(pending_rows)
+            pending_rows.clear()
+        if progress_cb is not None:
+            progress_cb(done_targets, total_written)
+        return total_written
+
     def _compute_and_store_cyq_for_targets(
         self,
         targets: Mapping[tuple[str, AdjustType], tuple[date | None, date | None]],
@@ -520,11 +698,26 @@ class SyncService:
         window: int = DEFAULT_CYQ_WINDOW,
         bins: int = DEFAULT_CYQ_BINS,
         decay: float = DEFAULT_CYQ_DECAY,
+        progress_cb: Callable[[int, int], None] | None = None,
     ) -> int:
         """Calculate and upsert CYQ records for the given (symbol, adjust) date ranges."""
+        if (
+            hasattr(self.parquet_store, "kline_files")
+            and hasattr(self.duckdb_store, "upsert_stock_cyq_rows")
+            and self.parquet_store.kline_files(period=KlinePeriod.DAILY)
+        ):
+            return self._compute_and_store_cyq_fast(
+                targets,
+                window=window,
+                bins=bins,
+                decay=decay,
+                progress_cb=progress_cb,
+            )
+
         total_written = 0
         pending_records = []
         flush_threshold = 500
+        done_targets = 0
 
         for (sym, adj), (min_dt, max_dt) in targets.items():
             bars = self._load_bars_for_cyq(
@@ -534,6 +727,7 @@ class SyncService:
                 max_dt=max_dt,
                 window=window,
             )
+            done_targets += 1
             if not bars:
                 continue
             records = calculate_cyq_records(
@@ -562,9 +756,13 @@ class SyncService:
             if len(pending_records) >= flush_threshold:
                 total_written += self.duckdb_store.upsert_stock_cyq(pending_records)
                 pending_records.clear()
+                if progress_cb is not None:
+                    progress_cb(done_targets, total_written)
 
         if pending_records:
             total_written += self.duckdb_store.upsert_stock_cyq(pending_records)
+        if progress_cb is not None:
+            progress_cb(done_targets, total_written)
         return total_written
 
     async def sync_cyq(
@@ -603,7 +801,16 @@ class SyncService:
         }
 
         job_id = f"cyq-{uuid.uuid4().hex[:8]}"
-        self.duckdb_store.create_job(job_id, "cyq", len(targets))
+        total_targets = len(targets)
+        self.duckdb_store.create_job(job_id, "cyq", total_targets)
+
+        def _on_progress(done: int, rows_written: int) -> None:
+            self.duckdb_store.update_job(
+                job_id,
+                completed_items=done,
+                message=f"progress: {done}/{total_targets}, cyq_rows={rows_written}",
+            )
+
         try:
             written = await asyncio.to_thread(
                 self._compute_and_store_cyq_for_targets,
@@ -611,6 +818,7 @@ class SyncService:
                 window=window,
                 bins=bins,
                 decay=decay,
+                progress_cb=_on_progress,
             )
             self.duckdb_store.update_job(
                 job_id,
