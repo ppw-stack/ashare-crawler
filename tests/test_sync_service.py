@@ -204,7 +204,7 @@ async def test_sync_klines_pipeline_skips_up_to_date_and_respects_default_adjust
 
         async with httpx.AsyncClient() as client:
             provider = _CountingKlineProvider(client=client)
-            router = FailoverRouter(providers={"tencent": provider})
+            router = FailoverRouter(providers={"eastmoney": provider})
             service = SyncService(
                 router=router,
                 parquet_store=pq_store,
@@ -244,7 +244,7 @@ async def test_sync_klines_propagates_flusher_error_without_hanging(tmp_path, mo
         monkeypatch.setattr(db_store, "update_job", failing_update_job)
         async with httpx.AsyncClient() as client:
             provider = _CountingKlineProvider(client=client)
-            router = FailoverRouter(providers={"tencent": provider})
+            router = FailoverRouter(providers={"eastmoney": provider})
             service = SyncService(
                 router=router,
                 parquet_store=pq_store,
