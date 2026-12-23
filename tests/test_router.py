@@ -139,8 +139,8 @@ async def test_router_ignores_unsupported_errors_for_health():
         assert router.health["sina"].is_open is False
 
 
-def test_router_default_kline_priority_uses_eastmoney_only():
-    assert FailoverRouter.DEFAULT_PRIORITIES["kline"] == ["eastmoney"]
+def test_router_default_kline_priority_prefers_tencent_with_eastmoney_fallback():
+    assert FailoverRouter.DEFAULT_PRIORITIES["kline"] == ["tencent", "eastmoney"]
     assert FailoverRouter.DEFAULT_PRIORITIES["stock_list"] == ["exchange"]
     assert FailoverRouter.DEFAULT_PRIORITIES["realtime"] == ["eastmoney", "tencent", "xueqiu"]
 
@@ -240,7 +240,7 @@ async def test_router_load_balance_round_robin_and_skips_cooling():
 @pytest.mark.asyncio
 async def test_router_default_load_balance_pool_skips_unsafe_providers():
     assert FailoverRouter.LOAD_BALANCE_POOLS["stock_list"] == ["exchange"]
-    assert FailoverRouter.LOAD_BALANCE_POOLS["kline"] == ["eastmoney"]
+    assert FailoverRouter.LOAD_BALANCE_POOLS["kline"] == ["tencent"]
     assert FailoverRouter.LOAD_BALANCE_POOLS["realtime"] == ["eastmoney", "tencent", "xueqiu"]
     assert FailoverRouter.LOAD_BALANCE_POOLS["boards"] == ["ths"]
     assert FailoverRouter.LOAD_BALANCE_POOLS["board_members"] == ["ths"]
