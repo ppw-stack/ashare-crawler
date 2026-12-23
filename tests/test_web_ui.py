@@ -713,6 +713,91 @@ if (testCase === 'sidebar_fallback') {
     console.error(err);
     process.exit(1);
   });
+} else if (testCase === 'mobile_redesign') {
+  sandbox.document.body = {
+    dataset: { page: 'scraping' },
+    classList: {
+      _s: new Set(),
+      add(n) { this._s.add(n); },
+      remove(n) { this._s.delete(n); },
+      contains(n) { return this._s.has(n); },
+    },
+  };
+  sandbox.requestAnimationFrame = () => {};
+  sandbox.fetch = async (url) => {
+    if (String(url).startsWith('/api/kline')) {
+      return { ok: true, json: async () => ({ items: [] }) };
+    }
+    return { ok: true, json: async () => ({ items: [], boards: [], providers: [] }) };
+  };
+  (async () => {
+    vm.runInContext(`
+      tableCache.providers = [
+        { name: 'tencent', state: 'healthy', total_requests: 100, success_count: 99, failure_count: 1, capabilities: { kline: true, realtime: true } },
+        { name: 'eastmoney', state: 'cooldown', cooldown_remaining_sec: 45, total_requests: 10, success_count: 6, failure_count: 4, last_error: 'timeout', capabilities: { kline: true } },
+      ];
+      renderProvidersTable();
+
+      state.jobsCache = [
+        { job_id: 'job-1', job_type: 'kline', status: 'running', completed_items: 3, total_items: 10, failed_items: 0, message: 'syncing 600519.SH', created_at: '2026-12-23T10:00:00', finished_at: null },
+        { job_id: 'job-2', job_type: 'boards', status: 'completed', completed_items: 2, total_items: 2, failed_items: 0, message: 'done', created_at: '2026-12-23T09:00:00', finished_at: '2026-12-23T09:00:04' },
+      ];
+      renderJobs();
+
+      tableCache.boards = [
+        { board_code: 'BK0896', board_name: '白酒', board_type: 'industry', pct_change: 2.14, leading_stock: '贵州茅台', source: 'eastmoney' },
+      ];
+      renderBoardsTable();
+
+      state.activeBoardCode = 'BK0896';
+      tableCache.board_members = [
+        { symbol: '600519.SH', stock_name: '贵州茅台', price: 1688.0, pct_change: 1.41, industry: '白酒', source: 'eastmoney' },
+      ];
+      renderBoardMembersTable();
+    `, ctx);
+
+    vm.runInContext(`
+      openStockSheet();
+    `, ctx);
+    const sheetOpened = {
+      hidden: getEl('stock-sheet').classList.contains('hidden'),
+      bodyLocked: sandbox.document.body.classList.contains('sheet-open'),
+    };
+
+    await vm.runInContext(`selectSymbol('600519.SH', { symbol: '600519.SH', name: '贵州茅台', market: 'SH', industry: '白酒' })`, ctx);
+    const afterSelect = {
+      sheetHidden: getEl('stock-sheet').classList.contains('hidden'),
+      bodyLocked: sandbox.document.body.classList.contains('sheet-open'),
+      mobileName: getEl('mobile-symbol-name').textContent,
+      mobileCode: getEl('mobile-symbol-code').textContent,
+    };
+
+    vm.runInContext(`
+      initTVChart = () => {};
+      resizeTVChart = () => {};
+      loadKlineWorkspace = () => {};
+      loadScrapingWorkspace = () => {};
+      switchPage('kline');
+    `, ctx);
+    const onKline = {
+      bodyPage: sandbox.document.body.dataset.page,
+      klineActive: getEl('mnav-kline').className.includes('bg-primary-fixed'),
+      scrapingActive: getEl('mnav-scraping').className.includes('bg-primary-fixed'),
+    };
+
+    console.log(JSON.stringify({
+      providersListHtml: getEl('providers-list').innerHTML,
+      jobsCardsHtml: getEl('jobs-cards').innerHTML,
+      boardsListHtml: getEl('boards-list').innerHTML,
+      membersListHtml: getEl('board-members-list').innerHTML,
+      sheetOpened,
+      afterSelect,
+      onKline,
+    }));
+  })().catch(err => {
+    console.error(err);
+    process.exit(1);
+  });
 } else {
   throw new Error('Unknown testCase: ' + testCase);
 }
@@ -936,13 +1021,15 @@ def test_board_members_section_replaces_boards_table_and_sidebar_fallback():
     assert out["afterBackToStock"] == {"boardsHidden": False, "membersHidden": True}
 
     # Sidebar container uses absolute inset-0 inside lg:relative wrapper to align with main column height
+    # while doubling as a mobile bottom sheet (< lg)
     try:
         html = INDEX_HTML.read_text(encoding="utf-8")
     except OSError as exc:
         pytest.fail(f"无法读取前端页面 {INDEX_HTML}: {exc}")
-    assert 'class="w-full lg:w-[280px] shrink-0 lg:relative"' in html
-    assert "lg:absolute lg:inset-0" in html
-    assert "flex-1 min-h-0 divide-y divide-outline-variant/60 max-h-[320px] lg:max-h-none overflow-y-auto" in html
+    assert 'id="stock-sheet"' in html
+    assert "lg:relative" in html and "lg:w-[280px] shrink-0" in html
+    assert "absolute inset-x-0 bottom-0" in html and "lg:inset-0" in html
+    assert "flex-1 min-h-0 divide-y divide-outline-variant/60 overflow-y-auto" in html
 
 
 def test_cyq_panel_toggle_visibility_and_hover():
@@ -968,3 +1055,41 @@ def test_cyq_panel_toggle_visibility_and_hover():
     assert out["intradayVisibility"] == {"btnHidden": True, "panelHidden": True}
     assert any("/api/cyq?symbol=600519.SH&adjust=qfq&limit=120" in u for u in out["fetchedUrls"])
     assert any("end=2026-12-22&limit=1" in u for u in out["fetchedUrls"])
+
+
+def test_mobile_redesign_views_and_stock_sheet():
+    """移动端专属卡片/列表视图、底部导航栏与选股抽屉交互正常工作。"""
+    out = _run_ui_case("mobile_redesign")
+
+    # Mobile providers list shows success rate & cooldown status
+    assert "腾讯财经" in out["providersListHtml"]
+    assert "99.0%" in out["providersListHtml"]
+    assert "熔断 45s" in out["providersListHtml"]
+
+    # Mobile job cards show Chinese job type, progress bar, and duration
+    assert "K线同步" in out["jobsCardsHtml"]
+    assert "width: 30%" in out["jobsCardsHtml"]
+    assert "#job-1" in out["jobsCardsHtml"]
+    assert "4.0s" in out["jobsCardsHtml"]
+
+    # Mobile boards & members lists render colored pills
+    assert "白酒" in out["boardsListHtml"]
+    assert "+2.14%" in out["boardsListHtml"]
+    assert "贵州茅台" in out["membersListHtml"]
+    assert "+1.41%" in out["membersListHtml"]
+
+    # Stock picker bottom sheet opens, auto-closes on select, and updates mobile header
+    assert out["sheetOpened"] == {"hidden": False, "bodyLocked": True}
+    assert out["afterSelect"] == {
+        "sheetHidden": True,
+        "bodyLocked": False,
+        "mobileName": "贵州茅台",
+        "mobileCode": "600519.SH",
+    }
+
+    # Bottom navigation syncs body[data-page] and active pill state
+    assert out["onKline"] == {
+        "bodyPage": "kline",
+        "klineActive": True,
+        "scrapingActive": False,
+    }
