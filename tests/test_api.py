@@ -794,3 +794,113 @@ async def test_sync_cyq_paginates_full_range_and_logs_failures(tmp_path):
         assert jobs[0]["status"] == "failed"
     finally:
         container.duckdb_store.close()
+
+
+def test_kline_api_indicators_warmup_and_validation(tmp_path):
+    from datetime import timedelta
+
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        duckdb_path=tmp_path / "data" / "ashare.duckdb",
+        parquet_dir=tmp_path / "data" / "parquet",
+        scheduler_enabled=False,
+    )
+    container: AppContainer = build_container(settings)
+    start = date(2026, 1, 1)
+    container.parquet_store.save_klines(
+        [
+            KlineBar(
+                symbol="600519.SH",
+                period=KlinePeriod.DAILY,
+                adjust=AdjustType.QFQ,
+                trade_date=start + timedelta(days=i),
+                open=100.0 + i,
+                high=101.0 + i,
+                low=99.0 + i,
+                close=100.0 + i,
+                volume=1000.0,
+                amount=100000.0,
+                source="eastmoney",
+            )
+            for i in range(40)
+        ]
+    )
+    container.duckdb_store.refresh_views()
+    app = create_app(custom_container=container)
+    try:
+        with TestClient(app) as client:
+            # Request only the last 5 bars with BOLL + MACD; warmup ensures BOLL is populated on bar 0.
+            resp = client.get("/api/kline?symbol=600519.SH&limit=5&indicators=macd,kdj,rsi,boll")
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["count"] == 5
+            assert body["indicators"] == ["macd", "kdj", "rsi", "boll"]
+            first_item = body["items"][0]
+            assert first_item["boll_mid"] is not None
+            assert first_item["macd_dif"] is not None
+            assert first_item["kdj_k"] is not None
+            assert first_item["rsi6"] is not None
+
+            bad = client.get("/api/kline?symbol=600519.SH&indicators=invalid_ind")
+            assert bad.status_code == 400
+    finally:
+        container.duckdb_store.close()
+
+
+def test_kline_api_indicators_respects_start_and_limit(tmp_path):
+    """传入 start 时，带指标与不带指标的分支返回同一批 K 线，且返回窗口首根 K 线的指标已完成预热。"""
+    from datetime import timedelta
+
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        duckdb_path=tmp_path / "data" / "ashare.duckdb",
+        parquet_dir=tmp_path / "data" / "parquet",
+        scheduler_enabled=False,
+    )
+    container: AppContainer = build_container(settings)
+    start = date(2026, 1, 1)
+    container.parquet_store.save_klines(
+        [
+            KlineBar(
+                symbol="600519.SH",
+                period=KlinePeriod.DAILY,
+                adjust=AdjustType.QFQ,
+                trade_date=start + timedelta(days=i),
+                open=100.0 + i,
+                high=101.0 + i,
+                low=99.0 + i,
+                close=100.0 + i,
+                volume=1000.0,
+                amount=100000.0,
+                source="eastmoney",
+            )
+            for i in range(40)
+        ]
+    )
+    container.duckdb_store.refresh_views()
+    app = create_app(custom_container=container)
+    try:
+        with TestClient(app) as client:
+            # 20 bars on/after start (more than limit) and 3 bars on/after start (fewer than limit)
+            for start_offset, expected_count in ((20, 5), (37, 3)):
+                start_param = (start + timedelta(days=start_offset)).isoformat()
+                plain = client.get(f"/api/kline?symbol=600519.SH&limit=5&start={start_param}")
+                with_indicators = client.get(
+                    f"/api/kline?symbol=600519.SH&limit=5&start={start_param}&indicators=macd,boll"
+                )
+                assert plain.status_code == 200 and with_indicators.status_code == 200
+                plain_items = plain.json()["items"]
+                indicator_items = with_indicators.json()["items"]
+                assert len(plain_items) == expected_count
+                assert [b["trade_date"] for b in indicator_items] == [b["trade_date"] for b in plain_items]
+                assert all(b["trade_date"] >= start_param for b in indicator_items)
+
+            # Warmup bars come from before `start`, so the first returned bar still has populated indicators.
+            first = client.get(
+                "/api/kline?symbol=600519.SH&limit=5&start="
+                f"{(start + timedelta(days=37)).isoformat()}&indicators=macd,boll"
+            ).json()["items"][0]
+            assert first["macd_dea"] is not None
+            assert first["boll_mid"] is not None
+    finally:
+        container.duckdb_store.close()
