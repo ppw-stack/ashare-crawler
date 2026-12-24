@@ -220,3 +220,89 @@ def test_calculate_cyq_records_rejects_out_of_range_parameters(kwargs, name):
         calculate_cyq_records(bars, symbol="600519.SH", adjust=AdjustType.QFQ, **kwargs)
     with pytest.raises(ValueError, match=name):
         calculate_cyq_records([], symbol="600519.SH", adjust=AdjustType.QFQ, **kwargs)
+
+
+def test_calculate_cyq_rows_from_series_matches_reference():
+    """Vectorized calculate_cyq_rows_from_series matches calculate_cyq_records field-for-field."""
+    import json
+
+    from ashare_crawler.services.cyq import calculate_cyq_rows_from_series
+
+    start = date(2025, 1, 1)
+    bars: list[KlineBar] = []
+    for i in range(60):
+        base = 10.0 + (i % 15) * 0.35 + (i // 15) * 0.2
+        if i == 10:
+            # Flat limit-up/down bar
+            o = h = lo = c = base
+        else:
+            o = base - 0.1
+            h = base + 0.45
+            lo = base - 0.35
+            c = base + 0.15
+        tr = None if i in (0, 1, 25) else (2.5 + (i % 7) * 0.6)
+        bars.append(
+            KlineBar(
+                symbol="000001.SZ",
+                period=KlinePeriod.DAILY,
+                adjust=AdjustType.QFQ,
+                trade_date=start + timedelta(days=i),
+                open=o,
+                high=h,
+                low=lo,
+                close=c,
+                volume=100000.0,
+                amount=100000.0 * c,
+                turnover_rate=tr,
+                source="tencent",
+            )
+        )
+
+    ref = calculate_cyq_records(
+        bars,
+        symbol="000001.SZ",
+        adjust=AdjustType.QFQ,
+        start_date=start,
+        end_date=start + timedelta(days=59),
+        window=30,
+        bins=80,
+        decay=1.0,
+    )
+    fast_rows, skipped = calculate_cyq_rows_from_series(
+        symbol="000001.SZ",
+        adjust="qfq",
+        trade_dates=[b.trade_date for b in bars],
+        opens=[b.open for b in bars],
+        highs=[b.high for b in bars],
+        lows=[b.low for b in bars],
+        closes=[b.close for b in bars],
+        turnover_rates=[b.turnover_rate for b in bars],
+        start_date=start,
+        end_date=start + timedelta(days=59),
+        window=30,
+        bins=80,
+        decay=1.0,
+    )
+
+    assert skipped == [start, start + timedelta(days=1)]
+    assert len(fast_rows) == len(ref)
+    for rec, row in zip(ref, fast_rows, strict=True):
+        assert row[0] == rec.symbol
+        assert row[1] == rec.adjust.value
+        assert row[2] == rec.summary.trade_date
+        assert row[3] == pytest.approx(rec.summary.close, abs=1e-4)
+        assert row[4] == pytest.approx(rec.summary.benefit_part, abs=1e-5)
+        assert row[5] == pytest.approx(rec.summary.avg_cost, abs=1e-4)
+        assert row[6] == pytest.approx(rec.summary.cost_90_low, abs=1e-4)
+        assert row[7] == pytest.approx(rec.summary.cost_90_high, abs=1e-4)
+        assert row[8] == pytest.approx(rec.summary.concentration_90, abs=1e-5)
+        assert row[9] == pytest.approx(rec.summary.cost_70_low, abs=1e-4)
+        assert row[10] == pytest.approx(rec.summary.cost_70_high, abs=1e-4)
+        assert row[11] == pytest.approx(rec.summary.concentration_70, abs=1e-5)
+        ref_dist = [[b.price, b.percent] for b in rec.distribution]
+        fast_dist = json.loads(row[12])
+        assert len(fast_dist) == len(ref_dist)
+        assert row[13] == rec.data_quality.total_input_bars
+        assert row[14] == rec.data_quality.valid_turnover_bars
+        assert row[15] == rec.data_quality.missing_turnover_bars
+        assert row[16] == rec.data_quality.turnover_coverage
