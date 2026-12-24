@@ -4,7 +4,7 @@ import asyncio
 import socket
 import threading
 import zlib
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Any
 
 from loguru import logger
@@ -276,7 +276,7 @@ class BaoStockProvider(BaseProvider):
             if str(item.get("status", "")).strip() != "1":
                 continue
             out_dt = _opt_date(item.get("outDate"))
-            if out_dt is not None and out_dt <= date.today():
+            if out_dt is not None and out_dt <= datetime.now(UTC).date():
                 continue
             raw_code = str(item.get("code", "")).strip()
             if not raw_code:

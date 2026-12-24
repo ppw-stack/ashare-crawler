@@ -188,7 +188,9 @@ class SyncService:
                 with self.duckdb_store.transaction():
                     count, delisted_count = _persist_stock_list()
             else:
-                count, delisted_count = _persist_stock_list()
+                # 两步写库必须原子完成：缺少事务支持时拒绝写入，避免留下
+                # “股票列表已更新但退市标记未同步”的半成品状态。
+                raise RuntimeError("duckdb_store 不支持事务，拒绝在无事务情况下写入股票列表")
 
             msg = f"Synced {count} stocks"
             if delisted_count > 0:

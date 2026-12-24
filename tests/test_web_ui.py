@@ -1306,7 +1306,10 @@ def test_mobile_redesign_views_and_stock_sheet():
 
 def test_kline_desktop_layout_proportions_and_quote_color_coding():
     """桌面端 K 线容器不强制拉伸整页空隙，图表高度随视口响应，开高低相对昨收着色。"""
-    html = INDEX_HTML.read_text(encoding="utf-8")
+    try:
+        html = INDEX_HTML.read_text(encoding="utf-8")
+    except OSError as exc:
+        pytest.fail(f"无法读取前端页面 {INDEX_HTML}: {exc}")
     m = re.search(r'<div id="view-kline" class="([^"]+)"', html)
     assert m is not None
     assert "flex-1" not in m.group(1).split()

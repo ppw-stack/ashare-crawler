@@ -1086,6 +1086,7 @@ def test_api_clash_mode_refresh_and_lifespan(monkeypatch, tmp_path):
 
 
 def test_stocks_api_hides_delisted_and_sync_reconciles(tmp_path):
+    """验证 /api/stocks 默认隐藏退市标的，且 stock_list 同步会按市场对账标记退市。"""
     settings = Settings(
         data_dir=tmp_path / "data",
         duckdb_path=tmp_path / "data" / "ashare.duckdb",
