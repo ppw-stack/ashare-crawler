@@ -1,8 +1,10 @@
 """Partitioned Parquet storage with idempotent upsert/deduplication."""
 
 import threading
+import zlib
 from collections import defaultdict
-from datetime import date
+from collections.abc import Sequence
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +14,12 @@ import pyarrow.parquet as pq
 from ashare_crawler.models.market import AdjFactor, AdjustType, IntradayBar, KlineBar, KlinePeriod
 
 _KLINE_ROW_GROUP_SIZE = 50_000
+_CYQ_NUM_BUCKETS = 16
+
+
+def cyq_bucket(symbol: str) -> str:
+    """Deterministic 2-digit bucket id (`00`..`15`) for partitioning CYQ Parquet files."""
+    return f"{zlib.crc32(symbol.encode('utf-8')) % _CYQ_NUM_BUCKETS:02d}"
 
 _KLINE_SCHEMA = pa.schema(
     [
@@ -79,6 +87,31 @@ _INDICATOR_SCHEMA = pa.schema(
     ]
 )
 
+_CYQ_SCHEMA = pa.schema(
+    [
+        ("symbol", pa.string()),
+        ("adjust", pa.string()),
+        ("trade_date", pa.date32()),
+        ("close", pa.float64()),
+        ("benefit_part", pa.float64()),
+        ("avg_cost", pa.float64()),
+        ("cost_90_low", pa.float64()),
+        ("cost_90_high", pa.float64()),
+        ("concentration_90", pa.float64()),
+        ("cost_70_low", pa.float64()),
+        ("cost_70_high", pa.float64()),
+        ("concentration_70", pa.float64()),
+        ("distribution_json", pa.string()),
+        ("total_input_bars", pa.int64()),
+        ("valid_turnover_bars", pa.int64()),
+        ("missing_turnover_bars", pa.int64()),
+        ("turnover_coverage", pa.float64()),
+        ("updated_at", pa.timestamp("us")),
+    ]
+)
+
+_CYQ_COLUMNS = tuple(field.name for field in _CYQ_SCHEMA)
+
 
 def _atomic_write_table(
     table: pa.Table,
@@ -136,14 +169,17 @@ class ParquetStore:
         self.adj_dir = parquet_dir / "adj_factor"
         self.intraday_dir = parquet_dir / "intraday"
         self.indicators_dir = parquet_dir / "indicators"
+        self.cyq_dir = parquet_dir / "cyq"
         self._lock = threading.RLock()
         self._row_count_cache: dict[str, tuple[int, int, int]] = {}
         self._intraday_row_count_cache: dict[str, tuple[int, int, int]] = {}
         self._indicator_row_count_cache: dict[str, tuple[int, int, int]] = {}
+        self._cyq_row_count_cache: dict[str, tuple[int, int, int]] = {}
         self.kline_dir.mkdir(parents=True, exist_ok=True)
         self.adj_dir.mkdir(parents=True, exist_ok=True)
         self.intraday_dir.mkdir(parents=True, exist_ok=True)
         self.indicators_dir.mkdir(parents=True, exist_ok=True)
+        self.cyq_dir.mkdir(parents=True, exist_ok=True)
 
     def has_klines(self) -> bool:
         """Return True if at least one K-line Parquet file exists."""
@@ -157,6 +193,10 @@ class ParquetStore:
         """Return True if at least one technical indicator Parquet file exists."""
         return any(self.indicators_dir.rglob("*.parquet"))
 
+    def has_cyq(self) -> bool:
+        """Return True if at least one CYQ Parquet file exists."""
+        return any(self.cyq_dir.rglob("*.parquet"))
+
     def kline_glob(self) -> str:
         """Return glob pattern for DuckDB read_parquet with hive partitioning."""
         return str(self.kline_dir / "**" / "*.parquet")
@@ -168,6 +208,10 @@ class ParquetStore:
     def indicators_glob(self) -> str:
         """Return glob pattern for DuckDB read_parquet over indicator partitions."""
         return str(self.indicators_dir / "**" / "*.parquet")
+
+    def cyq_glob(self) -> str:
+        """Return glob pattern for DuckDB read_parquet over CYQ partitions."""
+        return str(self.cyq_dir / "**" / "*.parquet")
 
     def intraday_files(
         self,
@@ -682,3 +726,177 @@ class ParquetStore:
             table = pa.Table.from_pydict(columns, schema=_INDICATOR_SCHEMA)
             _atomic_write_table(table, part_path, row_group_size=_KLINE_ROW_GROUP_SIZE)
         return row_count
+
+    def cyq_files(
+        self,
+        adjust: AdjustType | None = None,
+        symbol: str | None = None,
+        start_year: int | None = None,
+        end_year: int | None = None,
+    ) -> list[Path]:
+        """Return sorted CYQ Parquet file paths matching the given partition filters."""
+        if not self.cyq_dir.exists():
+            return []
+
+        bucket_val = cyq_bucket(symbol) if symbol is not None else None
+        matched: list[tuple[int, Path]] = []
+        for y_dir in self.cyq_dir.glob("year=*"):
+            if not y_dir.is_dir():
+                continue
+            year_str = y_dir.name.removeprefix("year=")
+            try:
+                year_val = int(year_str)
+            except ValueError:
+                continue
+            if start_year is not None and year_val < start_year:
+                continue
+            if end_year is not None and year_val > end_year:
+                continue
+
+            if adjust is not None:
+                adj_dirs = [y_dir / f"adjust={adjust.value}"]
+            else:
+                adj_dirs = sorted(y_dir.glob("adjust=*"))
+
+            for a_dir in adj_dirs:
+                if not a_dir.is_dir():
+                    continue
+                if bucket_val is not None:
+                    b_file = a_dir / f"bucket={bucket_val}" / "data.parquet"
+                    if b_file.is_file():
+                        matched.append((year_val, b_file))
+                else:
+                    for f in sorted(a_dir.rglob("*.parquet")):
+                        if f.is_file():
+                            matched.append((year_val, f))
+
+        matched.sort(key=lambda item: (item[0], str(item[1])))
+        return [p for _, p in matched]
+
+    def count_cyq_rows(self) -> int:
+        """Return total CYQ row count using Parquet footer metadata with mtime+size cache."""
+        if not self.cyq_dir.exists():
+            return 0
+        total = 0
+        seen: set[str] = set()
+        for path in self.cyq_dir.rglob("*.parquet"):
+            if not path.is_file():
+                continue
+            key = str(path)
+            seen.add(key)
+            try:
+                st = path.stat()
+            except OSError:
+                continue
+            cached = self._cyq_row_count_cache.get(key)
+            if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+                total += cached[2]
+                continue
+            try:
+                num_rows = int(pq.read_metadata(path).num_rows)
+            except Exception:
+                continue
+            self._cyq_row_count_cache[key] = (st.st_mtime_ns, st.st_size, num_rows)
+            total += num_rows
+
+        if len(self._cyq_row_count_cache) > len(seen):
+            for stale_key in list(self._cyq_row_count_cache.keys()):
+                if stale_key not in seen:
+                    self._cyq_row_count_cache.pop(stale_key, None)
+        return total
+
+    def save_cyq_rows(self, rows: Sequence[tuple[Any, ...]]) -> int:
+        """Upsert precomputed CYQ row tuples into `(year, adjust, bucket)` Parquet partitions."""
+        if not rows:
+            return 0
+
+        now = datetime.now()
+        grouped: dict[tuple[int, str, str], list[tuple[Any, ...]]] = defaultdict(list)
+        for row in rows:
+            sym = str(row[0])
+            adj_val = str(row[1])
+            dt: date = row[2]
+            full_row = (*row, now) if len(row) == 17 else row
+            grouped[(dt.year, adj_val, cyq_bucket(sym))].append(full_row)
+
+        with self._lock:
+            written = 0
+            for (year, adj_val, bkt), group in sorted(grouped.items()):
+                part_path = (
+                    self.cyq_dir
+                    / f"year={year}"
+                    / f"adjust={adj_val}"
+                    / f"bucket={bkt}"
+                    / "data.parquet"
+                )
+                merged: dict[tuple[str, str, date], tuple[Any, ...]] = {}
+                if part_path.exists():
+                    existing_tbl = pq.read_table(part_path)
+                    cols = [existing_tbl.column(c).to_pylist() for c in _CYQ_COLUMNS]
+                    for existing in zip(*cols, strict=True):
+                        merged[(str(existing[0]), str(existing[1]), existing[2])] = existing
+
+                for row in group:
+                    merged[(str(row[0]), str(row[1]), row[2])] = row
+                    written += 1
+
+                sorted_rows = sorted(merged.values(), key=lambda r: (str(r[0]), r[2]))
+                cols_out = list(zip(*sorted_rows, strict=True))
+                pydict = {
+                    name: list(vals) for name, vals in zip(_CYQ_COLUMNS, cols_out, strict=True)
+                }
+                table = pa.Table.from_pydict(pydict, schema=_CYQ_SCHEMA)
+                _atomic_write_table(table, part_path, row_group_size=_KLINE_ROW_GROUP_SIZE)
+
+            return written
+
+    def delete_cyq_dates(
+        self,
+        symbol: str,
+        adjust: AdjustType,
+        trade_dates: Sequence[date],
+    ) -> int:
+        """Delete stored CYQ rows for specific `(symbol, adjust, trade_date)` keys."""
+        if not trade_dates:
+            return 0
+
+        bkt = cyq_bucket(symbol)
+        adj_val = adjust.value
+        dates_by_year: dict[int, set[date]] = defaultdict(set)
+        for dt in trade_dates:
+            dates_by_year[dt.year].add(dt)
+
+        removed_total = 0
+        with self._lock:
+            for year, drop_dates in dates_by_year.items():
+                part_path = (
+                    self.cyq_dir
+                    / f"year={year}"
+                    / f"adjust={adj_val}"
+                    / f"bucket={bkt}"
+                    / "data.parquet"
+                )
+                if not part_path.exists():
+                    continue
+                existing_tbl = pq.read_table(part_path)
+                cols = [existing_tbl.column(c).to_pylist() for c in _CYQ_COLUMNS]
+                kept: list[tuple[Any, ...]] = []
+                removed = 0
+                for row in zip(*cols, strict=True):
+                    if str(row[0]) == symbol and str(row[1]) == adj_val and row[2] in drop_dates:
+                        removed += 1
+                    else:
+                        kept.append(row)
+                if removed == 0:
+                    continue
+                removed_total += removed
+                if not kept:
+                    part_path.unlink()
+                else:
+                    cols_out = list(zip(*kept, strict=True))
+                    pydict = {
+                        name: list(vals) for name, vals in zip(_CYQ_COLUMNS, cols_out, strict=True)
+                    }
+                    table = pa.Table.from_pydict(pydict, schema=_CYQ_SCHEMA)
+                    _atomic_write_table(table, part_path, row_group_size=_KLINE_ROW_GROUP_SIZE)
+        return removed_total

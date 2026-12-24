@@ -50,7 +50,7 @@ def _targets(symbols: Sequence[str]) -> dict[tuple[str, AdjustType], tuple[None,
 
 
 def _row_count(store) -> int:
-    return int(store._conn.execute("SELECT COUNT(*) FROM stock_cyq").fetchone()[0])
+    return int(store.parquet_store.count_cyq_rows())
 
 
 async def test_fast_path_spans_two_year_partitions_and_matches_reference(tmp_path):
