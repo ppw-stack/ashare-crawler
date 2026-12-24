@@ -855,3 +855,55 @@ async def test_sync_realtime_persists_same_day_daily_klines_and_skips_suspended(
     finally:
         db_store.close()
         await provider.client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_sync_realtime_rolls_back_latest_kline_when_view_refresh_fails(tmp_path, monkeypatch):
+    """A failed view refresh must not leave stock_latest_kline ahead of the Parquet data."""
+    from datetime import datetime
+
+    from ashare_crawler.models.market import RealtimeQuote
+
+    class _RealtimeProvider(BaseProvider):
+        name = "eastmoney"
+        capabilities = ProviderCapabilities(realtime=True)
+
+        async def fetch_realtime(self, symbols: list[str]) -> list[RealtimeQuote]:
+            return [
+                RealtimeQuote(
+                    symbol="000001.SZ",
+                    name="平安银行",
+                    price=12.10,
+                    prev_close=12.00,
+                    open=12.05,
+                    high=12.20,
+                    low=11.96,
+                    volume=500000.0,
+                    amount=605000000.0,
+                    pct_change=0.83,
+                    turnover_rate=0.42,
+                    quote_time=datetime(2026, 12, 24, 13, 15, 0),
+                    source="eastmoney",
+                ),
+            ]
+
+    parquet_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "test.duckdb", parquet_store)
+    provider = _RealtimeProvider(client=httpx.AsyncClient())
+    router = FailoverRouter({"eastmoney": provider})
+    service = SyncService(router=router, parquet_store=parquet_store, duckdb_store=db_store)
+
+    def failing_refresh_views() -> None:
+        raise RuntimeError("refresh_views failed")
+
+    monkeypatch.setattr(db_store, "refresh_views", failing_refresh_views)
+    try:
+        with pytest.raises(RuntimeError, match="refresh_views failed"):
+            await service.sync_realtime(["000001.SZ"])
+        rows = db_store._conn.execute(
+            "SELECT symbol, latest_trade_date FROM stock_latest_kline"
+        ).fetchall()
+        assert rows == []
+    finally:
+        db_store.close()
+        await provider.client.aclose()

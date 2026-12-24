@@ -1230,6 +1230,14 @@ class SyncService:
 
         return {"total_bars_written": total_bars, "windows": results}
 
+    def _apply_in_transaction(self, fn: Callable[[], None]) -> None:
+        """Run ``fn`` against DuckDB inside one transaction when the store supports it."""
+        if hasattr(self.duckdb_store, "transaction"):
+            with self.duckdb_store.transaction():
+                fn()
+        else:
+            fn()
+
     async def sync_realtime(
         self,
         symbols: list[str],
@@ -1253,8 +1261,24 @@ class SyncService:
                 kline_bars_written = await asyncio.to_thread(
                     self.parquet_store.save_klines, daily_bars
                 )
-                if hasattr(self.duckdb_store, "upsert_stock_latest_klines"):
-                    self.duckdb_store.upsert_stock_latest_klines(daily_bars)
+                # Keep the DuckDB side (latest-kline table + views) consistent: either both
+                # land or neither does. Parquet is already written by design; a later run
+                # or the post-market sync_klines re-upserts the same (symbol, date) keys.
+                def _persist_duckdb() -> None:
+                    if hasattr(self.duckdb_store, "upsert_stock_latest_klines"):
+                        self.duckdb_store.upsert_stock_latest_klines(daily_bars)
+                    if hasattr(self.duckdb_store, "refresh_views"):
+                        self.duckdb_store.refresh_views()
+
+                try:
+                    await asyncio.to_thread(self._apply_in_transaction, _persist_duckdb)
+                except Exception as exc:
+                    logger.opt(exception=exc).error(
+                        "realtime daily kline persist failed | job_id={} bar_count={}",
+                        job_id,
+                        len(daily_bars),
+                    )
+                    raise
                 if hasattr(self.parquet_store, "save_indicators") and hasattr(
                     self.parquet_store, "kline_files"
                 ):
@@ -1268,8 +1292,6 @@ class SyncService:
                         )
                     except (OSError, ValueError, RuntimeError) as exc:
                         logger.warning(f"Post-realtime indicator calculation failed: {exc}")
-                if hasattr(self.duckdb_store, "refresh_views"):
-                    await asyncio.to_thread(self.duckdb_store.refresh_views)
             msg = f"Updated {count} quotes"
             if kline_bars_written > 0:
                 msg += f", {kline_bars_written} daily kline bars"
