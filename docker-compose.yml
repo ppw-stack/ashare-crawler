@@ -5,6 +5,8 @@ services:
     image: ${MIHOMO_IMAGE:-metacubex/mihomo:latest}
     container_name: ashare-mihomo-test
     command: ["-d", "/root/.config/mihomo", "-ext-ctl", "0.0.0.0:9090"]
+    volumes:
+      - ./data/docker-test/mihomo:/root/.config/mihomo
     environment:
       TZ: Asia/Shanghai
       CLASH_OVERRIDE_SECRET: ${ASHARE_CLASH_SECRET:-}

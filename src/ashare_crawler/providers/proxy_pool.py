@@ -671,11 +671,36 @@ class ClashSubscriptionManager:
                 if needs_bootstrap:
                     await self._push_config(self._provisioned_slots)
 
-                # Update subscription & run Mihomo latency healthcheck in place.
-                update_resp = await self._controller.put(
-                    f"/providers/proxies/{self.PROVIDER_NAME}"
-                )
-                update_resp.raise_for_status()
+                # On initial startup (not forced), reuse cached subscription nodes loaded
+                # from Mihomo's persistent volume when available so deploys/restarts do not
+                # hammer the upstream subscription endpoint and trigger rate limits.
+                cached_nodes: list[tuple[str, int | None]] = []
+                if not force_reload and not self._initialized:
+                    cached_nodes = await self._fetch_provider_nodes()
+
+                if cached_nodes:
+                    logger.info(
+                        f"Reusing {len(cached_nodes)} cached Mihomo subscription nodes "
+                        "(skipping immediate upstream pull)"
+                    )
+                else:
+                    # Update subscription from upstream; if upstream returns a transient
+                    # error (e.g. 503/400 rate limit) while cached nodes already exist in
+                    # Mihomo, keep serving the cached nodes instead of dropping all slots.
+                    try:
+                        update_resp = await self._controller.put(
+                            f"/providers/proxies/{self.PROVIDER_NAME}"
+                        )
+                        update_resp.raise_for_status()
+                    except httpx.HTTPError as exc:
+                        fallback_nodes = await self._fetch_provider_nodes()
+                        if fallback_nodes:
+                            logger.warning(
+                                f"Mihomo upstream subscription pull failed ({exc}); "
+                                f"falling back to {len(fallback_nodes)} cached nodes"
+                            )
+                        else:
+                            raise
 
                 try:
                     hc_resp = await self._controller.get(

@@ -526,3 +526,72 @@ async def test_clash_refresh_loop_surfaces_only_recoverable_errors():
         await manager.proxy_pool.aclose()
         await ctl_client.aclose()
         await direct.aclose()
+
+
+@pytest.mark.asyncio
+async def test_clash_manager_reuses_cached_nodes_on_startup_and_falls_back_on_503():
+    """Startup skips upstream PUT when Mihomo has cached nodes; forced refresh falls back on 503."""
+    provider_puts = 0
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal provider_puts
+        path = request.url.path
+        if request.method == "PUT" and path == "/configs":
+            return httpx.Response(204, request=request)
+        if request.method == "PUT" and path == "/providers/proxies/sub":
+            provider_puts += 1
+            return httpx.Response(503, request=request)
+        if request.method == "GET" and path == "/providers/proxies/sub/healthcheck":
+            return httpx.Response(204, request=request)
+        if request.method == "GET" and path == "/providers/proxies/sub":
+            return httpx.Response(
+                200,
+                json={
+                    "proxies": [
+                        {"name": "HK-01", "history": [{"delay": 120}]},
+                        {"name": "SG-01", "history": [{"delay": 150}]},
+                    ]
+                },
+                request=request,
+            )
+        if request.method == "PUT" and path.startswith("/proxies/"):
+            return httpx.Response(204, request=request)
+        return httpx.Response(404, request=request)
+
+    direct = httpx.AsyncClient(transport=httpx.MockTransport(lambda req: httpx.Response(200, request=req)))
+    ctl_client = httpx.AsyncClient(
+        base_url="http://mihomo:9090",
+        transport=httpx.MockTransport(_handler),
+    )
+    pool = ProxyPoolClient(
+        direct_client=direct,
+        mode="clash",
+        client_factory=lambda _u: httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda req: httpx.Response(200, request=req))
+        ),
+    )
+    manager = ClashSubscriptionManager(
+        proxy_pool=pool,
+        sub_url="https://example.com/sub.yaml",
+        controller_client=ctl_client,
+        slot_count=0,
+        max_slots=8,
+    )
+    try:
+        # 1. Initial startup: cached nodes already loaded -> skips PUT /providers/proxies/sub
+        status = await manager.refresh(force_reload=False)
+        assert provider_puts == 0
+        assert status["available_nodes"] == 2
+        assert status["provisioned_slots"] == 2
+        assert pool.get_status()["active_slots"] == 2
+
+        # 2. Forced refresh: calls PUT /providers/proxies/sub, gets 503, falls back to cached nodes
+        status2 = await manager.refresh(force_reload=True)
+        assert provider_puts == 1
+        assert status2["available_nodes"] == 2
+        assert status2["last_error"] is None
+    finally:
+        await manager.stop()
+        await pool.aclose()
+        await ctl_client.aclose()
+        await direct.aclose()
