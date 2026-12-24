@@ -1,5 +1,6 @@
 """Integration tests for the Parquet-backed fast CYQ path in ``SyncService``."""
 
+from collections.abc import Sequence
 from datetime import date, timedelta
 
 import pytest
@@ -10,7 +11,7 @@ from ashare_crawler.models.market import AdjustType, KlineBar, KlinePeriod
 from ashare_crawler.services import sync_service as sync_service_module
 from ashare_crawler.services.cyq import calculate_cyq_records
 
-_SYMBOLS = [f"{600000 + idx:06d}.SH" for idx in range(70)]
+_SYMBOLS: tuple[str, ...] = tuple(f"{600000 + idx:06d}.SH" for idx in range(70))
 
 
 def _make_bars(symbol: str, start: date, count: int, base: float) -> list[KlineBar]:
@@ -44,7 +45,7 @@ def _build_service(tmp_path):
     return container.sync_service, container.duckdb_store
 
 
-def _targets(symbols: list[str]) -> dict[tuple[str, AdjustType], tuple[None, None]]:
+def _targets(symbols: Sequence[str]) -> dict[tuple[str, AdjustType], tuple[None, None]]:
     return {(sym, AdjustType.QFQ): (None, None) for sym in symbols}
 
 

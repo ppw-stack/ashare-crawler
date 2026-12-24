@@ -534,6 +534,12 @@ class SyncService:
         Returns ``(worker_tasks, empty_symbols)``. Symbol and date filters are pushed down
         to the Parquet reads so only the bars a symbol can need (its target range plus a
         warmup lookback) are materialised.
+
+        Raises:
+            RuntimeError: If any Parquet file cannot be read (``OSError`` or
+                ``pyarrow.ArrowException``). The message contains the file path and the
+                underlying error. The caller aborts the chunk before writing to
+                ``stock_cyq``.
         """
         warmup_calendar_days = int(window * 1.8) + 60
         filters: list[tuple[str, str, Any]] = [

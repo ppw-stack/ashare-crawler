@@ -85,6 +85,22 @@
 - **手动批量重算**：可通过 `POST /api/sync/trigger`，传 `{"action": "cyq"}`（可选 `symbols`、`adjust`、`start_date`、`end_date`）对已有本地日 K 批量回算入库。
 - **查询优先读库**：`GET /api/cyq` 在默认参数下优先直接读取 DuckDB `stock_cyq`（返回 `source: "database"`）；若该标的无预存记录、传入非默认算法参数或设置 `recompute=true`，则自动回退为实时计算（`source: "computed"`）。
 
+### 监控与回滚
+
+- 计算路径：自动计算与手动批量重算默认走快速路径（直接读取 Parquet 日线、多进程 NumPy 计算、DuckDB 批量写入）。
+  当存储不支持快速路径或本地没有日线文件时，自动回退为逐标的计算路径；两条路径写入同一张 `stock_cyq`，结果一致。
+- 监控信号：
+  - `GET /api/jobs`：`cyq` 类型任务。运行中 `completed_items` 为已处理目标数，消息形如
+    `progress: <已处理>/<总数>, cyq_rows=<已写入行数>`；完成后消息形如 `cyq_rows=…, targets=…`；
+    状态为 `failed` 时消息为失败原因。
+  - 日志：`cyq fast chunk` 每处理 200 个标的输出一行，形如
+    `adjust=… done=<已处理>/<总数> cyq_rows=<累计写入> deleted_dates=<本块清理的日期数> read_s=<Parquet 读取秒数> total_s=<本块耗时秒数>`。
+    `cyq sync failed` 表示任务失败，并附带完整堆栈。
+  - `GET /api/health`：`storage.cyq_row_count` 为 `stock_cyq` 总行数；数据不变时全量重算前后应基本一致，明显下降说明记录被异常清理。
+- 失败后重跑：快速路径以 200 个标的为一块，同一块内的清理与写入在同一个事务中完成，失败的块不会留下部分数据，
+  此前已完成的块会保留。用相同参数重新触发 `{"action": "cyq"}` 即可补齐，重复执行会覆盖同一 `(symbol, adjust, trade_date)` 的记录。
+- 回滚：回退镜像即可恢复旧的逐标的计算路径，没有单独的运行时开关。`stock_cyq` 表结构不变，已写入的数据可继续使用。
+
 ### 查询：`GET /api/cyq`
 
 | 参数 | 必填 | 默认值 | 说明 |
