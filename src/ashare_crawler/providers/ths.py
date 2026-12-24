@@ -20,6 +20,7 @@ from ashare_crawler.models.market import (
 )
 from ashare_crawler.models.symbol import Symbol, is_board_code, normalize_board_code
 from ashare_crawler.providers.base import (
+    AsyncHttpClient,
     AuthRequiredError,
     BaseProvider,
     ProviderCapabilities,
@@ -231,7 +232,7 @@ class THSProvider(BaseProvider):
 
     def __init__(
         self,
-        client: httpx.AsyncClient,
+        client: AsyncHttpClient,
         cookie: str | None = None,
         rate_per_sec: float = 4.0,
         max_retries: int = _DEFAULT_MAX_RETRIES,

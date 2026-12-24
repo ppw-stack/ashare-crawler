@@ -7,7 +7,6 @@ import zlib
 from datetime import date
 from typing import Any
 
-import httpx
 from loguru import logger
 
 from ashare_crawler.models.market import (
@@ -19,6 +18,7 @@ from ashare_crawler.models.market import (
 )
 from ashare_crawler.models.symbol import Market, Symbol
 from ashare_crawler.providers.base import (
+    AsyncHttpClient,
     BaseProvider,
     ProviderCapabilities,
     ProviderError,
@@ -176,7 +176,7 @@ class BaoStockProvider(BaseProvider):
 
     def __init__(
         self,
-        client: httpx.AsyncClient,
+        client: AsyncHttpClient,
         rate_per_sec: float = 4.0,
         timeout: float = 15.0,
         bs_module: Any | None = None,

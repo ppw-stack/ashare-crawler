@@ -5,7 +5,8 @@ description = "Multi-platform stock data crawler with DuckDB + Parquet storage a
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "httpx[http2]>=0.27.0",
+    "httpx[http2,socks]>=0.27.0",
+    "pyyaml>=6.0",
     "tenacity>=8.3.0",
     "pydantic>=2.7.0",
     "pydantic-settings>=2.2.0",

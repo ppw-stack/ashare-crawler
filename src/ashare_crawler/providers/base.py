@@ -4,6 +4,7 @@ import asyncio
 import time
 from dataclasses import dataclass
 from datetime import date
+from typing import Any, Protocol
 
 import httpx
 
@@ -78,6 +79,21 @@ class TokenBucketRateLimiter:
             await asyncio.sleep(wait_seconds)
 
 
+class AsyncHttpClient(Protocol):
+    """Minimal async HTTP client protocol satisfied by httpx.AsyncClient and ProxyPoolClient."""
+
+    async def get(
+        self,
+        url: str,
+        *,
+        params: Any = ...,
+        headers: Any = ...,
+        timeout: Any = ...,
+    ) -> httpx.Response: ...
+
+    async def aclose(self) -> None: ...
+
+
 class BaseProvider:
     """Abstract base class for all stock data platform adapters."""
 
@@ -86,7 +102,7 @@ class BaseProvider:
 
     def __init__(
         self,
-        client: httpx.AsyncClient,
+        client: AsyncHttpClient,
         rate_per_sec: float = 4.0,
     ) -> None:
         self.client = client

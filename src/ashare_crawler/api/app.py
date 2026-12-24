@@ -20,11 +20,14 @@ from ashare_crawler.config import Settings, get_settings
 from ashare_crawler.models.market import AdjustType, BoardType, KlinePeriod
 from ashare_crawler.models.symbol import Symbol, is_board_code, normalize_kline_symbol
 from ashare_crawler.providers import (
+    AsyncHttpClient,
     BaoStockProvider,
+    ClashSubscriptionManager,
     EastmoneyProvider,
     ExchangeProvider,
     FailoverRouter,
     ProviderError,
+    ProxyPoolClient,
     TencentProvider,
     THSProvider,
     XueqiuProvider,
@@ -54,6 +57,8 @@ _WEB_STATIC = Path(__file__).resolve().parent.parent / "web" / "static"
 class AppContainer:
     settings: Settings
     client: httpx.AsyncClient
+    proxy_pool: ProxyPoolClient
+    clash_manager: ClashSubscriptionManager | None
     parquet_store: ParquetStore
     duckdb_store: DuckDBStore
     router: FailoverRouter
@@ -89,20 +94,76 @@ def build_container(settings: Settings) -> AppContainer:
     )
     client = httpx.AsyncClient(
         timeout=settings.request_timeout,
-        proxy=settings.proxy_url or None,
         follow_redirects=True,
         limits=limits,
     )
+    proxy_providers = settings.parsed_proxy_providers()
+    clash_sub_url = (settings.clash_sub_url or "").strip()
+    static_proxy_urls = settings.parsed_proxy_urls()
+    single_proxy_url = (settings.proxy_url or "").strip()
+
+    if clash_sub_url:
+        proxy_mode = "clash"
+        initial_proxy_urls: list[str] = []
+    elif static_proxy_urls:
+        proxy_mode = "pool"
+        initial_proxy_urls = static_proxy_urls
+    elif single_proxy_url:
+        proxy_mode = "single"
+        initial_proxy_urls = [single_proxy_url]
+    else:
+        proxy_mode = "disabled"
+        initial_proxy_urls = []
+
+    proxy_pool = ProxyPoolClient(
+        direct_client=client,
+        mode=proxy_mode,
+        proxy_urls=initial_proxy_urls,
+        proxy_providers=proxy_providers,
+        timeout=settings.request_timeout,
+        fallback_direct=settings.proxy_fallback_direct,
+        max_retries=settings.proxy_max_retries,
+        failure_threshold=settings.proxy_failure_threshold,
+        cooldown_seconds=settings.proxy_cooldown_seconds,
+    )
+    clash_manager: ClashSubscriptionManager | None = None
+    if proxy_mode == "clash":
+        clash_manager = ClashSubscriptionManager(
+            proxy_pool=proxy_pool,
+            sub_url=clash_sub_url,
+            controller_url=settings.clash_controller_url,
+            secret=settings.clash_secret,
+            proxy_host=settings.clash_proxy_host,
+            base_port=settings.clash_base_port,
+            slot_count=settings.clash_slot_count,
+            max_slots=settings.clash_max_slots,
+            node_filter=settings.clash_node_filter,
+            node_exclude_filter=settings.clash_node_exclude_filter,
+            sub_update_interval=settings.clash_sub_update_interval,
+            health_check_url=settings.clash_health_check_url,
+        )
+
+    def _client_for(provider_name: str) -> AsyncHttpClient:
+        if proxy_mode != "disabled" and provider_name in proxy_providers:
+            return proxy_pool
+        return client
+
     providers = {
-        "eastmoney": EastmoneyProvider(client=client, rate_per_sec=settings.default_rate_limit),
-        "tencent": TencentProvider(client=client, rate_per_sec=settings.default_rate_limit),
+        "eastmoney": EastmoneyProvider(
+            client=_client_for("eastmoney"),
+            rate_per_sec=settings.default_rate_limit,
+        ),
+        "tencent": TencentProvider(
+            client=_client_for("tencent"),
+            rate_per_sec=settings.default_rate_limit,
+        ),
         "xueqiu": XueqiuProvider(
-            client=client,
+            client=_client_for("xueqiu"),
             cookie=settings.xueqiu_cookie,
             rate_per_sec=min(settings.default_rate_limit, 2.0),
         ),
         "ths": THSProvider(
-            client=client,
+            client=_client_for("ths"),
             cookie=settings.ths_cookie,
             rate_per_sec=min(settings.default_rate_limit, 2.0),
         ),
@@ -112,7 +173,7 @@ def build_container(settings: Settings) -> AppContainer:
             timeout=settings.request_timeout,
         ),
         "exchange": ExchangeProvider(
-            client=client,
+            client=_client_for("exchange"),
             rate_per_sec=settings.default_rate_limit,
         ),
     }
@@ -149,6 +210,8 @@ def build_container(settings: Settings) -> AppContainer:
     return AppContainer(
         settings=settings,
         client=client,
+        proxy_pool=proxy_pool,
+        clash_manager=clash_manager,
         parquet_store=parquet_store,
         duckdb_store=duckdb_store,
         router=router,
@@ -167,12 +230,23 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
 
         settings = get_settings()
         container = build_container(settings)
+        if container.clash_manager is not None:
+            await container.clash_manager.start()
         container.scheduler.start()
         app_instance.state.container = container
         try:
             yield
         finally:
             container.scheduler.shutdown()
+            if container.clash_manager is not None:
+                try:
+                    await container.clash_manager.stop()
+                except Exception as exc:
+                    logger.warning(f"Clash manager stop failed during shutdown: {exc}")
+            try:
+                await container.proxy_pool.aclose()
+            except Exception as exc:
+                logger.warning(f"Proxy pool close failed during shutdown: {exc}")
             baostock_provider = container.router.providers.get("baostock")
             if isinstance(baostock_provider, BaoStockProvider):
                 try:
@@ -208,6 +282,38 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
     @api.get("/api/providers/status")
     def providers_status() -> dict[str, Any]:
         return {"providers": _c().router.get_status()}
+
+    @api.get("/api/proxy/status")
+    def proxy_status() -> dict[str, Any]:
+        container = _c()
+        status = container.proxy_pool.get_status()
+        status["clash"] = (
+            container.clash_manager.get_status()
+            if container.clash_manager is not None
+            else None
+        )
+        return status
+
+    @api.post("/api/proxy/refresh")
+    async def proxy_refresh(
+        force_reload: bool = Query(
+            default=False,
+            description="Force pushing Mihomo YAML config before reloading subscription",
+        ),
+    ) -> dict[str, Any]:
+        container = _c()
+        if container.clash_manager is None:
+            raise HTTPException(
+                status_code=400,
+                detail="Clash subscription mode is not enabled (set ASHARE_CLASH_SUB_URL)",
+            )
+        try:
+            await container.clash_manager.refresh(force_reload=force_reload)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Clash refresh failed: {exc}") from exc
+        status = container.proxy_pool.get_status()
+        status["clash"] = container.clash_manager.get_status()
+        return status
 
     @api.get("/api/stocks")
     def list_stocks(
