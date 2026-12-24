@@ -346,6 +346,8 @@ class _FakeBaoStock:
             [
                 ["sh.600519", "贵州茅台", "2001-08-27", "", "1", "1"],
                 ["sz.000001", "平安银行", "1991-04-03", "", "1", "1"],
+                ["sz.000002", "万科A", "1991-01-29", "1990-12-19", "1", "1"],  # listed, placeholder outDate -> kept
+                ["sz.000003", "待退市", "1991-01-29", "2999-12-31", "1", "0"],  # status 0, future outDate -> filtered out
                 ["sh.000001", "上证综指", "1991-07-15", "", "2", "1"],  # index -> filtered out
                 ["sh.600001", "已退市", "1999-01-01", "2020-01-01", "1", "0"],  # delisted -> filtered out
             ],
@@ -387,10 +389,11 @@ async def test_baostock_stock_list_kline_and_adj_factor():
         bs_provider = BaoStockProvider(client=client, rate_per_sec=100.0, bs_module=fake_bs)
 
         stocks = await bs_provider.fetch_stock_list()
-        assert len(stocks) == 2
+        assert len(stocks) == 3
         assert stocks[0].symbol == "600519.SH"
         assert stocks[0].list_date == date(2001, 8, 27)
         assert stocks[1].symbol == "000001.SZ"
+        assert stocks[2].symbol == "000002.SZ"
 
         # Daily QFQ with auto-relogin recovery
         fake_bs.fail_once = True

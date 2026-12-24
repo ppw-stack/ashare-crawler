@@ -4,7 +4,7 @@ import asyncio
 import socket
 import threading
 import zlib
-from datetime import UTC, date, datetime
+from datetime import date
 from typing import Any
 
 from loguru import logger
@@ -273,10 +273,9 @@ class BaoStockProvider(BaseProvider):
             # type == "1": equity stock; status == "1": currently listed
             if str(item.get("type", "")).strip() != "1":
                 continue
+            # Delisted rows report status "0"; outDate is not used because BaoStock may
+            # fill it with a placeholder value even for listed stocks.
             if str(item.get("status", "")).strip() != "1":
-                continue
-            out_dt = _opt_date(item.get("outDate"))
-            if out_dt is not None and out_dt <= datetime.now(UTC).date():
                 continue
             raw_code = str(item.get("code", "")).strip()
             if not raw_code:
