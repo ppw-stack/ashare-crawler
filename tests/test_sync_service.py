@@ -1176,16 +1176,115 @@ async def test_sync_auction_skips_already_stored_symbols_on_full_market_resume(t
     try:
         res = await service.sync_auction(trade_date=date(2026, 12, 24))
         assert res["status"] == "completed"
-        assert res["completed"] == 2
+        # completed counts only symbols fetched in this run; stored ones are reported separately.
+        assert res["completed"] == 1
         assert res["failed"] == 0
         assert res["skipped_existing"] == 1
         assert fetched == ["600519.SH"]
+        job = next(j for j in db_store.query_jobs() if j["job_id"] == res["job_id"])
+        assert job["total_items"] == 2
+        assert job["completed_items"] == 1
     finally:
         db_store.close()
         await provider.client.aclose()
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("exc", [OSError("disk I/O error"), ValueError("corrupt parquet")])
+@pytest.mark.asyncio
+async def test_sync_auction_falls_back_to_full_sync_when_existing_lookup_fails(tmp_path, exc):
+    """A failed existing-symbols lookup must not abort the job; it falls back to syncing everything."""
+    from ashare_crawler.models.market import AuctionTick, StockInfo
+
+    fetched: list[str] = []
+
+    class _TrackingProvider(BaseProvider):
+        name = "eastmoney"
+        capabilities = ProviderCapabilities(auction=True)
+
+        async def fetch_auction(self, symbol: str, trade_date: date | None = None) -> list[AuctionTick]:
+            fetched.append(symbol)
+            return []
+
+    parquet_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "test.duckdb", parquet_store)
+    db_store.upsert_stocks(
+        [
+            StockInfo(symbol="000001.SZ", code="000001", name="平安银行", market="SZ", source="test"),
+            StockInfo(symbol="600519.SH", code="600519", name="贵州茅台", market="SH", source="test"),
+        ]
+    )
+    provider = _TrackingProvider(client=httpx.AsyncClient())
+    router = FailoverRouter({"eastmoney": provider})
+    service = SyncService(router=router, parquet_store=parquet_store, duckdb_store=db_store)
+    try:
+        with patch.object(parquet_store, "auction_symbols_for_date", side_effect=exc):
+            res = await asyncio.wait_for(
+                service.sync_auction(trade_date=date(2026, 12, 24)), timeout=10
+            )
+        assert res["status"] == "completed"
+        assert res["skipped_existing"] == 0
+        assert res["completed"] == 2
+        assert sorted(fetched) == ["000001.SZ", "600519.SH"]
+    finally:
+        db_store.close()
+        await provider.client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_sync_auction_counts_all_existing_as_skipped_not_completed(tmp_path):
+    """When every symbol is already stored, the run completes with completed=0 and no fetches."""
+    from ashare_crawler.models.market import AuctionTick, StockInfo
+
+    fetched: list[str] = []
+
+    class _TrackingProvider(BaseProvider):
+        name = "eastmoney"
+        capabilities = ProviderCapabilities(auction=True)
+
+        async def fetch_auction(self, symbol: str, trade_date: date | None = None) -> list[AuctionTick]:
+            fetched.append(symbol)
+            return []
+
+    parquet_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "test.duckdb", parquet_store)
+    db_store.upsert_stocks([StockInfo(symbol="000001.SZ", code="000001", name="平安银行", market="SZ", source="test")])
+    parquet_store.save_auction(
+        [
+            AuctionTick(
+                symbol="000001.SZ",
+                trade_date=date(2026, 12, 24),
+                trade_time="09:15:00",
+                price=12.08,
+                prev_close=12.10,
+                volume=500.0,
+                amount=604000.0,
+                deal_count=10,
+                bs_flag="B",
+                pct_change=-0.17,
+                source="eastmoney",
+            )
+        ]
+    )
+    provider = _TrackingProvider(client=httpx.AsyncClient())
+    router = FailoverRouter({"eastmoney": provider})
+    service = SyncService(router=router, parquet_store=parquet_store, duckdb_store=db_store)
+    try:
+        res = await service.sync_auction(trade_date=date(2026, 12, 24))
+        assert res["status"] == "completed"
+        assert res["completed"] == 0
+        assert res["ticks_written"] == 0
+        assert res["skipped_existing"] == 1
+        assert fetched == []
+        job = next(j for j in db_store.query_jobs() if j["job_id"] == res["job_id"])
+        assert job["status"] == "completed"
+        assert job["completed_items"] == 0
+        assert "skipped_existing=1" in job["message"]
+    finally:
+        db_store.close()
+        await provider.client.aclose()
+
+
 async def test_sync_auction_aborts_early_when_provider_trips_cooldown(tmp_path):
     """When Eastmoney trips circuit breaker and stays broken, remaining symbols are skipped, not failed."""
     from ashare_crawler.models.market import AuctionTick

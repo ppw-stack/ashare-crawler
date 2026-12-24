@@ -83,6 +83,21 @@ class EastmoneyProvider(BaseProvider):
         auction_rate_per_sec: float = 1.5,
         auction_jitter_sec: float = 0.0,
     ) -> None:
+        """Initialize the Eastmoney provider with a dedicated call-auction limiter.
+
+        Args:
+            client: Async HTTP client used for every request.
+            rate_per_sec: Request rate (requests per second) for general endpoints. Defaults to 4.0.
+            auction_rate_per_sec: Request rate (requests per second) dedicated to the
+                call-auction endpoint. Must be positive. Defaults to 1.5.
+            auction_jitter_sec: Upper bound (seconds) of the random delay waited before each
+                call-auction request; negative values are clamped to 0. Defaults to 0.0.
+
+        Raises:
+            ValueError: If ``auction_rate_per_sec`` is not positive.
+        """
+        if auction_rate_per_sec <= 0:
+            raise ValueError(f"auction_rate_per_sec must be positive, got {auction_rate_per_sec!r}")
         super().__init__(client=client, rate_per_sec=rate_per_sec)
         self._auction_limiter = TokenBucketRateLimiter(
             rate_per_sec=auction_rate_per_sec,
@@ -97,6 +112,20 @@ class EastmoneyProvider(BaseProvider):
         *,
         limiter: TokenBucketRateLimiter | None = None,
     ) -> dict[str, Any]:
+        """Send a GET request and return its JSON object response.
+
+        Args:
+            url: Request URL.
+            params: Query parameters.
+            limiter: Optional rate limiter to acquire before the request. When omitted,
+                the provider's general limiter is used.
+
+        Raises:
+            RateLimitError: The server responded with HTTP 429.
+            httpx.HTTPError: The request failed or the server returned another non-2xx
+                status (via ``raise_for_status``).
+            ProviderError: The response body is not a JSON object.
+        """
         await (limiter or self.limiter).acquire()
         resp = await self.client.get(url, params=params, headers=_EM_HEADERS)
         if resp.status_code == 429:

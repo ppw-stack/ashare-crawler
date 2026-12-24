@@ -2169,6 +2169,21 @@ class SyncService:
         circuit-breaker cooldown handling to avoid hammering Eastmoney after upstream
         disconnects. Full-market runs (``symbols is None``) automatically skip symbols
         already persisted for the target trade date so interrupted jobs resume cleanly.
+
+        Args:
+            symbols: Symbols to sync. ``None`` means the full stock universe.
+            preferred_provider: Optional provider name passed to the router instead of
+                load-balanced routing.
+            skip_existing: Whether to skip symbols already stored for ``trade_date``.
+                ``None`` infers the default from ``symbols``: full-market runs skip,
+                explicit symbol lists do not.
+            trade_date: Trade date whose stored symbols are looked up when skipping.
+                ``None`` means today in UTC+8.
+
+        Returns:
+            Result dict. ``completed`` counts only symbols fetched successfully in this run;
+            symbols skipped because they were already stored are reported separately in
+            ``skipped_existing``.
         """
         if symbols:
             target_symbols = [Symbol.from_any(s).standard for s in symbols if not is_board_code(s)]
@@ -2183,9 +2198,20 @@ class SyncService:
         eff_date = trade_date or datetime.now(tz=timezone(timedelta(hours=8))).date()
         already_synced = 0
         if should_skip_existing and target_symbols and hasattr(self.parquet_store, "auction_symbols_for_date"):
-            existing_syms = await asyncio.to_thread(
-                self.parquet_store.auction_symbols_for_date, eff_date
-            )
+            try:
+                existing_syms = await asyncio.to_thread(
+                    self.parquet_store.auction_symbols_for_date, eff_date
+                )
+            except (OSError, ValueError) as exc:
+                # Resume support must not become a new failure point: fall back to a full
+                # sync of the target symbols rather than aborting before the job is created.
+                logger.warning(
+                    "auction_symbols_for_date failed; resuming without skipping existing symbols: "
+                    "trade_date={} error={!r}",
+                    eff_date,
+                    exc,
+                )
+                existing_syms = set()
             if existing_syms:
                 pending_symbols = [s for s in target_symbols if s not in existing_syms]
                 already_synced = len(target_symbols) - len(pending_symbols)
@@ -2195,16 +2221,14 @@ class SyncService:
         job_id = f"auction-{uuid.uuid4().hex[:8]}"
         self.duckdb_store.create_job(job_id, "auction", total)
 
-        completed = already_synced
+        completed = 0
         failed = 0
         skipped = 0
         ticks_written = 0
         errors: list[str] = []
 
         if not target_symbols:
-            msg = f"ticks=0, ok={completed}, failed=0"
-            if already_synced > 0:
-                msg += f", skipped_existing={already_synced}"
+            msg = f"ticks=0, ok={completed}, failed=0, skipped_existing={already_synced}"
             self.duckdb_store.update_job(
                 job_id,
                 status="completed",

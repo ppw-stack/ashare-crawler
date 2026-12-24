@@ -33,7 +33,7 @@ services:
       ASHARE_DUCKDB_PATH: /app/data/ashare.duckdb
       ASHARE_PARQUET_DIR: /app/data/parquet
       ASHARE_SCHEDULER_ENABLED: "true"
-      ASHARE_DAILY_SYNC_CRON: "15 16 * * mon-fri"
+      ASHARE_DAILY_SYNC_CRON: "30 15 * * mon-fri"
       ASHARE_RETRY_FAILED_CRON: "30 19 * * mon-fri"
       ASHARE_RETRY_MAX_ATTEMPTS: "3"
       ASHARE_WEEKLY_SYNC_CRON: "0 2 * * sat"
