@@ -15,6 +15,7 @@ ALL_PROXY_PROVIDERS: tuple[str, ...] = (
     "ths",
     "exchange",
 )
+PROXY_SCOPES: tuple[str, ...] = ("auction",)
 _DEFAULT_CLASH_EXCLUDE_FILTER = (
     "剩余|流量|到期|过期|重置|官网|套餐|网址|通知|群|客服|订阅|邀请|返利|距离|Expire|Traffic"
 )
@@ -109,14 +110,15 @@ class Settings(BaseSettings):
         return result
 
     def parsed_proxy_providers(self) -> frozenset[str]:
-        """Parse provider names allowed to use the proxy pool.
+        """Parse provider names or task scopes allowed to use the proxy pool.
 
         Accepts ``all`` / ``*`` / blank (all HTTP providers), ``none`` (empty set),
-        or a comma-separated subset of ``ALL_PROXY_PROVIDERS``.
+        or a comma-separated subset of ``ALL_PROXY_PROVIDERS`` and ``PROXY_SCOPES``
+        (such as ``auction`` to route only Eastmoney call-auction requests via proxy).
 
         Raises:
             ValueError: If ``proxy_providers`` contains a name that is not one of
-                ``ALL_PROXY_PROVIDERS``, ``all``, ``*``, or ``none``.
+                ``ALL_PROXY_PROVIDERS``, ``PROXY_SCOPES``, ``all``, ``*``, or ``none``.
         """
         raw_val = (self.proxy_providers or "").strip()
         if not raw_val:
@@ -126,14 +128,14 @@ class Settings(BaseSettings):
             return frozenset(ALL_PROXY_PROVIDERS)
         if lowered == "none":
             return frozenset()
-        allowed = set(ALL_PROXY_PROVIDERS)
+        allowed = set(ALL_PROXY_PROVIDERS) | set(PROXY_SCOPES)
         result: set[str] = set()
         for raw in raw_val.split(","):
             token = raw.strip().lower()
             if not token:
                 continue
             if token not in allowed:
-                expected = ", ".join(ALL_PROXY_PROVIDERS)
+                expected = ", ".join((*ALL_PROXY_PROVIDERS, *PROXY_SCOPES))
                 raise ValueError(
                     f"invalid provider in proxy_providers: {token!r}; expected one of: {expected}, all, none"
                 )

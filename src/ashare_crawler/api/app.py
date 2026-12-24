@@ -154,6 +154,12 @@ def build_container(settings: Settings) -> AppContainer:
             rate_per_sec=settings.default_rate_limit,
             auction_rate_per_sec=settings.auction_rate_limit,
             auction_jitter_sec=settings.auction_jitter_sec,
+            auction_client=(
+                proxy_pool
+                if proxy_mode != "disabled"
+                and ("auction" in proxy_providers or "eastmoney" in proxy_providers)
+                else None
+            ),
         ),
         "tencent": TencentProvider(
             client=_client_for("tencent"),
