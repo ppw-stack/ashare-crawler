@@ -1,11 +1,15 @@
 """Eastmoney (东方财富) data provider."""
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
+
+import httpx
+from loguru import logger
 
 from ashare_crawler.models.market import (
     AdjFactor,
     AdjustType,
+    AuctionTick,
     BoardMember,
     BoardType,
     ConceptBoard,
@@ -65,6 +69,7 @@ class EastmoneyProvider(BaseProvider):
         boards=True,
         board_members=True,
         board_kline=True,
+        auction=True,
     )
 
     async def _get_json(self, url: str, params: dict[str, Any]) -> dict[str, Any]:
@@ -435,3 +440,103 @@ class EastmoneyProvider(BaseProvider):
                 break
             page += 1
         return members
+
+    async def fetch_auction(
+        self,
+        symbol: str,
+        trade_date: date | None = None,
+    ) -> list[AuctionTick]:
+        """Fetch same-day pre-market call-auction ticks (09:15:00 - 09:29:59) from Eastmoney.
+
+        Args:
+            symbol: Stock symbol in any format accepted by ``Symbol.from_any``.
+            trade_date: Trade date to request. ``None`` uses the current date in
+                Shanghai time (UTC+8).
+
+        Returns:
+            Parsed auction ticks; empty when the source returns no matching ticks.
+
+        Raises:
+            ProviderError: The request still fails after the transport retry, or the
+                response is unusable (non-dict JSON, HTTP error, rate limited).
+            ValueError: ``symbol`` cannot be parsed as a stock symbol.
+        """
+        sym = Symbol.from_any(symbol)
+        url = "https://push2.eastmoney.com/api/qt/stock/details/get"
+        params = {
+            "secid": sym.to_eastmoney(),
+            "fields1": "f1,f2,f3,f4",
+            "fields2": "f51,f52,f53,f54,f55",
+            "pos": "0",
+            "iscr": "1",
+        }
+        payload: dict[str, Any] | None = None
+        last_exc: Exception | None = None
+        for attempt in range(2):
+            try:
+                payload = await self._get_json(url, params)
+                break
+            except (httpx.RemoteProtocolError, httpx.ReadTimeout, httpx.ConnectError) as exc:
+                last_exc = exc
+                logger.warning(
+                    "Auction request attempt {}/2 failed for {}: url={} error={!r}",
+                    attempt + 1,
+                    sym.standard,
+                    url,
+                    exc,
+                )
+        if payload is None:
+            logger.error("Auction request failed for {}: url={} error={!r}", sym.standard, url, last_exc)
+            raise ProviderError(
+                f"Eastmoney auction request failed for {sym.standard}: {last_exc}"
+            ) from last_exc
+
+        data = payload.get("data") or {}
+        raw_details = data.get("details") or []
+        prev_close = _safe_float(data.get("prePrice"))
+        eff_date = trade_date or datetime.now(tz=timezone(timedelta(hours=8))).date()
+        bs_map = {"1": "S", "2": "B", "4": "N"}
+
+        ticks: list[AuctionTick] = []
+        for entry in raw_details:
+            if not isinstance(entry, str):
+                continue
+            parts = entry.split(",")
+            if len(parts) < 5:
+                continue
+            trade_time = parts[0].strip()
+            if not ("09:15:00" <= trade_time <= "09:29:59"):
+                if trade_time >= "09:30:00":
+                    break
+                continue
+            price = _safe_float(parts[1])
+            volume_lots = _safe_float(parts[2], 0.0) or 0.0
+            if price is None or price <= 0:
+                continue
+            try:
+                deal_count = int(parts[3])
+            except ValueError:
+                deal_count = 0
+            bs_flag = bs_map.get(parts[4].strip(), "N")
+            amount = round(price * volume_lots * 100.0, 2)
+            pct_change = (
+                round((price - prev_close) / prev_close * 100.0, 2)
+                if prev_close is not None and prev_close > 0
+                else None
+            )
+            ticks.append(
+                AuctionTick(
+                    symbol=sym.standard,
+                    trade_date=eff_date,
+                    trade_time=trade_time,
+                    price=price,
+                    prev_close=prev_close,
+                    volume=volume_lots,
+                    amount=amount,
+                    deal_count=deal_count,
+                    bs_flag=bs_flag,
+                    pct_change=pct_change,
+                    source=self.name,
+                )
+            )
+        return ticks

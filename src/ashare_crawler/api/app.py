@@ -64,7 +64,7 @@ class AppContainer:
 class SyncTriggerRequest(BaseModel):
     action: str = Field(
         ...,
-        pattern="^(stock_list|kline|realtime|boards|board_members|board_kline|intraday|retry_failed|cyq|indicators)$",
+        pattern="^(stock_list|kline|realtime|boards|board_members|board_kline|intraday|auction|retry_failed|cyq|indicators)$",
     )
     symbols: list[str] = Field(default_factory=lambda: ["600519.SH", "000001.SZ"])
     periods: list[KlinePeriod] = Field(default_factory=lambda: [KlinePeriod.DAILY])
@@ -137,6 +137,8 @@ def build_container(settings: Settings) -> AppContainer:
         realtime_sync_enabled=settings.realtime_sync_enabled,
         intraday_cron_expr=settings.intraday_sync_cron,
         intraday_sync_enabled=settings.intraday_sync_enabled,
+        auction_cron_expr=settings.auction_sync_cron,
+        auction_sync_enabled=settings.auction_sync_enabled,
         retry_failed_cron_expr=settings.retry_failed_cron,
         retry_max_attempts=settings.retry_max_attempts,
         weekly_cron_expr=settings.weekly_sync_cron,
@@ -459,6 +461,48 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
             "distribution": [b.model_dump(mode="json") for b in result.distribution],
         }
 
+    @api.get("/api/auction")
+    async def get_auction(
+        symbol: str = Query(..., description="Stock symbol (600519.SH or 000001)"),
+        trade_date: date | None = Query(default=None, description="Optional date filter (YYYY-MM-DD)"),
+        limit: int = Query(default=200, ge=1, le=2000),
+        refresh: bool = Query(default=False, description="Fetch latest same-day auction ticks from Eastmoney"),
+    ) -> dict[str, Any]:
+        try:
+            norm_symbol = normalize_kline_symbol(symbol)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if is_board_code(norm_symbol):
+            raise HTTPException(status_code=400, detail="Auction ticks are only supported for stocks")
+
+        if refresh:
+            try:
+                await _c().sync_service.sync_auction(symbols=[norm_symbol])
+            except (ProviderError, TimeoutError, OSError, ValueError) as exc:
+                # Expected upstream/storage failure of this request: log the context and
+                # traceback, then map to 502. Unexpected errors keep propagating.
+                logger.exception(
+                    "sync_auction_failed symbol={} operation=sync_auction error={}",
+                    norm_symbol,
+                    exc,
+                )
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+        ticks = _c().duckdb_store.query_auction(
+            symbol=norm_symbol,
+            trade_date=trade_date,
+            limit=limit,
+        )
+        resolved_date = ticks[-1].trade_date.isoformat() if ticks else (
+            trade_date.isoformat() if trade_date is not None else None
+        )
+        return {
+            "symbol": norm_symbol,
+            "trade_date": resolved_date,
+            "count": len(ticks),
+            "items": [t.model_dump(mode="json") for t in ticks],
+        }
+
     @api.get("/api/intraday")
     async def get_intraday(
         symbol: str = Query(..., description="Stock symbol (600519.SH) or THS board code (ths_881155)"),
@@ -643,6 +687,16 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
                     include_stocks=req.include_stocks,
                     include_boards=req.include_boards,
                     board_type=req.board_type,
+                    preferred_provider=req.provider,
+                )
+            if req.action == "auction":
+                symbols_arg = (
+                    req.symbols
+                    if ("symbols" in req.model_fields_set and req.symbols and req.symbols != ["ALL"])
+                    else None
+                )
+                return await svc.sync_auction(
+                    symbols=symbols_arg,
                     preferred_provider=req.provider,
                 )
             if req.action == "realtime":
