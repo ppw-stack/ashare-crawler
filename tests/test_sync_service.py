@@ -852,6 +852,63 @@ async def test_sync_realtime_persists_same_day_daily_klines_and_skips_suspended(
         assert bar.pct_change == 0.83
         assert bar.amplitude == 2.0
         assert bar.turnover_rate == 0.42
+        # First run: no indicator Parquet existed at the first refresh_views(), so the
+        # view has to be created by the refresh that follows the indicator write.
+        assert db_store._conn.execute("SELECT COUNT(*) FROM v_indicators").fetchone()[0] == 2
+    finally:
+        db_store.close()
+        await provider.client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_sync_realtime_refreshes_views_again_only_after_indicator_write(tmp_path, monkeypatch):
+    """A second view refresh must not run when no indicator row was persisted."""
+    from datetime import datetime
+
+    from ashare_crawler.models.market import RealtimeQuote
+
+    class _RealtimeProvider(BaseProvider):
+        name = "eastmoney"
+        capabilities = ProviderCapabilities(realtime=True)
+
+        async def fetch_realtime(self, symbols: list[str]) -> list[RealtimeQuote]:
+            return [
+                RealtimeQuote(
+                    symbol="000001.SZ",
+                    name="平安银行",
+                    price=12.10,
+                    prev_close=12.00,
+                    open=12.05,
+                    high=12.20,
+                    low=11.96,
+                    volume=500000.0,
+                    amount=605000000.0,
+                    pct_change=0.83,
+                    turnover_rate=0.42,
+                    quote_time=datetime(2026, 12, 24, 13, 15, 0),
+                    source="eastmoney",
+                ),
+            ]
+
+    parquet_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "test.duckdb", parquet_store)
+    provider = _RealtimeProvider(client=httpx.AsyncClient())
+    router = FailoverRouter({"eastmoney": provider})
+    service = SyncService(router=router, parquet_store=parquet_store, duckdb_store=db_store)
+    refresh_calls: list[int] = []
+    real_refresh = db_store.refresh_views
+
+    def counting_refresh() -> None:
+        refresh_calls.append(parquet_store.count_indicator_rows())
+        real_refresh()
+
+    monkeypatch.setattr(db_store, "refresh_views", counting_refresh)
+    try:
+        res = await service.sync_realtime(["000001.SZ"])
+        assert res["indicator_rows"] > 0
+        # (K-line persist, after indicator write); the view sees the new rows on the second call.
+        assert len(refresh_calls) == 2
+        assert refresh_calls == [0, res["indicator_rows"]]
     finally:
         db_store.close()
         await provider.client.aclose()

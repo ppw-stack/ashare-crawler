@@ -1101,7 +1101,12 @@ class SyncService:
         *,
         min_trade_date: date | None = None,
     ) -> int:
-        """Compute and upsert indicators for the given `(symbol, period, adjust)` targets."""
+        """Compute and upsert indicators for the given `(symbol, period, adjust)` targets.
+
+        When ``min_trade_date`` is given (default ``None`` persists every computed row), each
+        target series is still warmed up from its preceding bars, but only rows on/after
+        ``min_trade_date`` are upserted, and the full-partition rebuild path is not used.
+        """
         grouped: dict[tuple[KlinePeriod, AdjustType], set[str]] = defaultdict(set)
         for sym, period, adj in targets:
             grouped[(period, adj)].add(sym)
@@ -1290,6 +1295,10 @@ class SyncService:
                             ind_targets,
                             min_trade_date=min_dt,
                         )
+                        if indicator_rows > 0 and hasattr(self.duckdb_store, "refresh_views"):
+                            # The refresh above ran before any indicator Parquet existed on a
+                            # first run, so ``v_indicators`` may not have been created yet.
+                            await asyncio.to_thread(self.duckdb_store.refresh_views)
                     except (OSError, ValueError, RuntimeError) as exc:
                         logger.warning(f"Post-realtime indicator calculation failed: {exc}")
             msg = f"Updated {count} quotes"

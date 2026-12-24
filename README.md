@@ -42,6 +42,30 @@
 - 回滚：将 `ASHARE_POST_MARKET_INTRADAY_ENABLED` 设为 `false` 并重启。
   已落盘的分时数据可保留；如需彻底清除，删除 `data/parquet/intraday/` 目录（`v_intraday` 视图随后为空）。
 
+## 实时行情同步与当日日K
+
+盘中定时任务 `realtime_sync`（`*/5 9-11,13-15 * * mon-fri`）每 5 分钟拉取一次实时行情。除写入实时行情表外，**还会把有成交的标的的当日行情直接写入日K**，因此盘中即可在日K及 MA/BOLL/MACD/KDJ/RSI 中看到当天的数据。
+
+- 当日日K的来源：实时行情的 `open`、`price`（收盘）、`high`、`low`、`volume`、`amount`，交易日取行情时间所在的日期。它不是上游的官方日K，数值会随行情变化，直至被盘后同步覆盖。
+- 只写入 `qfq` 与 `none` 两种复权；`hfq` **不写入**，因为未复权的实时价格直接写入后复权序列会破坏历史连续性。`hfq` 的当日数据要等盘后同步。
+- 停牌或尚未开盘的标的（成交量或 OHLC 非正）不写入，避免产生零成交量的合成日K。
+- 指标（MACD/KDJ/RSI/BOLL）的当日值由本地 K 线序列增量计算后写入指标 Parquet，并刷新 DuckDB 视图。
+- 盘后同步会重新拉取当日官方日K并覆盖盘中写入的行，指标随之重算。`sync_realtime` 不修改同步检查点，所以盘后同步不会跳过当日数据。
+- 落盘位置：日K 在 `data/parquet/kline/`，指标在 `data/parquet/indicators/`，均按 `(symbol, trade_date)` 幂等覆盖；DuckDB 中可通过视图 `v_kline`、`v_indicators` 与表 `stock_latest_kline` 查询。
+- 手动触发：`POST /api/sync/trigger`，`{"action": "realtime", "symbols": [...]}`，走与定时任务相同的路径，同样会写入当日日K；
+  省略 `symbols` 时只同步默认的两只标的（`600519.SH`、`000001.SZ`），不会同步全市场。
+
+### 监控与回滚
+
+- 监控信号：
+  - `GET /api/jobs`：`realtime` 类型任务的状态（`completed` / `failed`）与 `message`。消息形如
+    `Updated 100 quotes, 200 daily kline bars, 200 indicators`，后两段仅在写入成功时出现。
+  - 日志：`realtime daily kline persist failed`（`ERROR`）表示日K已写入 Parquet 但 DuckDB 未更新；
+    `Post-realtime indicator calculation failed`（`WARNING`）表示当日指标计算失败，日K不受影响，当日指标缺失直至下一次成功。
+- 回滚：设 `ASHARE_REALTIME_SYNC_ENABLED=false` 并重启，可关闭整个实时同步任务（实时行情表也不再更新）。
+  回退代码后已写入的当日日K与指标无需清理：盘后同步会用官方数据覆盖当日日K并重算指标，
+  其余交易日的数据不受影响（盘中只会写入当天）。
+
 ## 失败项自动重试
 
 同步失败的目标（K 线、板块 K 线、板块成分股、分时）会记录到 DuckDB 表 `sync_failures`，成功后自动清除。
