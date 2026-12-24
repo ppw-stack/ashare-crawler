@@ -839,3 +839,93 @@ def test_parquet_fills_derived_fields_across_year_boundary(tmp_path):
         assert jan_bar.amplitude == 5.0
     finally:
         db_store.close()
+
+
+def test_delisted_stocks_excluded_by_default_and_reconciled_by_market(tmp_path):
+    pq_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "ashare.duckdb", pq_store)
+    try:
+        db_store.upsert_stocks(
+            [
+                StockInfo(symbol="000001.SZ", code="000001", name="平安银行", market="SZ", status="listed", source="exchange"),
+                StockInfo(symbol="000033.SZ", code="000033", name="新都退", market="SZ", status="listed", source="eastmoney"),
+                StockInfo(symbol="600001.SH", code="600001", name="-", market="SH", status="listed", source="exchange"),
+                StockInfo(symbol="600519.SH", code="600519", name="贵州茅台", market="SH", status="listed", source="exchange"),
+                StockInfo(symbol="920992.BJ", code="920992", name="中科美菱", market="BJ", status="listed", source="eastmoney"),
+                StockInfo(symbol="000038.SZ", code="000038", name="大通退", market="SZ", status="delisted", source="eastmoney"),
+            ]
+        )
+
+        # Placeholder '-' name and explicit 'delisted' status are hidden by default
+        active = db_store.query_stocks(limit=50)
+        assert [s["symbol"] for s in active] == ["000001.SZ", "000033.SZ", "600519.SH", "920992.BJ"]
+        assert db_store.count_stocks() == 4
+        assert db_store.get_storage_stats()["stock_count"] == 4
+
+        # include_delisted=True exposes every stored row
+        all_rows = db_store.query_stocks(limit=50, include_delisted=True)
+        assert len(all_rows) == 6
+        assert db_store.count_stocks(include_delisted=True) == 6
+
+        # Reconciling SH + SZ marks missing SH/SZ rows delisted without touching BJ
+        marked = db_store.mark_missing_stocks_delisted(
+            active_symbols=["000001.SZ", "600519.SH"],
+            markets=["SH", "SZ"],
+        )
+        assert marked == 2  # 000033.SZ and 600001.SH
+        active_after = db_store.query_stocks(limit=50)
+        assert [s["symbol"] for s in active_after] == ["000001.SZ", "600519.SH", "920992.BJ"]
+        assert db_store.count_stocks() == 3
+        assert db_store.get_storage_stats()["stock_count"] == 3
+
+        # Board members also exclude known delisted stocks while keeping unknown/listed symbols
+        db_store.replace_board_members(
+            "BK0477",
+            [
+                BoardMember(board_code="BK0477", board_type=BoardType.INDUSTRY, symbol="600519.SH", stock_name="贵州茅台", source="eastmoney"),
+                BoardMember(board_code="BK0477", board_type=BoardType.INDUSTRY, symbol="000033.SZ", stock_name="新都退", source="eastmoney"),
+                BoardMember(board_code="BK0477", board_type=BoardType.INDUSTRY, symbol="000858.SZ", stock_name="五粮液", source="eastmoney"),
+            ],
+        )
+        members = db_store.query_board_members("BK0477")
+        assert {m["symbol"] for m in members} == {"600519.SH", "000858.SZ"}
+    finally:
+        db_store.close()
+
+
+def test_query_stocks_and_boards_sort_by_pct_change(tmp_path):
+    pq_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "ashare.duckdb", pq_store)
+    try:
+        db_store.upsert_stocks(
+            [
+                StockInfo(symbol="000001.SZ", code="000001", name="平安银行", market="SZ", source="exchange"),
+                StockInfo(symbol="000002.SZ", code="000002", name="万科A", market="SZ", source="exchange"),
+                StockInfo(symbol="600519.SH", code="600519", name="贵州茅台", market="SH", source="exchange"),
+                StockInfo(symbol="300750.SZ", code="300750", name="宁德时代", market="SZ", source="exchange"),
+            ]
+        )
+        db_store.upsert_stock_latest_klines(
+            [
+                KlineBar(symbol="000001.SZ", period=KlinePeriod.DAILY, adjust=AdjustType.QFQ, trade_date=date(2026, 12, 24), open=12.0, high=12.2, low=11.9, close=12.1, pct_change=1.2, source="eastmoney"),
+                KlineBar(symbol="000002.SZ", period=KlinePeriod.DAILY, adjust=AdjustType.QFQ, trade_date=date(2026, 12, 24), open=8.0, high=8.1, low=7.6, close=7.7, pct_change=-3.5, source="eastmoney"),
+                KlineBar(symbol="600519.SH", period=KlinePeriod.DAILY, adjust=AdjustType.QFQ, trade_date=date(2026, 12, 24), open=1500.0, high=1560.0, low=1495.0, close=1550.0, pct_change=4.8, source="eastmoney"),
+            ]
+        )
+        desc_rows = db_store.query_stocks(limit=10, sort_by="pct_change", sort_dir="desc")
+        assert [r["symbol"] for r in desc_rows] == ["600519.SH", "000001.SZ", "000002.SZ", "300750.SZ"]
+
+        asc_rows = db_store.query_stocks(limit=10, sort_by="pct_change", sort_dir="asc")
+        assert [r["symbol"] for r in asc_rows] == ["000002.SZ", "000001.SZ", "600519.SH", "300750.SZ"]
+
+        db_store.upsert_boards(
+            [
+                ConceptBoard(board_code="BK0101", board_name="银行", board_type=BoardType.INDUSTRY, pct_change=1.5, source="eastmoney"),
+                ConceptBoard(board_code="BK0102", board_name="地产", board_type=BoardType.INDUSTRY, pct_change=-2.1, source="eastmoney"),
+                ConceptBoard(board_code="BK0103", board_name="白酒", board_type=BoardType.INDUSTRY, pct_change=3.4, source="eastmoney"),
+            ]
+        )
+        boards_asc = db_store.query_boards(board_type=BoardType.INDUSTRY, sort_by="pct_change", sort_dir="asc")
+        assert [b["board_code"] for b in boards_asc] == ["BK0102", "BK0101", "BK0103"]
+    finally:
+        db_store.close()

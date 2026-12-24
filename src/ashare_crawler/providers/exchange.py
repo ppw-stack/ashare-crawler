@@ -202,6 +202,15 @@ class ExchangeProvider(BaseProvider):
                 break
 
             for item in rows:
+                delist_dt = _parse_date(item.get("DELIST_DATE"))
+                state_code = str(item.get("STATE_CODE") or "").strip()
+                stock_state = str(item.get("STATE_CODE_STOCK") or "").strip()
+                if (
+                    (delist_dt is not None and delist_dt <= date.today())
+                    or state_code == "3"
+                    or stock_state == "6"
+                ):
+                    continue
                 code = str(item.get("A_STOCK_CODE") or "").strip()
                 if len(code) != 6 or not code.isdigit():
                     continue
@@ -211,8 +220,13 @@ class ExchangeProvider(BaseProvider):
                     continue
                 if sym.market != Market.SH or sym.standard in seen:
                     continue
+                sec_name = str(item.get("SEC_NAME_CN") or "").strip()
+                if sec_name == "-":
+                    continue
+                name = sec_name or str(item.get("COMPANY_ABBR") or "").strip()
+                if not name or name == "-":
+                    continue
                 seen.add(sym.standard)
-                name = str(item.get("SEC_NAME_CN") or item.get("COMPANY_ABBR") or "").strip()
                 industry_raw = str(item.get("CSRC_CODE_DESC") or "").strip()
                 stocks.append(
                     StockInfo(

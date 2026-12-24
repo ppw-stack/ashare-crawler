@@ -273,6 +273,8 @@ class BaoStockProvider(BaseProvider):
             # type == "1": equity stock; status == "1": currently listed
             if str(item.get("type", "")).strip() != "1":
                 continue
+            # Delisted rows report status "0"; outDate is not used because BaoStock may
+            # fill it with a placeholder value even for listed stocks.
             if str(item.get("status", "")).strip() != "1":
                 continue
             raw_code = str(item.get("code", "")).strip()
