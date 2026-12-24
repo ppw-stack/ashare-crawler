@@ -35,6 +35,10 @@ class Settings(BaseSettings):
 
     scheduler_enabled: bool = True
     post_market_intraday_enabled: bool = True
+    realtime_sync_enabled: bool = True
+    realtime_sync_cron: str = "*/5 9-11,13-15 * * mon-fri"
+    intraday_sync_enabled: bool = True
+    intraday_sync_cron: str = "5 12,15 * * mon-fri"
     daily_sync_cron: str = "30 15 * * mon-fri"
     retry_failed_cron: str = "30 19 * * mon-fri"
     retry_max_attempts: int = Field(default=3, ge=1, le=10)

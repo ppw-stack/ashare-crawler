@@ -1,4 +1,6 @@
-"""APScheduler wrapper for daily, weekly, and monthly incremental stock synchronization."""
+"""APScheduler wrapper for realtime, intraday, daily, weekly, and monthly stock synchronization."""
+
+from datetime import datetime, time
 
 import httpx
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -6,18 +8,36 @@ from apscheduler.triggers.cron import CronTrigger
 from loguru import logger
 
 from ashare_crawler.models.market import KlinePeriod
+from ashare_crawler.providers.base import ProviderError
 from ashare_crawler.services.sync_service import SyncService
 from ashare_crawler.storage.duckdb_store import DuckDBStore
 
+_MORNING_START = time(9, 25)
+_MORNING_END = time(11, 35)
+_AFTERNOON_START = time(12, 55)
+_AFTERNOON_END = time(15, 5)
+
+
+def _is_cn_trading_window(now: datetime) -> bool:
+    """Return True when ``now`` falls inside A-share trading sessions (09:25-11:35 / 12:55-15:05)."""
+    if now.weekday() >= 5:
+        return False
+    t = now.time()
+    return (_MORNING_START <= t <= _MORNING_END) or (_AFTERNOON_START <= t <= _AFTERNOON_END)
+
 
 class SyncScheduler:
-    """Schedules daily post-market, weekly, and monthly incremental K-line & board syncs."""
+    """Schedules realtime, intraday, daily post-market, weekly, and monthly syncs."""
 
     def __init__(
         self,
         sync_service: SyncService,
         duckdb_store: DuckDBStore,
         cron_expr: str = "30 15 * * mon-fri",
+        realtime_cron_expr: str = "*/5 9-11,13-15 * * mon-fri",
+        realtime_sync_enabled: bool = True,
+        intraday_cron_expr: str = "5 12,15 * * mon-fri",
+        intraday_sync_enabled: bool = True,
         retry_failed_cron_expr: str = "30 19 * * mon-fri",
         retry_max_attempts: int = 3,
         weekly_cron_expr: str = "0 2 * * sat",
@@ -28,6 +48,10 @@ class SyncScheduler:
         self.sync_service = sync_service
         self.duckdb_store = duckdb_store
         self.cron_expr = cron_expr
+        self.realtime_cron_expr = realtime_cron_expr
+        self.realtime_sync_enabled = realtime_sync_enabled
+        self.intraday_cron_expr = intraday_cron_expr
+        self.intraday_sync_enabled = intraday_sync_enabled
         self.retry_failed_cron_expr = retry_failed_cron_expr
         self.retry_max_attempts = max(1, retry_max_attempts)
         self.weekly_cron_expr = weekly_cron_expr
@@ -40,6 +64,24 @@ class SyncScheduler:
         if not self.enabled:
             logger.info("Background sync scheduler disabled by configuration")
             return
+        if self.realtime_sync_enabled:
+            self._scheduler.add_job(
+                self._run_realtime_sync,
+                trigger=CronTrigger.from_crontab(self.realtime_cron_expr),
+                id="realtime_sync",
+                replace_existing=True,
+                max_instances=1,
+                coalesce=True,
+            )
+        if self.intraday_sync_enabled:
+            self._scheduler.add_job(
+                self._run_intraday_sync,
+                trigger=CronTrigger.from_crontab(self.intraday_cron_expr),
+                id="intraday_sync",
+                replace_existing=True,
+                max_instances=1,
+                coalesce=True,
+            )
         self._scheduler.add_job(
             self._run_post_market_sync,
             trigger=CronTrigger.from_crontab(self.cron_expr),
@@ -67,6 +109,8 @@ class SyncScheduler:
         self._scheduler.start()
         logger.info(
             "Started sync scheduler with "
+            f"realtime={self.realtime_cron_expr if self.realtime_sync_enabled else 'disabled'!r}, "
+            f"intraday={self.intraday_cron_expr if self.intraday_sync_enabled else 'disabled'!r}, "
             f"daily={self.cron_expr!r}, retry_failed={self.retry_failed_cron_expr!r}, "
             f"weekly={self.weekly_cron_expr!r}, monthly={self.monthly_cron_expr!r}"
         )
@@ -148,6 +192,34 @@ class SyncScheduler:
             )
         except (httpx.HTTPError, TimeoutError, OSError, ValueError) as exc:
             logger.warning(f"Scheduled {label} board kline incremental sync failed: {exc}")
+
+    async def _run_realtime_sync(
+        self,
+        *,
+        now: datetime | None = None,
+        ignore_trading_window: bool = False,
+    ) -> None:
+        current = now or datetime.now()
+        if not ignore_trading_window and not _is_cn_trading_window(current):
+            logger.debug(f"Skipping scheduled realtime sync outside trading window ({current.time()})")
+            return
+        stocks = self.duckdb_store.query_stocks(limit=10000, include_latest=False)
+        symbols = [s["symbol"] for s in stocks]
+        if not symbols:
+            return
+        try:
+            await self.sync_service.sync_realtime(symbols=symbols)
+        except (ProviderError, httpx.HTTPError, TimeoutError, OSError, ValueError):
+            logger.exception("Scheduled realtime sync failed")
+
+    async def _run_intraday_sync(self) -> None:
+        try:
+            await self.sync_service.sync_intraday(
+                include_stocks=True,
+                include_boards=True,
+            )
+        except (httpx.HTTPError, TimeoutError, OSError, ValueError):
+            logger.exception("Scheduled intraday sync failed")
 
     async def _run_retry_failed_sync(self) -> None:
         try:
