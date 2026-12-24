@@ -531,6 +531,7 @@ class EastmoneyProvider(BaseProvider):
         }
         payload: dict[str, Any] | None = None
         last_exc: Exception | None = None
+        last_502: httpx.HTTPStatusError | None = None
         for attempt in range(2):
             try:
                 if self._auction_jitter_sec > 0:
@@ -542,6 +543,17 @@ class EastmoneyProvider(BaseProvider):
                     client=self._auction_client,
                 )
                 break
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code == 502:
+                    last_502 = exc
+                    logger.debug(
+                        "Auction request attempt {}/2 returned HTTP 502 for {}: url={}",
+                        attempt + 1,
+                        sym.standard,
+                        url,
+                    )
+                    continue
+                raise
             except (httpx.RemoteProtocolError, httpx.ReadTimeout, httpx.ConnectError) as exc:
                 last_exc = exc
                 logger.warning(
@@ -552,6 +564,15 @@ class EastmoneyProvider(BaseProvider):
                     exc,
                 )
         if payload is None:
+            if last_502 is not None and last_exc is None:
+                logger.debug(
+                    "Eastmoney auction unavailable for {} (HTTP 502 after retry); "
+                    "not penalizing provider health",
+                    sym.standard,
+                )
+                raise UnsupportedProviderError(
+                    f"Eastmoney auction unavailable for {sym.standard} (HTTP 502)"
+                ) from last_502
             logger.error("Auction request failed for {}: url={} error={!r}", sym.standard, url, last_exc)
             raise ProviderError(
                 f"Eastmoney auction request failed for {sym.standard}: {last_exc}"

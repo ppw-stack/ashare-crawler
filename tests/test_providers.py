@@ -1526,3 +1526,36 @@ def test_eastmoney_provider_rejects_non_positive_auction_rate():
                 EastmoneyProvider(client=client, auction_rate_per_sec=bad)
     finally:
         asyncio.run(client.aclose())
+
+
+@pytest.mark.asyncio
+async def test_eastmoney_fetch_auction_502_retries_then_raises_unsupported_without_breaker():
+    """Per-symbol HTTP 502 retries once, then raises UnsupportedProviderError without tripping breaker."""
+    from ashare_crawler.providers.router import FailoverRouter
+
+    url = "https://push2.eastmoney.com/api/qt/stock/details/get"
+    with respx.mock(assert_all_called=True) as mock:
+        route = mock.get(url)
+        async with httpx.AsyncClient() as client:
+            em = EastmoneyProvider(client=client, rate_per_sec=100.0, auction_rate_per_sec=100.0)
+            router = FailoverRouter({"eastmoney": em}, failure_threshold=2)
+
+            # 1. Persistent 502 (e.g. delisted stock) retries once and does NOT penalize router health.
+            route.mock(return_value=httpx.Response(502, text="Bad Gateway"))
+            for _ in range(3):
+                with pytest.raises(ProviderError, match="HTTP 502"):
+                    await router.execute("auction", lambda p: p.fetch_auction("000047.SZ"))
+            assert router.health["eastmoney"].consecutive_failures == 0
+            assert not router.health["eastmoney"].is_open
+
+            # 2. Transient 502 followed by 200 succeeds on the second attempt.
+            route.side_effect = [
+                httpx.Response(502, text="Bad Gateway"),
+                httpx.Response(
+                    200,
+                    json={"data": {"prePrice": 10.0, "details": ["09:20:00,10.10,5,2,2"]}},
+                ),
+            ]
+            ticks = await em.fetch_auction("600519.SH")
+            assert len(ticks) == 1
+            assert ticks[0].price == 10.10
