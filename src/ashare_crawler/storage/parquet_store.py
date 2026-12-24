@@ -11,7 +11,14 @@ from typing import Any
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from ashare_crawler.models.market import AdjFactor, AdjustType, IntradayBar, KlineBar, KlinePeriod
+from ashare_crawler.models.market import (
+    AdjFactor,
+    AdjustType,
+    AuctionTick,
+    IntradayBar,
+    KlineBar,
+    KlinePeriod,
+)
 
 _KLINE_ROW_GROUP_SIZE = 50_000
 _CYQ_NUM_BUCKETS = 16
@@ -112,6 +119,22 @@ _CYQ_SCHEMA = pa.schema(
 
 _CYQ_COLUMNS = tuple(field.name for field in _CYQ_SCHEMA)
 
+_AUCTION_SCHEMA = pa.schema(
+    [
+        ("symbol", pa.string()),
+        ("trade_date", pa.date32()),
+        ("trade_time", pa.string()),
+        ("price", pa.float64()),
+        ("prev_close", pa.float64()),
+        ("volume", pa.float64()),
+        ("amount", pa.float64()),
+        ("deal_count", pa.int64()),
+        ("bs_flag", pa.string()),
+        ("pct_change", pa.float64()),
+        ("source", pa.string()),
+    ]
+)
+
 
 def _atomic_write_table(
     table: pa.Table,
@@ -170,16 +193,19 @@ class ParquetStore:
         self.intraday_dir = parquet_dir / "intraday"
         self.indicators_dir = parquet_dir / "indicators"
         self.cyq_dir = parquet_dir / "cyq"
+        self.auction_dir = parquet_dir / "auction"
         self._lock = threading.RLock()
         self._row_count_cache: dict[str, tuple[int, int, int]] = {}
         self._intraday_row_count_cache: dict[str, tuple[int, int, int]] = {}
         self._indicator_row_count_cache: dict[str, tuple[int, int, int]] = {}
         self._cyq_row_count_cache: dict[str, tuple[int, int, int]] = {}
+        self._auction_row_count_cache: dict[str, tuple[int, int, int]] = {}
         self.kline_dir.mkdir(parents=True, exist_ok=True)
         self.adj_dir.mkdir(parents=True, exist_ok=True)
         self.intraday_dir.mkdir(parents=True, exist_ok=True)
         self.indicators_dir.mkdir(parents=True, exist_ok=True)
         self.cyq_dir.mkdir(parents=True, exist_ok=True)
+        self.auction_dir.mkdir(parents=True, exist_ok=True)
 
     def has_klines(self) -> bool:
         """Return True if at least one K-line Parquet file exists."""
@@ -197,6 +223,10 @@ class ParquetStore:
         """Return True if at least one CYQ Parquet file exists."""
         return any(self.cyq_dir.rglob("*.parquet"))
 
+    def has_auction(self) -> bool:
+        """Return True if at least one pre-market auction Parquet file exists."""
+        return any(self.auction_dir.rglob("*.parquet"))
+
     def kline_glob(self) -> str:
         """Return glob pattern for DuckDB read_parquet with hive partitioning."""
         return str(self.kline_dir / "**" / "*.parquet")
@@ -212,6 +242,10 @@ class ParquetStore:
     def cyq_glob(self) -> str:
         """Return glob pattern for DuckDB read_parquet over CYQ partitions."""
         return str(self.cyq_dir / "**" / "*.parquet")
+
+    def auction_glob(self) -> str:
+        """Return glob pattern for DuckDB read_parquet over pre-market auction partitions."""
+        return str(self.auction_dir / "**" / "*.parquet")
 
     def intraday_files(
         self,
@@ -900,3 +934,108 @@ class ParquetStore:
                     table = pa.Table.from_pydict(pydict, schema=_CYQ_SCHEMA)
                     _atomic_write_table(table, part_path, row_group_size=_KLINE_ROW_GROUP_SIZE)
         return removed_total
+
+    def auction_files(
+        self,
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> list[Path]:
+        """Return sorted pre-market auction Parquet file paths matching the given date range."""
+        if not self.auction_dir.exists():
+            return []
+        matched: list[tuple[date, Path]] = []
+        for d_dir in self.auction_dir.glob("date=*"):
+            if not d_dir.is_dir():
+                continue
+            date_str = d_dir.name.removeprefix("date=")
+            try:
+                dt_val = date.fromisoformat(date_str)
+            except ValueError:
+                continue
+            if start_date is not None and dt_val < start_date:
+                continue
+            if end_date is not None and dt_val > end_date:
+                continue
+            part_file = d_dir / "data.parquet"
+            if part_file.is_file():
+                matched.append((dt_val, part_file))
+        matched.sort(key=lambda item: item[0])
+        return [p for _, p in matched]
+
+    def count_auction_rows(self) -> int:
+        """Return total pre-market auction row count using Parquet footer metadata cache."""
+        if not self.auction_dir.exists():
+            return 0
+        total = 0
+        seen: set[str] = set()
+        for path in self.auction_dir.rglob("*.parquet"):
+            if not path.is_file():
+                continue
+            key = str(path)
+            seen.add(key)
+            try:
+                st = path.stat()
+            except OSError:
+                continue
+            cached = self._auction_row_count_cache.get(key)
+            if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+                total += cached[2]
+                continue
+            try:
+                num_rows = int(pq.read_metadata(path).num_rows)
+            except Exception:
+                continue
+            self._auction_row_count_cache[key] = (st.st_mtime_ns, st.st_size, num_rows)
+            total += num_rows
+
+        if len(self._auction_row_count_cache) > len(seen):
+            for stale_key in list(self._auction_row_count_cache.keys()):
+                if stale_key not in seen:
+                    self._auction_row_count_cache.pop(stale_key, None)
+        return total
+
+    def save_auction(self, ticks: list[AuctionTick]) -> int:
+        """Upsert pre-market call-auction ticks into per-day (`date=YYYY-MM-DD`) Parquet files."""
+        if not ticks:
+            return 0
+
+        grouped: dict[date, list[AuctionTick]] = defaultdict(list)
+        for tick in ticks:
+            grouped[tick.trade_date].append(tick)
+
+        with self._lock:
+            written = 0
+            for trade_dt, group in grouped.items():
+                part_path = self.auction_dir / f"date={trade_dt.isoformat()}" / "data.parquet"
+                merged: dict[tuple[str, date, str], dict[str, Any]] = {}
+                if part_path.exists():
+                    existing_tbl = pq.read_table(part_path)
+                    for row in existing_tbl.to_pylist():
+                        key = (str(row["symbol"]), row["trade_date"], str(row["trade_time"]))
+                        merged[key] = row
+
+                for tick in group:
+                    key = (tick.symbol, tick.trade_date, tick.trade_time)
+                    merged[key] = {
+                        "symbol": tick.symbol,
+                        "trade_date": tick.trade_date,
+                        "trade_time": tick.trade_time,
+                        "price": tick.price,
+                        "prev_close": tick.prev_close,
+                        "volume": tick.volume,
+                        "amount": tick.amount,
+                        "deal_count": tick.deal_count,
+                        "bs_flag": tick.bs_flag,
+                        "pct_change": tick.pct_change,
+                        "source": tick.source,
+                    }
+                    written += 1
+
+                rows = sorted(
+                    merged.values(),
+                    key=lambda r: (str(r["symbol"]), r["trade_date"], str(r["trade_time"])),
+                )
+                table = pa.Table.from_pylist(rows, schema=_AUCTION_SCHEMA)
+                _atomic_write_table(table, part_path, row_group_size=_KLINE_ROW_GROUP_SIZE)
+
+            return written

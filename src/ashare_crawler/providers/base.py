@@ -10,6 +10,7 @@ import httpx
 from ashare_crawler.models.market import (
     AdjFactor,
     AdjustType,
+    AuctionTick,
     BoardMember,
     BoardType,
     ConceptBoard,
@@ -49,6 +50,7 @@ class ProviderCapabilities:
     board_members: bool = False
     board_kline: bool = False
     intraday: bool = False
+    auction: bool = False
 
 
 class TokenBucketRateLimiter:
@@ -126,6 +128,13 @@ class BaseProvider:
 
     async def fetch_intraday(self, symbol: str) -> list[IntradayBar]:
         raise NotImplementedError(f"{self.name} does not support fetch_intraday")
+
+    async def fetch_auction(
+        self,
+        symbol: str,
+        trade_date: date | None = None,
+    ) -> list[AuctionTick]:
+        raise NotImplementedError(f"{self.name} does not support fetch_auction")
 
 
 def resample_daily_bars(bars: list[KlineBar], period: KlinePeriod) -> list[KlineBar]:

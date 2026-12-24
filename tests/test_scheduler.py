@@ -21,6 +21,7 @@ def _make_scheduler() -> tuple[SyncScheduler, MagicMock, MagicMock]:
     sync_service.sync_board_klines = AsyncMock()
     sync_service.sync_board_members = AsyncMock()
     sync_service.sync_intraday = AsyncMock()
+    sync_service.sync_auction = AsyncMock()
     sync_service.sync_realtime = AsyncMock()
     sync_service.retry_failed_items = AsyncMock()
 
@@ -42,6 +43,7 @@ async def test_scheduler_registers_three_cron_jobs_with_expected_weekdays() -> N
         assert set(jobs) == {
             "realtime_sync",
             "intraday_sync",
+            "auction_sync",
             "post_market_sync",
             "retry_failed_sync",
             "weekly_kline_sync",
@@ -199,6 +201,21 @@ async def test_intraday_sync_runs_for_stocks_and_boards() -> None:
         include_stocks=True,
         include_boards=True,
     )
+
+
+@pytest.mark.asyncio
+async def test_auction_sync_runs_and_can_be_disabled() -> None:
+    scheduler, sync_service, _ = _make_scheduler()
+    await scheduler._run_auction_sync()
+    sync_service.sync_auction.assert_awaited_once_with()
+
+    scheduler.auction_sync_enabled = False
+    scheduler.start()
+    try:
+        ids = {job.id for job in scheduler._scheduler.get_jobs()}
+        assert "auction_sync" not in ids
+    finally:
+        scheduler.shutdown()
 
 
 @pytest.mark.asyncio

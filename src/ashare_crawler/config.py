@@ -39,6 +39,8 @@ class Settings(BaseSettings):
     realtime_sync_cron: str = "*/5 9-11,13-15 * * mon-fri"
     intraday_sync_enabled: bool = True
     intraday_sync_cron: str = "5 12,15 * * mon-fri"
+    auction_sync_enabled: bool = True
+    auction_sync_cron: str = "15 17 * * mon-fri"
     daily_sync_cron: str = "15 16 * * mon-fri"
     retry_failed_cron: str = "30 19 * * mon-fri"
     retry_max_attempts: int = Field(default=3, ge=1, le=10)

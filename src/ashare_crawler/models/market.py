@@ -89,6 +89,22 @@ class IntradayBar(BaseModel):
     source: str
 
 
+class AuctionTick(BaseModel):
+    """Normalized pre-market call-auction snapshot/tick (09:15:00 - 09:29:59)."""
+
+    symbol: str
+    trade_date: date
+    trade_time: str
+    price: float
+    prev_close: float | None = None
+    volume: float = 0.0
+    amount: float = 0.0
+    deal_count: int = 0
+    bs_flag: str = "N"
+    pct_change: float | None = None
+    source: str
+
+
 class RealtimeQuote(BaseModel):
     """Normalized real-time market snapshot."""
 

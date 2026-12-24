@@ -72,6 +72,7 @@ class FailoverRouter:
         "board_members": ["ths"],
         "board_kline": ["ths"],
         "intraday": ["ths"],
+        "auction": ["eastmoney"],
     }
 
     LOAD_BALANCE_POOLS: dict[str, list[str]] = {

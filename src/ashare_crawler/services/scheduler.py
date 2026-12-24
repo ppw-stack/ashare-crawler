@@ -38,6 +38,8 @@ class SyncScheduler:
         realtime_sync_enabled: bool = True,
         intraday_cron_expr: str = "5 12,15 * * mon-fri",
         intraday_sync_enabled: bool = True,
+        auction_cron_expr: str = "15 17 * * mon-fri",
+        auction_sync_enabled: bool = True,
         retry_failed_cron_expr: str = "30 19 * * mon-fri",
         retry_max_attempts: int = 3,
         weekly_cron_expr: str = "0 2 * * sat",
@@ -52,6 +54,8 @@ class SyncScheduler:
         self.realtime_sync_enabled = realtime_sync_enabled
         self.intraday_cron_expr = intraday_cron_expr
         self.intraday_sync_enabled = intraday_sync_enabled
+        self.auction_cron_expr = auction_cron_expr
+        self.auction_sync_enabled = auction_sync_enabled
         self.retry_failed_cron_expr = retry_failed_cron_expr
         self.retry_max_attempts = max(1, retry_max_attempts)
         self.weekly_cron_expr = weekly_cron_expr
@@ -78,6 +82,15 @@ class SyncScheduler:
                 self._run_intraday_sync,
                 trigger=CronTrigger.from_crontab(self.intraday_cron_expr),
                 id="intraday_sync",
+                replace_existing=True,
+                max_instances=1,
+                coalesce=True,
+            )
+        if self.auction_sync_enabled:
+            self._scheduler.add_job(
+                self._run_auction_sync,
+                trigger=CronTrigger.from_crontab(self.auction_cron_expr),
+                id="auction_sync",
                 replace_existing=True,
                 max_instances=1,
                 coalesce=True,
@@ -111,6 +124,7 @@ class SyncScheduler:
             "Started sync scheduler with "
             f"realtime={self.realtime_cron_expr if self.realtime_sync_enabled else 'disabled'!r}, "
             f"intraday={self.intraday_cron_expr if self.intraday_sync_enabled else 'disabled'!r}, "
+            f"auction={self.auction_cron_expr if self.auction_sync_enabled else 'disabled'!r}, "
             f"daily={self.cron_expr!r}, retry_failed={self.retry_failed_cron_expr!r}, "
             f"weekly={self.weekly_cron_expr!r}, monthly={self.monthly_cron_expr!r}"
         )
@@ -220,6 +234,12 @@ class SyncScheduler:
             )
         except (httpx.HTTPError, TimeoutError, OSError, ValueError):
             logger.exception("Scheduled intraday sync failed")
+
+    async def _run_auction_sync(self) -> None:
+        try:
+            await self.sync_service.sync_auction()
+        except (ProviderError, httpx.HTTPError, TimeoutError, OSError, ValueError):
+            logger.exception("Scheduled auction sync failed")
 
     async def _run_retry_failed_sync(self) -> None:
         try:

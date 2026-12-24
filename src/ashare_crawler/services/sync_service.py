@@ -21,6 +21,7 @@ from loguru import logger
 from ashare_crawler.models.market import (
     ALL_ADJUST_TYPES,
     AdjustType,
+    AuctionTick,
     BoardType,
     IntradayBar,
     KlineBar,
@@ -2010,6 +2011,7 @@ class SyncService:
         bmem_codes: list[str] = []
         intraday_stocks: list[str] = []
         intraday_boards: list[str] = []
+        auction_stocks: list[str] = []
 
         for row in pending:
             jtype = str(row["job_type"])
@@ -2027,6 +2029,8 @@ class SyncService:
                     intraday_boards.append(target)
                 else:
                     intraday_stocks.append(target)
+            elif jtype == "auction":
+                auction_stocks.append(target)
             else:
                 logger.warning(
                     "retry_failed: skipping unsupported job_type={} target={}",
@@ -2106,6 +2110,16 @@ class SyncService:
             total_failed += int(res.get("failed", 0))
             sub_jobs["intraday"] = res["job_id"]
 
+        if auction_stocks:
+            res = await self._run_retry_sub_job(
+                job_id, "auction", len(auction_stocks), self.sync_auction,
+                symbols=auction_stocks,
+                preferred_provider=preferred_provider,
+            )
+            total_completed += int(res.get("completed", 0))
+            total_failed += int(res.get("failed", 0))
+            sub_jobs["auction"] = res["job_id"]
+
         status = (
             "completed"
             if total_failed == 0
@@ -2138,6 +2152,181 @@ class SyncService:
             "completed": total_completed,
             "failed": total_failed,
             "sub_jobs": sub_jobs,
+        }
+
+    async def sync_auction(
+        self,
+        symbols: list[str] | None = None,
+        preferred_provider: str | None = None,
+    ) -> dict[str, Any]:
+        """Sync same-day pre-market call-auction ticks (09:15:00-09:29:59) into Parquet.
+
+        Uses conservative concurrency (at most 4 workers) to avoid triggering Eastmoney
+        upstream disconnects during full-market post-market batch runs.
+        """
+        if symbols:
+            target_symbols = [Symbol.from_any(s).standard for s in symbols if not is_board_code(s)]
+        else:
+            target_symbols = [
+                s["symbol"]
+                for s in self.duckdb_store.query_stocks(limit=10000, include_latest=False)
+                if not is_board_code(s["symbol"])
+            ]
+
+        total = len(target_symbols)
+        job_id = f"auction-{uuid.uuid4().hex[:8]}"
+        self.duckdb_store.create_job(job_id, "auction", total)
+
+        completed = 0
+        failed = 0
+        ticks_written = 0
+        errors: list[str] = []
+
+        if not target_symbols:
+            self.duckdb_store.update_job(
+                job_id,
+                status="completed",
+                completed_items=0,
+                message="ticks=0, ok=0, failed=0",
+                finished=True,
+            )
+            return {
+                "job_id": job_id,
+                "status": "completed",
+                "ticks_written": 0,
+                "completed": 0,
+                "failed": 0,
+            }
+
+        work_queue: asyncio.Queue[str] = asyncio.Queue()
+        for sym in target_symbols:
+            work_queue.put_nowait(sym)
+
+        Outcome = tuple[str, list[AuctionTick], str | None]
+        flush_size = 50
+        flush_queue: asyncio.Queue[list[Outcome] | None] = asyncio.Queue(maxsize=2)
+        buffer: list[Outcome] = []
+
+        async def _flusher() -> None:
+            nonlocal completed, failed, ticks_written
+            while True:
+                batch = await flush_queue.get()
+                if batch is None:
+                    return
+                ok_syms: list[str] = []
+                batch_ticks: list[AuctionTick] = []
+                for sym, ticks, err in batch:
+                    if err is not None:
+                        failed += 1
+                        errors.append(f"{sym}: {err}")
+                        self.duckdb_store.record_sync_failure("auction", sym, err)
+                        continue
+                    ok_syms.append(sym)
+                    batch_ticks.extend(ticks)
+
+                if batch_ticks and hasattr(self.parquet_store, "save_auction"):
+                    try:
+                        written = await asyncio.to_thread(
+                            self.parquet_store.save_auction, batch_ticks
+                        )
+                        ticks_written += written
+                        completed += len(ok_syms)
+                        for sym in ok_syms:
+                            self.duckdb_store.clear_sync_failure("auction", sym)
+                    except (OSError, ValueError, RuntimeError) as exc:
+                        failed += len(ok_syms)
+                        errors.append(f"batch save failed: {exc}")
+                        for sym in ok_syms:
+                            self.duckdb_store.record_sync_failure(
+                                "auction", sym, f"batch save failed: {exc}"
+                            )
+                else:
+                    completed += len(ok_syms)
+                    for sym in ok_syms:
+                        self.duckdb_store.clear_sync_failure("auction", sym)
+
+                await asyncio.to_thread(
+                    self.duckdb_store.update_job,
+                    job_id,
+                    completed_items=completed,
+                    failed_items=failed,
+                    message=f"progress: ticks={ticks_written}, ok={completed}, failed={failed}",
+                )
+
+        async def _worker() -> None:
+            while True:
+                try:
+                    sym = work_queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    return
+                async def _fetch_auction(provider: BaseProvider, target_sym: str = sym) -> list[AuctionTick]:
+                    return await provider.fetch_auction(target_sym)
+
+                try:
+                    ticks = await self.router.execute(
+                        "auction",
+                        _fetch_auction,
+                        preferred_provider=preferred_provider,
+                        load_balance=(preferred_provider is None),
+                    )
+                    buffer.append((sym, ticks, None))
+                except _INTRADAY_SYNC_ERRORS as exc:
+                    buffer.append((sym, [], str(exc)))
+                finally:
+                    work_queue.task_done()
+                if len(buffer) >= flush_size:
+                    to_flush = list(buffer)
+                    buffer.clear()
+                    await flush_queue.put(to_flush)
+
+        worker_count = min(4, max(1, self.max_concurrency), total)
+        flusher_task = asyncio.create_task(_flusher())
+        workers = [asyncio.create_task(_worker()) for _ in range(worker_count)]
+        try:
+            await asyncio.gather(*workers)
+            if buffer:
+                to_flush = list(buffer)
+                buffer.clear()
+                await flush_queue.put(to_flush)
+            await flush_queue.put(None)
+            await flusher_task
+        except BaseException as exc:
+            self.duckdb_store.update_job(
+                job_id,
+                status="failed",
+                completed_items=completed,
+                failed_items=failed,
+                message=f"ticks={ticks_written}, ok={completed}, failed={failed} | aborted: {exc}",
+                finished=True,
+            )
+            raise
+        finally:
+            for task in (flusher_task, *workers):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(flusher_task, *workers, return_exceptions=True)
+
+        if ticks_written > 0:
+            await asyncio.to_thread(self.duckdb_store.refresh_views)
+
+        status = "completed" if failed == 0 else ("partial" if completed > 0 else "failed")
+        msg = f"ticks={ticks_written}, ok={completed}, failed={failed}"
+        if errors:
+            msg += f" | {'; '.join(errors[:3])}"
+        self.duckdb_store.update_job(
+            job_id,
+            status=status,
+            completed_items=completed,
+            failed_items=failed,
+            message=msg,
+            finished=True,
+        )
+        return {
+            "job_id": job_id,
+            "status": status,
+            "ticks_written": ticks_written,
+            "completed": completed,
+            "failed": failed,
         }
 
     async def _run_retry_sub_job(

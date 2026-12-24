@@ -13,6 +13,7 @@ import duckdb
 
 from ashare_crawler.models.market import (
     AdjustType,
+    AuctionTick,
     BoardMember,
     BoardType,
     ConceptBoard,
@@ -219,6 +220,14 @@ class DuckDBStore:
                     f"""
                     CREATE OR REPLACE VIEW v_cyq AS
                     SELECT * FROM read_parquet('{cyq_glob}')
+                    """
+                )
+            if self.parquet_store.has_auction():
+                auction_glob = self.parquet_store.auction_glob().replace("'", "''")
+                self._conn.execute(
+                    f"""
+                    CREATE OR REPLACE VIEW v_auction AS
+                    SELECT * FROM read_parquet('{auction_glob}')
                     """
                 )
 
@@ -1405,12 +1414,75 @@ class DuckDBStore:
             result[dt] = row
         return result
 
+    def query_auction(
+        self,
+        symbol: str,
+        trade_date: date | None = None,
+        limit: int = 200,
+    ) -> list[AuctionTick]:
+        """Query pre-market call-auction ticks for a stock (defaults to latest available day)."""
+        all_files = self.parquet_store.auction_files(
+            start_date=trade_date,
+            end_date=trade_date,
+        )
+        if not all_files:
+            return []
+
+        def _query_files(target_files: list[Path]) -> list[dict[str, Any]]:
+            files_sql = self._parquet_list_sql(target_files)
+            where_clauses = ["symbol = ?"]
+            params: list[Any] = [symbol]
+            if trade_date is not None:
+                where_clauses.append("trade_date = ?")
+                params.append(trade_date)
+            params.append(limit)
+            sql = f"""
+                SELECT symbol, trade_date, trade_time, price, prev_close,
+                       volume, amount, deal_count, bs_flag, pct_change, source
+                FROM read_parquet({files_sql})
+                WHERE {' AND '.join(where_clauses)}
+                ORDER BY trade_date DESC, trade_time DESC
+                LIMIT ?
+            """
+            with self._lock:
+                cur = self._conn.execute(sql, params)
+                cols = [d[0] for d in cur.description]
+                return [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
+
+        if trade_date is None:
+            rows: list[dict[str, Any]] = []
+            for part_file in reversed(all_files):
+                rows = _query_files([part_file])
+                if rows:
+                    break
+        else:
+            rows = _query_files(all_files)
+
+        rows.reverse()
+        return [
+            AuctionTick(
+                symbol=row["symbol"],
+                trade_date=row["trade_date"],
+                trade_time=row["trade_time"],
+                price=row["price"],
+                prev_close=row["prev_close"],
+                volume=row["volume"],
+                amount=row["amount"],
+                deal_count=row["deal_count"],
+                bs_flag=row["bs_flag"],
+                pct_change=row["pct_change"],
+                source=row["source"],
+            )
+            for row in rows
+        ]
+
     def get_storage_stats(self) -> dict[str, Any]:
         """Return summary counts for UI dashboard."""
         kline_count = self.parquet_store.count_kline_rows()
         intraday_count = self.parquet_store.count_intraday_rows()
         indicator_count = self.parquet_store.count_indicator_rows()
         cyq_row_count = self.parquet_store.count_cyq_rows()
+        auction_row_count = self.parquet_store.count_auction_rows()
         with self._lock:
             stock_count = self._scalar_int("SELECT COUNT(*) FROM stock_universe")
             snap_count = self._scalar_int("SELECT COUNT(*) FROM realtime_snapshots")
@@ -1427,6 +1499,7 @@ class DuckDBStore:
             "kline_bar_count": kline_count,
             "intraday_bar_count": intraday_count,
             "indicator_row_count": indicator_count,
+            "auction_row_count": auction_row_count,
             "realtime_snapshot_count": snap_count,
             "board_count": board_count,
             "industry_board_count": industry_board_count,

@@ -964,3 +964,71 @@ async def test_sync_realtime_rolls_back_latest_kline_when_view_refresh_fails(tmp
     finally:
         db_store.close()
         await provider.client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_sync_auction_persists_ticks_and_records_failures(tmp_path):
+    """sync_auction writes pre-market call-auction ticks to Parquet and logs failures for retry."""
+    from ashare_crawler.models.market import AuctionTick
+
+    class _AuctionProvider(BaseProvider):
+        name = "eastmoney"
+        capabilities = ProviderCapabilities(auction=True)
+
+        async def fetch_auction(self, symbol: str, trade_date: date | None = None) -> list[AuctionTick]:
+            if symbol == "600519.SH":
+                raise ProviderError("upstream disconnect")
+            return [
+                AuctionTick(
+                    symbol=symbol,
+                    trade_date=date(2026, 12, 24),
+                    trade_time="09:15:00",
+                    price=12.08,
+                    prev_close=12.10,
+                    volume=572.0,
+                    amount=690976.0,
+                    deal_count=0,
+                    bs_flag="N",
+                    pct_change=-0.17,
+                    source="eastmoney",
+                ),
+                AuctionTick(
+                    symbol=symbol,
+                    trade_date=date(2026, 12, 24),
+                    trade_time="09:25:00",
+                    price=12.08,
+                    prev_close=12.10,
+                    volume=5607.0,
+                    amount=6773256.0,
+                    deal_count=342,
+                    bs_flag="S",
+                    pct_change=-0.17,
+                    source="eastmoney",
+                ),
+            ]
+
+    parquet_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "test.duckdb", parquet_store)
+    provider = _AuctionProvider(client=httpx.AsyncClient())
+    router = FailoverRouter({"eastmoney": provider})
+    service = SyncService(router=router, parquet_store=parquet_store, duckdb_store=db_store)
+    try:
+        res = await service.sync_auction(["000001.SZ", "600519.SH"])
+        assert res["status"] == "partial"
+        assert res["completed"] == 1
+        assert res["failed"] == 1
+        assert res["ticks_written"] == 2
+
+        ticks = db_store.query_auction("000001.SZ", trade_date=date(2026, 12, 24))
+        assert len(ticks) == 2
+        assert ticks[0].trade_time == "09:15:00"
+        assert ticks[1].trade_time == "09:25:00"
+        assert ticks[1].deal_count == 342
+        assert db_store.get_storage_stats()["auction_row_count"] == 2
+
+        failures = db_store.query_sync_failures(job_type="auction")
+        assert len(failures) == 1
+        assert failures[0]["target_key"] == "600519.SH"
+    finally:
+        db_store.close()
+        await provider.client.aclose()
