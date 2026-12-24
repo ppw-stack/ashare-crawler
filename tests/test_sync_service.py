@@ -1090,6 +1090,42 @@ async def test_sync_auction_counts_batch_as_failed_when_store_cannot_persist(tmp
 
 
 @pytest.mark.asyncio
+async def test_sync_auction_worker_count_not_clamped_by_max_concurrency(tmp_path):
+    """Auction workers follow auction_max_concurrency even when it exceeds max_concurrency."""
+    service, db_store, provider = _auction_service(tmp_path)
+    in_flight = 0
+    peak = 0
+
+    original_fetch = provider.fetch_auction
+
+    async def _tracked_fetch(symbol, trade_date=None):
+        nonlocal in_flight, peak
+        in_flight += 1
+        peak = max(peak, in_flight)
+        try:
+            await asyncio.sleep(0.05)
+            return await original_fetch(symbol, trade_date)
+        finally:
+            in_flight -= 1
+
+    provider.fetch_auction = _tracked_fetch
+    service.max_concurrency = 2
+    service.auction_max_concurrency = 6
+    try:
+        symbols = [f"{i:06d}.SZ" for i in range(1, 13)]
+        res = await asyncio.wait_for(service.sync_auction(symbols), timeout=20)
+
+        assert res["status"] == "completed"
+        assert res["completed"] == len(symbols)
+        # Six workers must all be in flight at once; the old clamp to max_concurrency capped this at 2.
+        assert peak > service.max_concurrency
+        assert peak <= service.auction_max_concurrency
+    finally:
+        db_store.close()
+        await provider.client.aclose()
+
+
+@pytest.mark.asyncio
 async def test_sync_auction_unexpected_save_error_does_not_hang(tmp_path):
     """An unexpected save_auction error must not leave workers blocked on the flush queue."""
     service, db_store, provider = _auction_service(tmp_path)

@@ -2422,7 +2422,7 @@ class SyncService:
                     buffer.clear()
                     await flush_queue.put(to_flush)
 
-        worker_count = min(self.auction_max_concurrency, max(1, self.max_concurrency), len(target_symbols))
+        worker_count = min(self.auction_max_concurrency, len(target_symbols))
         flusher_task = asyncio.create_task(_flusher())
         workers = [asyncio.create_task(_worker()) for _ in range(worker_count)]
         try:
