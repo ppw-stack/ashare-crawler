@@ -33,7 +33,7 @@ class SyncScheduler:
         self,
         sync_service: SyncService,
         duckdb_store: DuckDBStore,
-        cron_expr: str = "30 15 * * mon-fri",
+        cron_expr: str = "15 16 * * mon-fri",
         realtime_cron_expr: str = "*/5 9-11,13-15 * * mon-fri",
         realtime_sync_enabled: bool = True,
         intraday_cron_expr: str = "5 12,15 * * mon-fri",
