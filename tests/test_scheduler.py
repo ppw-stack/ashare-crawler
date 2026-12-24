@@ -48,8 +48,9 @@ async def test_scheduler_registers_three_cron_jobs_with_expected_weekdays() -> N
             "monthly_kline_sync",
         }
 
-        # Reference: Thursday 2026-12-17 16:00
-        ref = datetime(2026, 12, 17, 16, 0, tzinfo=UTC)
+        # Reference: Thursday 2026-12-17 16:30 UTC. Cron triggers use the local timezone, so this
+        # instant must fall after the daily 16:15 slot in both UTC and Asia/Shanghai.
+        ref = datetime(2026, 12, 17, 16, 30, tzinfo=UTC)
         rt_next = jobs["realtime_sync"].trigger.get_next_fire_time(None, ref)
         intra_next = jobs["intraday_sync"].trigger.get_next_fire_time(None, ref)
         daily_next = jobs["post_market_sync"].trigger.get_next_fire_time(None, ref)
@@ -88,7 +89,7 @@ async def test_scheduler_registers_three_cron_jobs_with_expected_weekdays() -> N
         assert retry_next is not None
         assert (retry_next.hour, retry_next.minute) == (19, 30)
         assert retry_next.weekday() in range(0, 5)
-        # Next daily after Friday 15:30 must be Monday (skipping Saturday/Sunday)
+        # Next daily after Friday 16:15 must be Monday (skipping Saturday/Sunday)
         daily_after_fri = jobs["post_market_sync"].trigger.get_next_fire_time(daily_next, daily_next)
         assert daily_after_fri is not None
         assert daily_after_fri.weekday() == 0  # Monday
