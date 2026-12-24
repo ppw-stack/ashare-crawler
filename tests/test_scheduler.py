@@ -82,8 +82,8 @@ async def test_scheduler_registers_three_cron_jobs_with_expected_weekdays() -> N
             2026,
             12,
             18,
+            16,
             15,
-            30,
         )
         assert retry_next is not None
         assert (retry_next.hour, retry_next.minute) == (19, 30)
