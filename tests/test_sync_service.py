@@ -1189,7 +1189,6 @@ async def test_sync_auction_skips_already_stored_symbols_on_full_market_resume(t
         await provider.client.aclose()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("exc", [OSError("disk I/O error"), ValueError("corrupt parquet")])
 @pytest.mark.asyncio
 async def test_sync_auction_falls_back_to_full_sync_when_existing_lookup_fails(tmp_path, exc):

@@ -1,3 +1,4 @@
+import asyncio
 import io
 import zipfile
 from datetime import date, timedelta
@@ -1524,4 +1525,4 @@ def test_eastmoney_provider_rejects_non_positive_auction_rate():
             with pytest.raises(ValueError, match="auction_rate_per_sec must be positive"):
                 EastmoneyProvider(client=client, auction_rate_per_sec=bad)
     finally:
-        client.aclose()
+        asyncio.run(client.aclose())
