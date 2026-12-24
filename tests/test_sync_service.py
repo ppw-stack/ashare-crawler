@@ -771,3 +771,196 @@ async def test_retry_failed_items_propagates_unexpected_sub_sync_errors(tmp_path
     finally:
         db_store.close()
         await _aclose(service)
+
+
+@pytest.mark.asyncio
+async def test_sync_realtime_persists_same_day_daily_klines_and_skips_suspended(tmp_path):
+    """sync_realtime writes active quotes as same-day 1d qfq/none K-lines while skipping suspended ones."""
+    from datetime import datetime
+
+    from ashare_crawler.models.market import RealtimeQuote
+
+    class _RealtimeProvider(BaseProvider):
+        name = "eastmoney"
+        capabilities = ProviderCapabilities(realtime=True)
+
+        async def fetch_realtime(self, symbols: list[str]) -> list[RealtimeQuote]:
+            return [
+                RealtimeQuote(
+                    symbol="000001.SZ",
+                    name="平安银行",
+                    price=12.10,
+                    prev_close=12.00,
+                    open=12.05,
+                    high=12.20,
+                    low=11.96,
+                    volume=500000.0,
+                    amount=605000000.0,
+                    pct_change=0.83,
+                    turnover_rate=0.42,
+                    quote_time=datetime(2026, 12, 24, 13, 15, 0),
+                    source="eastmoney",
+                ),
+                # Suspended stock: zero volume / open -> must not create synthetic K-line bar
+                RealtimeQuote(
+                    symbol="600519.SH",
+                    name="贵州茅台",
+                    price=1500.0,
+                    prev_close=1500.0,
+                    open=0.0,
+                    high=0.0,
+                    low=0.0,
+                    volume=0.0,
+                    amount=0.0,
+                    quote_time=datetime(2026, 12, 24, 13, 15, 0),
+                    source="eastmoney",
+                ),
+            ]
+
+    parquet_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "test.duckdb", parquet_store)
+    provider = _RealtimeProvider(client=httpx.AsyncClient())
+    router = FailoverRouter({"eastmoney": provider})
+    service = SyncService(router=router, parquet_store=parquet_store, duckdb_store=db_store)
+    try:
+        res = await service.sync_realtime(["000001.SZ", "600519.SH"])
+        assert res["count"] == 2
+        assert res["kline_bars_written"] == 2  # qfq + none for 000001.SZ only
+        assert res["indicator_rows"] == 2  # same-day indicators persisted for qfq + none
+
+        qfq_ind = db_store.query_indicators("000001.SZ", KlinePeriod.DAILY, AdjustType.QFQ)
+        assert date(2026, 12, 24) in qfq_ind
+        assert qfq_ind[date(2026, 12, 24)]["macd_dif"] is not None
+        assert qfq_ind[date(2026, 12, 24)]["kdj_k"] is not None
+
+        qfq_bars = db_store.query_klines_with_ma("000001.SZ", KlinePeriod.DAILY, AdjustType.QFQ, limit=5)
+        none_bars = db_store.query_klines_with_ma("000001.SZ", KlinePeriod.DAILY, AdjustType.NONE, limit=5)
+        hfq_bars = db_store.query_klines_with_ma("000001.SZ", KlinePeriod.DAILY, AdjustType.HFQ, limit=5)
+        suspended_bars = db_store.query_klines_with_ma("600519.SH", KlinePeriod.DAILY, AdjustType.QFQ, limit=5)
+
+        assert len(qfq_bars) == 1
+        assert len(none_bars) == 1
+        assert len(hfq_bars) == 0
+        assert len(suspended_bars) == 0
+        bar = qfq_bars[0]
+        assert bar.trade_date == date(2026, 12, 24)
+        assert bar.open == 12.05
+        assert bar.high == 12.20
+        assert bar.low == 11.96
+        assert bar.close == 12.10
+        assert bar.change_amount == 0.10
+        assert bar.pct_change == 0.83
+        assert bar.amplitude == 2.0
+        assert bar.turnover_rate == 0.42
+        # First run: no indicator Parquet existed at the first refresh_views(), so the
+        # view has to be created by the refresh that follows the indicator write.
+        assert db_store._conn.execute("SELECT COUNT(*) FROM v_indicators").fetchone()[0] == 2
+    finally:
+        db_store.close()
+        await provider.client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_sync_realtime_refreshes_views_again_only_after_indicator_write(tmp_path, monkeypatch):
+    """A second view refresh must not run when no indicator row was persisted."""
+    from datetime import datetime
+
+    from ashare_crawler.models.market import RealtimeQuote
+
+    class _RealtimeProvider(BaseProvider):
+        name = "eastmoney"
+        capabilities = ProviderCapabilities(realtime=True)
+
+        async def fetch_realtime(self, symbols: list[str]) -> list[RealtimeQuote]:
+            return [
+                RealtimeQuote(
+                    symbol="000001.SZ",
+                    name="平安银行",
+                    price=12.10,
+                    prev_close=12.00,
+                    open=12.05,
+                    high=12.20,
+                    low=11.96,
+                    volume=500000.0,
+                    amount=605000000.0,
+                    pct_change=0.83,
+                    turnover_rate=0.42,
+                    quote_time=datetime(2026, 12, 24, 13, 15, 0),
+                    source="eastmoney",
+                ),
+            ]
+
+    parquet_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "test.duckdb", parquet_store)
+    provider = _RealtimeProvider(client=httpx.AsyncClient())
+    router = FailoverRouter({"eastmoney": provider})
+    service = SyncService(router=router, parquet_store=parquet_store, duckdb_store=db_store)
+    refresh_calls: list[int] = []
+    real_refresh = db_store.refresh_views
+
+    def counting_refresh() -> None:
+        refresh_calls.append(parquet_store.count_indicator_rows())
+        real_refresh()
+
+    monkeypatch.setattr(db_store, "refresh_views", counting_refresh)
+    try:
+        res = await service.sync_realtime(["000001.SZ"])
+        assert res["indicator_rows"] > 0
+        # (K-line persist, after indicator write); the view sees the new rows on the second call.
+        assert len(refresh_calls) == 2
+        assert refresh_calls == [0, res["indicator_rows"]]
+    finally:
+        db_store.close()
+        await provider.client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_sync_realtime_rolls_back_latest_kline_when_view_refresh_fails(tmp_path, monkeypatch):
+    """A failed view refresh must not leave stock_latest_kline ahead of the Parquet data."""
+    from datetime import datetime
+
+    from ashare_crawler.models.market import RealtimeQuote
+
+    class _RealtimeProvider(BaseProvider):
+        name = "eastmoney"
+        capabilities = ProviderCapabilities(realtime=True)
+
+        async def fetch_realtime(self, symbols: list[str]) -> list[RealtimeQuote]:
+            return [
+                RealtimeQuote(
+                    symbol="000001.SZ",
+                    name="平安银行",
+                    price=12.10,
+                    prev_close=12.00,
+                    open=12.05,
+                    high=12.20,
+                    low=11.96,
+                    volume=500000.0,
+                    amount=605000000.0,
+                    pct_change=0.83,
+                    turnover_rate=0.42,
+                    quote_time=datetime(2026, 12, 24, 13, 15, 0),
+                    source="eastmoney",
+                ),
+            ]
+
+    parquet_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "test.duckdb", parquet_store)
+    provider = _RealtimeProvider(client=httpx.AsyncClient())
+    router = FailoverRouter({"eastmoney": provider})
+    service = SyncService(router=router, parquet_store=parquet_store, duckdb_store=db_store)
+
+    def failing_refresh_views() -> None:
+        raise RuntimeError("refresh_views failed")
+
+    monkeypatch.setattr(db_store, "refresh_views", failing_refresh_views)
+    try:
+        with pytest.raises(RuntimeError, match="refresh_views failed"):
+            await service.sync_realtime(["000001.SZ"])
+        rows = db_store._conn.execute(
+            "SELECT symbol, latest_trade_date FROM stock_latest_kline"
+        ).fetchall()
+        assert rows == []
+    finally:
+        db_store.close()
+        await provider.client.aclose()
