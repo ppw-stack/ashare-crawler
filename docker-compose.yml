@@ -1,11 +1,22 @@
 name: ashare-crawler
 
 services:
+  mihomo:
+    image: ${MIHOMO_IMAGE:-metacubex/mihomo:latest}
+    container_name: ashare-mihomo-test
+    command: ["-d", "/root/.config/mihomo", "-ext-ctl", "0.0.0.0:9090"]
+    environment:
+      TZ: Asia/Shanghai
+      CLASH_OVERRIDE_SECRET: ${ASHARE_CLASH_SECRET:-}
+    restart: unless-stopped
+
   ashare-crawler:
     build:
       context: .
       dockerfile: Dockerfile
     container_name: ashare-crawler-test
+    depends_on:
+      - mihomo
     ports:
       - "${ASHARE_HOST_PORT:-18000}:8000"
     volumes:
@@ -24,4 +35,18 @@ services:
       ASHARE_XUEQIU_COOKIE: ${ASHARE_XUEQIU_COOKIE:-}
       ASHARE_THS_COOKIE: ${ASHARE_THS_COOKIE:-}
       ASHARE_PROXY_URL: ${ASHARE_PROXY_URL:-}
+      ASHARE_PROXY_URLS: ${ASHARE_PROXY_URLS:-}
+      ASHARE_PROXY_PROVIDERS: ${ASHARE_PROXY_PROVIDERS:-all}
+      ASHARE_PROXY_FALLBACK_DIRECT: ${ASHARE_PROXY_FALLBACK_DIRECT:-true}
+      ASHARE_CLASH_SUB_URL: ${ASHARE_CLASH_SUB_URL:-}
+      ASHARE_CLASH_CONTROLLER_URL: ${ASHARE_CLASH_CONTROLLER_URL:-http://mihomo:9090}
+      ASHARE_CLASH_SECRET: ${ASHARE_CLASH_SECRET:-}
+      ASHARE_CLASH_PROXY_HOST: ${ASHARE_CLASH_PROXY_HOST:-mihomo}
+      ASHARE_CLASH_BASE_PORT: ${ASHARE_CLASH_BASE_PORT:-10000}
+      ASHARE_CLASH_SLOT_COUNT: ${ASHARE_CLASH_SLOT_COUNT:-0}
+      ASHARE_CLASH_MAX_SLOTS: ${ASHARE_CLASH_MAX_SLOTS:-128}
+      ASHARE_CLASH_NODE_FILTER: ${ASHARE_CLASH_NODE_FILTER:-}
+      ASHARE_CLASH_NODE_EXCLUDE_FILTER: ${ASHARE_CLASH_NODE_EXCLUDE_FILTER:-剩余|流量|到期|过期|重置|官网|套餐|网址|通知|群|客服|订阅|邀请|返利|距离|Expire|Traffic}
+      ASHARE_CLASH_SUB_UPDATE_INTERVAL: ${ASHARE_CLASH_SUB_UPDATE_INTERVAL:-3600}
+      ASHARE_CLASH_HEALTH_CHECK_URL: ${ASHARE_CLASH_HEALTH_CHECK_URL:-https://www.gstatic.com/generate_204}
     restart: unless-stopped

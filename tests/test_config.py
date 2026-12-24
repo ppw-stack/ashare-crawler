@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from ashare_crawler.config import Settings
+from ashare_crawler.config import ALL_PROXY_PROVIDERS, Settings
 from ashare_crawler.models.market import ALL_ADJUST_TYPES, AdjustType
 
 
@@ -34,3 +34,35 @@ def test_parsed_default_adjusts_rejects_invalid_token():
     settings = Settings(default_adjusts="qfq,qf", _env_file=None)
     with pytest.raises(ValueError, match="invalid adjust type in default_adjusts: 'qf'"):
         settings.parsed_default_adjusts()
+
+
+def test_parsed_proxy_urls_deduplicates_and_strips():
+    settings = Settings(
+        proxy_urls="http://p1:8080, socks5://p2:1080\nhttp://p1:8080 , ",
+        _env_file=None,
+    )
+    assert settings.parsed_proxy_urls() == ["http://p1:8080", "socks5://p2:1080"]
+
+
+def test_parsed_proxy_providers_modes_and_validation():
+    assert Settings(proxy_providers="all", _env_file=None).parsed_proxy_providers() == frozenset(
+        ALL_PROXY_PROVIDERS
+    )
+    assert Settings(proxy_providers="", _env_file=None).parsed_proxy_providers() == frozenset(
+        ALL_PROXY_PROVIDERS
+    )
+    assert Settings(proxy_providers="none", _env_file=None).parsed_proxy_providers() == frozenset()
+    assert Settings(
+        proxy_providers="EastMoney, ths", _env_file=None
+    ).parsed_proxy_providers() == frozenset({"eastmoney", "ths"})
+
+    with pytest.raises(ValueError, match="invalid provider in proxy_providers: 'unknown'"):
+        Settings(proxy_providers="eastmoney,unknown", _env_file=None).parsed_proxy_providers()
+
+
+def test_clash_port_range_validation():
+    with pytest.raises(ValidationError, match="exceeds 65535"):
+        Settings(clash_base_port=65500, clash_max_slots=128, _env_file=None)
+    # Boundary that fits cleanly inside 65535 (65408 + 128 - 1 = 65535)
+    ok = Settings(clash_base_port=65408, clash_max_slots=128, _env_file=None)
+    assert ok.clash_max_slots == 128

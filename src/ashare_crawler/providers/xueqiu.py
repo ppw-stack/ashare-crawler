@@ -3,11 +3,10 @@
 from datetime import datetime
 from typing import Any
 
-import httpx
-
 from ashare_crawler.models.market import RealtimeQuote
 from ashare_crawler.models.symbol import Symbol
 from ashare_crawler.providers.base import (
+    AsyncHttpClient,
     AuthRequiredError,
     BaseProvider,
     ProviderCapabilities,
@@ -25,7 +24,7 @@ class XueqiuProvider(BaseProvider):
 
     def __init__(
         self,
-        client: httpx.AsyncClient,
+        client: AsyncHttpClient,
         cookie: str | None = None,
         rate_per_sec: float = 2.0,
     ) -> None:

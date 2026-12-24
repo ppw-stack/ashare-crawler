@@ -2,6 +2,7 @@
 
 from ashare_crawler.providers.baostock import BaoStockProvider
 from ashare_crawler.providers.base import (
+    AsyncHttpClient,
     AuthRequiredError,
     BaseProvider,
     ProviderCapabilities,
@@ -12,24 +13,35 @@ from ashare_crawler.providers.base import (
 )
 from ashare_crawler.providers.eastmoney import EastmoneyProvider
 from ashare_crawler.providers.exchange import ExchangeProvider
+from ashare_crawler.providers.proxy_pool import (
+    ClashSubscriptionManager,
+    ProxyPoolClient,
+    ProxySlot,
+    mask_proxy_url,
+)
 from ashare_crawler.providers.router import FailoverRouter
 from ashare_crawler.providers.tencent import TencentProvider
 from ashare_crawler.providers.ths import THSProvider
 from ashare_crawler.providers.xueqiu import XueqiuProvider
 
 __all__ = [
+    "AsyncHttpClient",
     "AuthRequiredError",
     "BaoStockProvider",
     "BaseProvider",
+    "ClashSubscriptionManager",
     "EastmoneyProvider",
     "ExchangeProvider",
     "FailoverRouter",
     "ProviderCapabilities",
     "ProviderError",
+    "ProxyPoolClient",
+    "ProxySlot",
     "RateLimitError",
     "THSProvider",
     "TencentProvider",
     "TokenBucketRateLimiter",
     "UnsupportedProviderError",
     "XueqiuProvider",
+    "mask_proxy_url",
 ]

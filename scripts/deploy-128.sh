@@ -36,17 +36,28 @@ shell_quote() {
 # set to an empty string is still passed so it overrides (clears) the value
 # persisted there.
 build_remote_command() {
+  local key
+  local override_keys=(
+    ASHARE_XUEQIU_COOKIE
+    ASHARE_THS_COOKIE
+    ASHARE_PROXY_URL
+    ASHARE_PROXY_URLS
+    ASHARE_PROXY_PROVIDERS
+    ASHARE_PROXY_FALLBACK_DIRECT
+    ASHARE_CLASH_SUB_URL
+    ASHARE_CLASH_SECRET
+    ASHARE_CLASH_SLOT_COUNT
+    ASHARE_CLASH_MAX_SLOTS
+    ASHARE_CLASH_NODE_FILTER
+    ASHARE_CLASH_NODE_EXCLUDE_FILTER
+  )
   printf 'cd %s &&' "$(shell_quote "$REMOTE_APP")"
   printf ' ASHARE_PROD_PORT=%s' "$(shell_quote "$PROD_PORT")"
-  if [[ -n "${ASHARE_XUEQIU_COOKIE+x}" ]]; then
-    printf ' ASHARE_XUEQIU_COOKIE=%s' "$(shell_quote "$ASHARE_XUEQIU_COOKIE")"
-  fi
-  if [[ -n "${ASHARE_THS_COOKIE+x}" ]]; then
-    printf ' ASHARE_THS_COOKIE=%s' "$(shell_quote "$ASHARE_THS_COOKIE")"
-  fi
-  if [[ -n "${ASHARE_PROXY_URL+x}" ]]; then
-    printf ' ASHARE_PROXY_URL=%s' "$(shell_quote "$ASHARE_PROXY_URL")"
-  fi
+  for key in "${override_keys[@]}"; do
+    if [[ -n "${!key+x}" ]]; then
+      printf ' %s=%s' "$key" "$(shell_quote "${!key}")"
+    fi
+  done
   printf ' docker compose -f docker-compose.prod.yml up -d --force-recreate\n'
 }
 

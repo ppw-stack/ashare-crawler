@@ -3,10 +3,21 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from ashare_crawler.models.market import ALL_ADJUST_TYPES, AdjustType
+
+ALL_PROXY_PROVIDERS: tuple[str, ...] = (
+    "eastmoney",
+    "tencent",
+    "xueqiu",
+    "ths",
+    "exchange",
+)
+_DEFAULT_CLASH_EXCLUDE_FILTER = (
+    "剩余|流量|到期|过期|重置|官网|套餐|网址|通知|群|客服|订阅|邀请|返利|距离|Expire|Traffic"
+)
 
 
 class Settings(BaseSettings):
@@ -29,6 +40,24 @@ class Settings(BaseSettings):
     load_balance_enabled: bool = True
     default_adjusts: str = "none,qfq,hfq"
     proxy_url: str | None = None
+    proxy_urls: str | None = None
+    proxy_providers: str = "all"
+    proxy_fallback_direct: bool = True
+    proxy_max_retries: int = Field(default=2, ge=0, le=5)
+    proxy_failure_threshold: int = Field(default=2, ge=1, le=20)
+    proxy_cooldown_seconds: float = Field(default=60.0, ge=5.0, le=3600.0)
+
+    clash_sub_url: str | None = None
+    clash_controller_url: str = "http://mihomo:9090"
+    clash_secret: str = ""
+    clash_proxy_host: str = "mihomo"
+    clash_base_port: int = Field(default=10000, ge=1024, le=65535)
+    clash_slot_count: int = Field(default=0, ge=0, le=256)
+    clash_max_slots: int = Field(default=128, ge=1, le=256)
+    clash_node_filter: str = ""
+    clash_node_exclude_filter: str = _DEFAULT_CLASH_EXCLUDE_FILTER
+    clash_sub_update_interval: int = Field(default=3600, ge=300, le=86400)
+    clash_health_check_url: str = "https://www.gstatic.com/generate_204"
 
     xueqiu_cookie: str | None = None
     ths_cookie: str | None = None
@@ -49,6 +78,64 @@ class Settings(BaseSettings):
 
     api_host: str = "127.0.0.1"
     api_port: int = 8000
+
+    @model_validator(mode="after")
+    def _validate_clash_ports(self) -> "Settings":
+        """Reject configs whose Clash listener port range would exceed 65535.
+
+        Raises:
+            pydantic.ValidationError: If ``clash_base_port + max(clash_max_slots,
+                clash_slot_count) - 1`` exceeds 65535.
+        """
+        max_needed = max(self.clash_max_slots, self.clash_slot_count)
+        if self.clash_base_port + max_needed - 1 > 65535:
+            raise ValueError(
+                f"clash_base_port ({self.clash_base_port}) + max slots ({max_needed}) exceeds 65535"
+            )
+        return self
+
+    def parsed_proxy_urls(self) -> list[str]:
+        """Parse comma/newline-separated static proxy URLs, deduplicating in order."""
+        if not self.proxy_urls:
+            return []
+        result: list[str] = []
+        for raw in self.proxy_urls.replace("\n", ",").split(","):
+            url = raw.strip()
+            if url and url not in result:
+                result.append(url)
+        return result
+
+    def parsed_proxy_providers(self) -> frozenset[str]:
+        """Parse provider names allowed to use the proxy pool.
+
+        Accepts ``all`` / ``*`` / blank (all HTTP providers), ``none`` (empty set),
+        or a comma-separated subset of ``ALL_PROXY_PROVIDERS``.
+
+        Raises:
+            ValueError: If ``proxy_providers`` contains a name that is not one of
+                ``ALL_PROXY_PROVIDERS``, ``all``, ``*``, or ``none``.
+        """
+        raw_val = (self.proxy_providers or "").strip()
+        if not raw_val:
+            return frozenset(ALL_PROXY_PROVIDERS)
+        lowered = raw_val.lower()
+        if lowered in {"all", "*"}:
+            return frozenset(ALL_PROXY_PROVIDERS)
+        if lowered == "none":
+            return frozenset()
+        allowed = set(ALL_PROXY_PROVIDERS)
+        result: set[str] = set()
+        for raw in raw_val.split(","):
+            token = raw.strip().lower()
+            if not token:
+                continue
+            if token not in allowed:
+                expected = ", ".join(ALL_PROXY_PROVIDERS)
+                raise ValueError(
+                    f"invalid provider in proxy_providers: {token!r}; expected one of: {expected}, all, none"
+                )
+            result.add(token)
+        return frozenset(result)
 
     def parsed_default_adjusts(self) -> list[AdjustType]:
         """Parse comma-separated default adjust types, falling back to all types."""

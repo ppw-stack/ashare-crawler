@@ -144,3 +144,36 @@
 - `items`：每日筹码指标（`trade_date`、`close`、`benefit_part` 获利比例、`avg_cost` 平均成本、`cost_90_low`/`cost_90_high`/`concentration_90`、`cost_70_low`/`cost_70_high`/`concentration_70`）。
 - `distribution_date`、`distribution`：最新交易日的分价位筹码占比列表（`price`、`percent`），可用于直接绘制筹码峰。
 - `data_quality`：输入日 K 的换手率覆盖统计（`total_input_bars`、`valid_turnover_bars`、`missing_turnover_bars`、`turnover_coverage`），便于识别换手率缺失导致的计算偏差。
+
+## 多节点网络代理（Clash 订阅 / 代理池）
+
+支持三种代理模式（按优先级生效）：
+1. **Clash 订阅多节点并发（推荐）**：配置 `ASHARE_CLASH_SUB_URL` 后，通过内置 `mihomo` sidecar 拉取订阅并测速，自动为每个健康节点分配独立监听端口与独立连接池，异步并发抓取时不同请求同时从不同出口节点发出。
+2. **静态多代理池**：配置 `ASHARE_PROXY_URLS`（逗号分隔，支持 `http://`、`https://`、`socks5://`），按请求轮询并发出口。
+3. **单代理 / 隧道代理**：保留原有 `ASHARE_PROXY_URL`。
+
+> 注意：`BaoStockProvider` 使用原生 TCP socket 直连，不经过 HTTP 代理池。
+
+### 动态槽位扩展与故障隔离
+
+- **自动动态扩展**：默认 `ASHARE_CLASH_SLOT_COUNT=0`（自动模式），会根据订阅内实际健康节点数自动扩展监听端口与槽位（上限由 `ASHARE_CLASH_MAX_SLOTS` 控制，默认 `128`，最高 `256`）。订阅扩容时自动增加监听槽位，缩容时原地停用多余槽位而不中断在途请求。
+- **备用热替换**：当订阅可用节点数超过 `ASHARE_CLASH_MAX_SLOTS` 或手动设定固定 `ASHARE_CLASH_SLOT_COUNT > 0` 时，多余健康节点自动进入备用池；活跃槽位触发 `429` 或连续传输错误熔断时，会自动切换其他健康槽位重试并热替换备用节点。
+- **`403` 区分鉴权与封禁**：遇到 `403` 时仅换另一个不同节点重试一次；若第二个节点仍返回 `403`，交还数据源处理（避免雪球/同花顺 Cookie 过期误拉黑整个代理池）。
+- **按源分流与直连回退**：通过 `ASHARE_PROXY_PROVIDERS`（默认 `all`，也可设为如 `eastmoney,ths`）控制走代理的数据源；通过 `ASHARE_PROXY_FALLBACK_DIRECT`（默认 `true`）控制所有节点暂不可用时是否回退直连。
+
+### 运维配置与接口
+
+| 环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `ASHARE_CLASH_SUB_URL` | 空 | Clash 订阅链接，配置后启用多节点模式 |
+| `ASHARE_CLASH_SLOT_COUNT` | `0` | `0` 为按健康节点数自动动态扩展；`>0` 为固定槽位上限（0–256） |
+| `ASHARE_CLASH_MAX_SLOTS` | `128` | 自动扩展上限（1–256），起始端口由 `ASHARE_CLASH_BASE_PORT`（默认 `10000`）指定 |
+| `ASHARE_CLASH_NODE_FILTER` | 空 | 节点包含正则（例如 `香港\|台湾\|新加坡\|日本`） |
+| `ASHARE_CLASH_NODE_EXCLUDE_FILTER` | 机场提示节点正则 | 剔除流量/到期/官网等非代理节点 |
+| `ASHARE_PROXY_PROVIDERS` | `all` | 走代理的数据源：`all`、`none` 或逗号分隔子集（`eastmoney,tencent,xueqiu,ths,exchange`） |
+| `ASHARE_PROXY_FALLBACK_DIRECT` | `true` | 所有代理不可用/冷却时是否回退直连 |
+
+监控与操作接口：
+- `GET /api/proxy/status`：查看代理模式、活跃/健康槽位数、备用节点数、回退次数及每个槽位绑定的节点名称与延迟（所有密钥与订阅链接均脱敏）。
+- `POST /api/proxy/refresh`：手动刷新 Clash 订阅并重新分配节点（可选 `?force_reload=true` 强制重新下发 Mihomo 配置）。
+- 回滚：清空 `ASHARE_CLASH_SUB_URL`（以及 `ASHARE_PROXY_URLS`/`ASHARE_PROXY_URL`）并重启容器即可恢复直连，`mihomo` sidecar 在无订阅时仅静默空闲且不暴露宿主机端口。

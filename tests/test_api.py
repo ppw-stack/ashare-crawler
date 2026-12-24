@@ -1,4 +1,5 @@
 import re
+import uuid
 from datetime import date
 from importlib import import_module
 from unittest.mock import AsyncMock, Mock, patch
@@ -964,3 +965,93 @@ def test_api_stocks_board_filter(tmp_path):
             assert bad_resp.status_code == 400
     finally:
         container.duckdb_store.close()
+
+
+def test_api_proxy_status_routing_and_refresh(tmp_path):
+    proxy_password = f"pw-{uuid.uuid4().hex}"
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        duckdb_path=tmp_path / "data" / "ashare.duckdb",
+        parquet_dir=tmp_path / "data" / "parquet",
+        scheduler_enabled=False,
+        proxy_urls=f"http://user:{proxy_password}@127.0.0.1:10000,socks5://127.0.0.1:10001",
+        proxy_providers="eastmoney,ths",
+        _env_file=None,
+    )
+    container = build_container(settings)
+    try:
+        # Placeholder credentials generated at runtime; only the masked form may appear.
+        assert proxy_password not in str(container.proxy_pool.get_status())
+        # eastmoney & ths get proxy_pool; tencent & exchange keep direct client
+        assert container.router.providers["eastmoney"].client is container.proxy_pool
+        assert container.router.providers["ths"].client is container.proxy_pool
+        assert container.router.providers["tencent"].client is container.client
+        assert container.router.providers["exchange"].client is container.client
+        assert container.clash_manager is None
+
+        app = create_app(custom_container=container)
+        with TestClient(app) as client:
+            resp = client.get("/api/proxy/status")
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["mode"] == "pool"
+            assert data["active_slots"] == 2
+            assert data["proxy_providers"] == ["eastmoney", "ths"]
+            assert data["clash"] is None
+            assert data["slots"][0]["proxy"] == "http://***@127.0.0.1:10000"
+            assert proxy_password not in str(data)
+            assert "user:" not in str(data)
+
+            # POST /api/proxy/refresh returns 400 when Clash mode is disabled
+            refresh_resp = client.post("/api/proxy/refresh")
+            assert refresh_resp.status_code == 400
+    finally:
+        container.duckdb_store.close()
+
+
+def test_api_clash_mode_refresh_and_lifespan(monkeypatch, tmp_path):
+    sub_token = f"tok-{uuid.uuid4().hex}"
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        duckdb_path=tmp_path / "data" / "ashare.duckdb",
+        parquet_dir=tmp_path / "data" / "parquet",
+        scheduler_enabled=False,
+        clash_sub_url=f"https://sub.example.com/api?token={sub_token}",
+        clash_slot_count=0,
+        clash_max_slots=64,
+        _env_file=None,
+    )
+    container = build_container(settings)
+    assert container.clash_manager is not None
+    assert container.proxy_pool.mode == "clash"
+    container.clash_manager.start = AsyncMock()
+    container.clash_manager.stop = AsyncMock()
+    container.clash_manager.refresh = AsyncMock(return_value=container.clash_manager.get_status())
+    container.proxy_pool.aclose = AsyncMock()
+    container.client.aclose = AsyncMock()
+    container.duckdb_store.close = Mock()
+
+    app_module = import_module("ashare_crawler.api.app")
+    monkeypatch.setattr(app_module, "get_settings", lambda: settings)
+    monkeypatch.setattr(app_module, "build_container", lambda _: container)
+
+    with TestClient(create_app()) as client:
+        status_resp = client.get("/api/proxy/status")
+        assert status_resp.status_code == 200
+        payload = status_resp.json()
+        assert payload["mode"] == "clash"
+        assert payload["clash"]["configured"] is True
+        assert payload["clash"]["auto_scale"] is True
+        assert sub_token not in str(payload)
+        assert "token=" not in str(payload)
+
+        refresh_resp = client.post("/api/proxy/refresh?force_reload=true")
+        assert refresh_resp.status_code == 200
+        container.clash_manager.refresh.assert_awaited_once_with(force_reload=True)
+
+    container.clash_manager.start.assert_awaited_once_with()
+    container.clash_manager.stop.assert_awaited_once_with()
+    container.proxy_pool.aclose.assert_awaited_once_with()
+    container.client.aclose.assert_awaited_once_with()
+    container.duckdb_store.close.assert_called_once_with()
+
