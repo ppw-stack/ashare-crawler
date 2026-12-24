@@ -1363,9 +1363,8 @@ async def test_eastmoney_auction_logs_retries_and_final_failure():
     url = "https://push2.eastmoney.com/api/qt/stock/details/get"
     with respx.mock(assert_all_called=True) as mock:
         # Both transport attempts fail, so the request is given up and reported.
-        route = mock.get(url).mock(
-            side_effect=[httpx.ReadTimeout("timed out"), httpx.ConnectError("reset by peer")]
-        )
+        errors = [httpx.ReadTimeout("timed out"), httpx.ConnectError("reset by peer")]
+        route = mock.get(url).mock(side_effect=errors)
         async with httpx.AsyncClient() as client:
             em = EastmoneyProvider(client=client, rate_per_sec=100.0)
             with (
@@ -1373,19 +1372,100 @@ async def test_eastmoney_auction_logs_retries_and_final_failure():
                 pytest.raises(ProviderError, match="reset by peer") as exc_info,
             ):
                 await em.fetch_auction("600519.SH")
-            # Each failed attempt is logged with the symbol, attempt number and cause.
-            assert [c.args[0] for c in em_logger.warning.call_args_list] == [
-                f"Auction request attempt 1/2 failed for 600519.SH: url={url} "
-                "error=ReadTimeout('timed out')",
-                f"Auction request attempt 2/2 failed for 600519.SH: url={url} "
-                "error=ConnectError('reset by peer')",
+            # Each failed attempt is logged with the symbol, attempt number and cause. Arguments
+            # are passed to loguru unformatted, so the message is only built when it is emitted.
+            template = "Auction request attempt {}/2 failed for {}: url={} error={!r}"
+            assert [c.args for c in em_logger.warning.call_args_list] == [
+                (template, 1, "600519.SH", url, errors[0]),
+                (template, 2, "600519.SH", url, errors[1]),
             ]
             # The final failure is logged and the original transport error is kept as its cause.
             em_logger.error.assert_called_once_with(
-                f"Auction request failed for 600519.SH: url={url} error=ConnectError('reset by peer')"
+                "Auction request failed for {}: url={} error={!r}", "600519.SH", url, errors[1]
             )
-            assert isinstance(exc_info.value.__cause__, httpx.ConnectError)
+            assert exc_info.value.__cause__ is errors[1]
             assert route.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_eastmoney_auction_parses_details_and_filters_time_window():
+    url = "https://push2.eastmoney.com/api/qt/stock/details/get"
+    payload = {
+        "data": {
+            "prePrice": 10.0,
+            # Ticks are ordered by time; entries before 09:15:00 are skipped and parsing
+            # stops at the first tick from 09:30:00.
+            "details": [
+                "09:14:59,9.90,5,1,2",
+                "09:15:00,10.10,12,2,2",
+                "09:25:00,10.50,300,40,4",
+                "not-a-tick",
+                "09:26:00,10.40,7",
+                12345,
+                "09:27:00,-,3,1,1",
+                "09:28:00,0,3,1,1",
+                "09:29:59,10.45,8,x,1",
+                "09:30:00,10.46,9,1,1",
+                "09:30:03,10.47,9,1,1",
+            ],
+        }
+    }
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get(url).mock(return_value=httpx.Response(200, json=payload))
+        async with httpx.AsyncClient() as client:
+            em = EastmoneyProvider(client=client, rate_per_sec=100.0)
+            ticks = await em.fetch_auction("sh600519", trade_date=date(2026, 12, 24))
+
+    assert [(t.trade_time, t.price) for t in ticks] == [
+        ("09:15:00", 10.1),
+        ("09:25:00", 10.5),
+        ("09:29:59", 10.45),
+    ]
+    assert all(
+        t.symbol == "600519.SH" and t.trade_date == date(2026, 12, 24) and t.source == "eastmoney"
+        for t in ticks
+    )
+    # Volume stays in lots; the amount is lots * 100 shares * price.
+    assert [(t.volume, t.amount) for t in ticks] == [
+        (12.0, round(10.1 * 12 * 100, 2)),
+        (300.0, round(10.5 * 300 * 100, 2)),
+        (8.0, round(10.45 * 8 * 100, 2)),
+    ]
+    # Deal count and the buy/sell flag come from the 4th and 5th fields; unknown values fall
+    # back to 0 and "N".
+    assert [(t.deal_count, t.bs_flag) for t in ticks] == [(2, "B"), (40, "N"), (0, "S")]
+    # Change is relative to prePrice; the 09:25 open match is kept as an ordinary tick.
+    assert [(t.prev_close, t.pct_change) for t in ticks] == [
+        (10.0, 1.0),
+        (10.0, 5.0),
+        (10.0, 4.5),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_eastmoney_auction_handles_missing_or_unusable_source_data():
+    url = "https://push2.eastmoney.com/api/qt/stock/details/get"
+    responses = [
+        # No data at all.
+        {},
+        # No prePrice: change stays unset instead of dividing by zero.
+        {"data": {"details": ["09:20:00,10.00,1,1,1"]}},
+        # Pre-close of zero is unusable in the same way.
+        {"data": {"prePrice": 0, "details": ["09:20:00,10.00,1,1,1"]}},
+    ]
+    expected = [
+        [],
+        [("09:20:00", None, None)],
+        [("09:20:00", 0.0, None)],
+    ]
+    with respx.mock(assert_all_called=True) as mock:
+        route = mock.get(url)
+        async with httpx.AsyncClient() as client:
+            em = EastmoneyProvider(client=client, rate_per_sec=100.0)
+            for body, want in zip(responses, expected, strict=True):
+                route.mock(return_value=httpx.Response(200, json=body))
+                ticks = await em.fetch_auction("600519.SH")
+                assert [(t.trade_time, t.prev_close, t.pct_change) for t in ticks] == want
     with respx.mock(assert_all_called=True) as mock:
         mock.get("https://d.10jqka.com.cn/v2/blockrank/881155/199112/d2000.js").mock(
             return_value=httpx.Response(

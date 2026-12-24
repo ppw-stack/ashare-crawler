@@ -479,11 +479,14 @@ class EastmoneyProvider(BaseProvider):
             except (httpx.RemoteProtocolError, httpx.ReadTimeout, httpx.ConnectError) as exc:
                 last_exc = exc
                 logger.warning(
-                    f"Auction request attempt {attempt + 1}/2 failed for {sym.standard}: "
-                    f"url={url} error={exc!r}"
+                    "Auction request attempt {}/2 failed for {}: url={} error={!r}",
+                    attempt + 1,
+                    sym.standard,
+                    url,
+                    exc,
                 )
         if payload is None:
-            logger.error(f"Auction request failed for {sym.standard}: url={url} error={last_exc!r}")
+            logger.error("Auction request failed for {}: url={} error={!r}", sym.standard, url, last_exc)
             raise ProviderError(
                 f"Eastmoney auction request failed for {sym.standard}: {last_exc}"
             ) from last_exc
