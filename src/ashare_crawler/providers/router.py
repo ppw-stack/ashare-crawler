@@ -118,6 +118,7 @@ class FailoverRouter:
                     "board_members": p.capabilities.board_members,
                     "board_kline": p.capabilities.board_kline,
                     "intraday": p.capabilities.intraday,
+                    "auction": p.capabilities.auction,
                 },
             }
             for name, p in self.providers.items()

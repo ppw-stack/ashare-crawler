@@ -1114,3 +1114,120 @@ async def test_sync_auction_unexpected_save_error_does_not_hang(tmp_path):
     finally:
         db_store.close()
         await provider.client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_sync_auction_skips_already_stored_symbols_on_full_market_resume(tmp_path):
+    """Full-market sync_auction skips symbols already stored for the target trade date."""
+    from ashare_crawler.models.market import AuctionTick, StockInfo
+
+    fetched: list[str] = []
+
+    class _TrackingProvider(BaseProvider):
+        name = "eastmoney"
+        capabilities = ProviderCapabilities(auction=True)
+
+        async def fetch_auction(self, symbol: str, trade_date: date | None = None) -> list[AuctionTick]:
+            fetched.append(symbol)
+            return [
+                AuctionTick(
+                    symbol=symbol,
+                    trade_date=date(2026, 12, 24),
+                    trade_time="09:15:00",
+                    price=12.08,
+                    prev_close=12.10,
+                    volume=500.0,
+                    amount=604000.0,
+                    deal_count=10,
+                    bs_flag="B",
+                    pct_change=-0.17,
+                    source="eastmoney",
+                )
+            ]
+
+    parquet_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "test.duckdb", parquet_store)
+    db_store.upsert_stocks(
+        [
+            StockInfo(symbol="000001.SZ", code="000001", name="平安银行", market="SZ", source="test"),
+            StockInfo(symbol="600519.SH", code="600519", name="贵州茅台", market="SH", source="test"),
+        ]
+    )
+    parquet_store.save_auction(
+        [
+            AuctionTick(
+                symbol="000001.SZ",
+                trade_date=date(2026, 12, 24),
+                trade_time="09:15:00",
+                price=12.08,
+                prev_close=12.10,
+                volume=500.0,
+                amount=604000.0,
+                deal_count=10,
+                bs_flag="B",
+                pct_change=-0.17,
+                source="eastmoney",
+            )
+        ]
+    )
+    provider = _TrackingProvider(client=httpx.AsyncClient())
+    router = FailoverRouter({"eastmoney": provider})
+    service = SyncService(router=router, parquet_store=parquet_store, duckdb_store=db_store)
+    try:
+        res = await service.sync_auction(trade_date=date(2026, 12, 24))
+        assert res["status"] == "completed"
+        assert res["completed"] == 2
+        assert res["failed"] == 0
+        assert res["skipped_existing"] == 1
+        assert fetched == ["600519.SH"]
+    finally:
+        db_store.close()
+        await provider.client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_sync_auction_aborts_early_when_provider_trips_cooldown(tmp_path):
+    """When Eastmoney trips circuit breaker and stays broken, remaining symbols are skipped, not failed."""
+    from ashare_crawler.models.market import AuctionTick
+
+    calls = 0
+
+    class _BrokenProvider(BaseProvider):
+        name = "eastmoney"
+        capabilities = ProviderCapabilities(auction=True)
+
+        async def fetch_auction(self, symbol: str, trade_date: date | None = None) -> list[AuctionTick]:
+            nonlocal calls
+            calls += 1
+            raise ProviderError("Server disconnected without sending a response.")
+
+    parquet_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "test.duckdb", parquet_store)
+    provider = _BrokenProvider(client=httpx.AsyncClient())
+    # Tiny cooldown so the bounded waits finish almost instantly in unit tests.
+    router = FailoverRouter(
+        {"eastmoney": provider},
+        failure_threshold=2,
+        cooldown_seconds=0.01,
+        max_cooldown_seconds=0.02,
+    )
+    service = SyncService(
+        router=router,
+        parquet_store=parquet_store,
+        duckdb_store=db_store,
+        auction_max_concurrency=1,
+    )
+    try:
+        symbols = [f"{i:06d}.SZ" for i in range(1, 21)]
+        res = await asyncio.wait_for(service.sync_auction(symbols), timeout=10)
+        assert res["status"] == "failed"
+        assert res["completed"] == 0
+        # 2 initial failures trip breaker -> wait 1 -> 1 failure -> wait 2 -> 1 failure -> abort.
+        assert res["failed"] == 4
+        assert res["skipped"] == 16
+        assert calls == 4
+        failures = db_store.query_sync_failures(job_type="auction")
+        assert len(failures) == 4
+    finally:
+        db_store.close()
+        await provider.client.aclose()

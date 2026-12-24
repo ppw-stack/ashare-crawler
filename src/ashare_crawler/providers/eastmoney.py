@@ -1,5 +1,7 @@
 """Eastmoney (东方财富) data provider."""
 
+import asyncio
+import random
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
@@ -20,10 +22,12 @@ from ashare_crawler.models.market import (
 )
 from ashare_crawler.models.symbol import Symbol, is_board_code, normalize_board_code
 from ashare_crawler.providers.base import (
+    AsyncHttpClient,
     BaseProvider,
     ProviderCapabilities,
     ProviderError,
     RateLimitError,
+    TokenBucketRateLimiter,
     UnsupportedProviderError,
 )
 
@@ -72,8 +76,28 @@ class EastmoneyProvider(BaseProvider):
         auction=True,
     )
 
-    async def _get_json(self, url: str, params: dict[str, Any]) -> dict[str, Any]:
-        await self.limiter.acquire()
+    def __init__(
+        self,
+        client: AsyncHttpClient,
+        rate_per_sec: float = 4.0,
+        auction_rate_per_sec: float = 1.5,
+        auction_jitter_sec: float = 0.0,
+    ) -> None:
+        super().__init__(client=client, rate_per_sec=rate_per_sec)
+        self._auction_limiter = TokenBucketRateLimiter(
+            rate_per_sec=auction_rate_per_sec,
+            capacity=1.0,
+        )
+        self._auction_jitter_sec = max(0.0, auction_jitter_sec)
+
+    async def _get_json(
+        self,
+        url: str,
+        params: dict[str, Any],
+        *,
+        limiter: TokenBucketRateLimiter | None = None,
+    ) -> dict[str, Any]:
+        await (limiter or self.limiter).acquire()
         resp = await self.client.get(url, params=params, headers=_EM_HEADERS)
         if resp.status_code == 429:
             raise RateLimitError("Eastmoney rate limited (429)")
@@ -474,7 +498,9 @@ class EastmoneyProvider(BaseProvider):
         last_exc: Exception | None = None
         for attempt in range(2):
             try:
-                payload = await self._get_json(url, params)
+                if self._auction_jitter_sec > 0:
+                    await asyncio.sleep(random.uniform(0.0, self._auction_jitter_sec))
+                payload = await self._get_json(url, params, limiter=self._auction_limiter)
                 break
             except (httpx.RemoteProtocolError, httpx.ReadTimeout, httpx.ConnectError) as exc:
                 last_exc = exc
