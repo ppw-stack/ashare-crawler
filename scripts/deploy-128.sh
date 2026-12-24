@@ -15,6 +15,7 @@ SSH_KEY="${DEPLOY_SSH_KEY:-$HOME/.ssh/id_unraid}"
 REMOTE_BASE="/mnt/user/appdata/ashare-crawler"
 REMOTE_APP="${REMOTE_BASE}/app"
 REMOTE_DATA="${REMOTE_BASE}/data"
+REMOTE_MIHOMO="${REMOTE_BASE}/mihomo"
 REMOTE_BACKUP="${REMOTE_BASE}/backups"
 PROD_PORT="${ASHARE_PROD_PORT:-8093}"
 SEED_DATA=false
@@ -76,7 +77,7 @@ if [[ -z "${ASHARE_THS_COOKIE+x}" ]]; then
 fi
 
 echo "==> [1/4] Preparing remote directories on ${HOST}..."
-ssh "${SSH_OPTS[@]}" "$HOST" "mkdir -p $(shell_quote "$REMOTE_APP") $(shell_quote "$REMOTE_DATA") $(shell_quote "$REMOTE_BACKUP")"
+ssh "${SSH_OPTS[@]}" "$HOST" "mkdir -p $(shell_quote "$REMOTE_APP") $(shell_quote "$REMOTE_DATA") $(shell_quote "$REMOTE_MIHOMO") $(shell_quote "$REMOTE_BACKUP")"
 
 echo "==> [2/4] Syncing source code to ${REMOTE_APP}..."
 rsync -az --delete \
