@@ -8,6 +8,7 @@ from apscheduler.triggers.cron import CronTrigger
 from loguru import logger
 
 from ashare_crawler.models.market import KlinePeriod
+from ashare_crawler.providers.base import ProviderError
 from ashare_crawler.services.sync_service import SyncService
 from ashare_crawler.storage.duckdb_store import DuckDBStore
 
@@ -208,8 +209,8 @@ class SyncScheduler:
             return
         try:
             await self.sync_service.sync_realtime(symbols=symbols)
-        except Exception as exc:
-            logger.warning(f"Scheduled realtime sync failed: {exc}")
+        except (ProviderError, httpx.HTTPError, TimeoutError, OSError, ValueError):
+            logger.exception("Scheduled realtime sync failed")
 
     async def _run_intraday_sync(self) -> None:
         try:
@@ -217,8 +218,8 @@ class SyncScheduler:
                 include_stocks=True,
                 include_boards=True,
             )
-        except (httpx.HTTPError, TimeoutError, OSError, ValueError) as exc:
-            logger.warning(f"Scheduled intraday sync failed: {exc}")
+        except (httpx.HTTPError, TimeoutError, OSError, ValueError):
+            logger.exception("Scheduled intraday sync failed")
 
     async def _run_retry_failed_sync(self) -> None:
         try:

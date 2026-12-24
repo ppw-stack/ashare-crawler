@@ -5,9 +5,11 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 
 from ashare_crawler.models.market import KlinePeriod
+from ashare_crawler.providers.base import ProviderError
 from ashare_crawler.services.scheduler import SyncScheduler
 
 
@@ -210,3 +212,27 @@ async def test_realtime_and_intraday_jobs_can_be_disabled() -> None:
         assert "intraday_sync" not in ids
     finally:
         scheduler.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_realtime_sync_logs_expected_failures_with_traceback_and_reraises_unexpected() -> None:
+    scheduler, sync_service, _ = _make_scheduler()
+
+    sync_service.sync_realtime = AsyncMock(side_effect=ProviderError("All providers failed"))
+    await scheduler._run_realtime_sync(now=datetime(2026, 12, 24, 10, 15))
+
+    sync_service.sync_realtime = AsyncMock(side_effect=RuntimeError("bug"))
+    with pytest.raises(RuntimeError, match="bug"):
+        await scheduler._run_realtime_sync(now=datetime(2026, 12, 24, 10, 15))
+
+
+@pytest.mark.asyncio
+async def test_intraday_sync_logs_expected_failures_with_traceback_and_reraises_unexpected() -> None:
+    scheduler, sync_service, _ = _make_scheduler()
+
+    sync_service.sync_intraday = AsyncMock(side_effect=httpx.ConnectError("down"))
+    await scheduler._run_intraday_sync()
+
+    sync_service.sync_intraday = AsyncMock(side_effect=RuntimeError("bug"))
+    with pytest.raises(RuntimeError, match="bug"):
+        await scheduler._run_intraday_sync()
