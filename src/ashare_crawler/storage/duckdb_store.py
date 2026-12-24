@@ -1,6 +1,7 @@
 """DuckDB metadata store and analytical query engine over Parquet files."""
 
 import json
+import os
 import threading
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -9,7 +10,6 @@ from pathlib import Path
 from typing import Any
 
 import duckdb
-import pyarrow as pa
 
 from ashare_crawler.models.market import (
     AdjustType,
@@ -33,29 +33,6 @@ from ashare_crawler.storage.parquet_store import ParquetStore
 
 _STANDARD_MA = (5, 10, 20, 60, 120, 250)
 
-_CYQ_UPSERT_SCHEMA = pa.schema(
-    [
-        ("symbol", pa.string()),
-        ("adjust", pa.string()),
-        ("trade_date", pa.date32()),
-        ("close", pa.float64()),
-        ("benefit_part", pa.float64()),
-        ("avg_cost", pa.float64()),
-        ("cost_90_low", pa.float64()),
-        ("cost_90_high", pa.float64()),
-        ("concentration_90", pa.float64()),
-        ("cost_70_low", pa.float64()),
-        ("cost_70_high", pa.float64()),
-        ("concentration_70", pa.float64()),
-        ("distribution_json", pa.string()),
-        ("total_input_bars", pa.int64()),
-        ("valid_turnover_bars", pa.int64()),
-        ("missing_turnover_bars", pa.int64()),
-        ("turnover_coverage", pa.float64()),
-        ("updated_at", pa.timestamp("us")),
-    ]
-)
-
 
 class DuckDBStore:
     """Thread-safe DuckDB store for metadata, snapshots, and Parquet MA queries."""
@@ -67,7 +44,17 @@ class DuckDBStore:
         self._latest_kline_checked = False
         self._board_latest_kline_checked = False
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = duckdb.connect(str(self.db_path))
+        temp_dir = self.db_path.parent / ".duckdb_tmp"
+        temp_dir.mkdir(parents=True, exist_ok=True)
+        mem_limit = os.getenv("ASHARE_DUCKDB_MEMORY_LIMIT", "2GB").strip() or "2GB"
+        self._conn = duckdb.connect(
+            str(self.db_path),
+            config={
+                "memory_limit": mem_limit,
+                "temp_directory": str(temp_dir),
+                "threads": 4,
+            },
+        )
         self._init_schema()
 
     def close(self) -> None:
@@ -192,30 +179,6 @@ class DuckDBStore:
                     latest_pct_change DOUBLE,
                     updated_at TIMESTAMP NOT NULL
                 );
-
-                CREATE TABLE IF NOT EXISTS stock_cyq (
-                    symbol VARCHAR NOT NULL,
-                    adjust VARCHAR NOT NULL,
-                    trade_date DATE NOT NULL,
-                    close DOUBLE NOT NULL,
-                    benefit_part DOUBLE NOT NULL,
-                    avg_cost DOUBLE NOT NULL,
-                    cost_90_low DOUBLE NOT NULL,
-                    cost_90_high DOUBLE NOT NULL,
-                    concentration_90 DOUBLE NOT NULL,
-                    cost_70_low DOUBLE NOT NULL,
-                    cost_70_high DOUBLE NOT NULL,
-                    concentration_70 DOUBLE NOT NULL,
-                    distribution_json VARCHAR,
-                    total_input_bars INTEGER NOT NULL DEFAULT 0,
-                    valid_turnover_bars INTEGER NOT NULL DEFAULT 0,
-                    missing_turnover_bars INTEGER NOT NULL DEFAULT 0,
-                    turnover_coverage DOUBLE NOT NULL DEFAULT 0.0,
-                    updated_at TIMESTAMP NOT NULL,
-                    PRIMARY KEY (symbol, adjust, trade_date)
-                );
-                CREATE INDEX IF NOT EXISTS idx_stock_cyq_symbol_adjust_date
-                    ON stock_cyq(symbol, adjust, trade_date);
                 """
             )
             self.refresh_views()
@@ -248,6 +211,14 @@ class DuckDBStore:
                     f"""
                     CREATE OR REPLACE VIEW v_indicators AS
                     SELECT * FROM read_parquet('{ind_glob}')
+                    """
+                )
+            if self.parquet_store.has_cyq():
+                cyq_glob = self.parquet_store.cyq_glob().replace("'", "''")
+                self._conn.execute(
+                    f"""
+                    CREATE OR REPLACE VIEW v_cyq AS
+                    SELECT * FROM read_parquet('{cyq_glob}')
                     """
                 )
 
@@ -1226,78 +1197,11 @@ class DuckDBStore:
         ]
 
     def upsert_stock_cyq_rows(self, rows: Sequence[tuple[Any, ...]]) -> int:
-        """Bulk-upsert precomputed daily CYQ row tuples via Arrow table registration."""
-        if not rows:
-            return 0
-        now = datetime.now()
-        cols_list = list(zip(*rows, strict=True))
-        col_names = [
-            "symbol",
-            "adjust",
-            "trade_date",
-            "close",
-            "benefit_part",
-            "avg_cost",
-            "cost_90_low",
-            "cost_90_high",
-            "concentration_90",
-            "cost_70_low",
-            "cost_70_high",
-            "concentration_70",
-            "distribution_json",
-            "total_input_bars",
-            "valid_turnover_bars",
-            "missing_turnover_bars",
-            "turnover_coverage",
-        ]
-        pydict: dict[str, Any] = {
-            name: list(vals) for name, vals in zip(col_names, cols_list, strict=True)
-        }
-        pydict["updated_at"] = [now] * len(rows)
-        arrow_tbl = pa.Table.from_pydict(pydict, schema=_CYQ_UPSERT_SCHEMA)
-        with self._lock:
-            self._conn.register("_cyq_upsert_batch", arrow_tbl)
-            try:
-                self._conn.execute(
-                    """
-                    INSERT INTO stock_cyq (
-                        symbol, adjust, trade_date, close, benefit_part, avg_cost,
-                        cost_90_low, cost_90_high, concentration_90,
-                        cost_70_low, cost_70_high, concentration_70,
-                        distribution_json, total_input_bars, valid_turnover_bars,
-                        missing_turnover_bars, turnover_coverage, updated_at
-                    )
-                    SELECT
-                        symbol, adjust, trade_date, close, benefit_part, avg_cost,
-                        cost_90_low, cost_90_high, concentration_90,
-                        cost_70_low, cost_70_high, concentration_70,
-                        distribution_json, total_input_bars, valid_turnover_bars,
-                        missing_turnover_bars, turnover_coverage, updated_at
-                    FROM _cyq_upsert_batch
-                    ON CONFLICT (symbol, adjust, trade_date) DO UPDATE SET
-                        close = excluded.close,
-                        benefit_part = excluded.benefit_part,
-                        avg_cost = excluded.avg_cost,
-                        cost_90_low = excluded.cost_90_low,
-                        cost_90_high = excluded.cost_90_high,
-                        concentration_90 = excluded.concentration_90,
-                        cost_70_low = excluded.cost_70_low,
-                        cost_70_high = excluded.cost_70_high,
-                        concentration_70 = excluded.concentration_70,
-                        distribution_json = excluded.distribution_json,
-                        total_input_bars = excluded.total_input_bars,
-                        valid_turnover_bars = excluded.valid_turnover_bars,
-                        missing_turnover_bars = excluded.missing_turnover_bars,
-                        turnover_coverage = excluded.turnover_coverage,
-                        updated_at = excluded.updated_at
-                    """
-                )
-            finally:
-                self._conn.unregister("_cyq_upsert_batch")
-        return len(rows)
+        """Persist precomputed daily CYQ row tuples into partitioned Parquet files."""
+        return self.parquet_store.save_cyq_rows(rows)
 
     def upsert_stock_cyq(self, records: list[CyqRecord]) -> int:
-        """Idempotently persist precomputed daily CYQ records into DuckDB."""
+        """Idempotently persist precomputed daily CYQ records into Parquet."""
         if not records:
             return 0
         rows = [
@@ -1325,7 +1229,7 @@ class DuckDBStore:
             )
             for rec in records
         ]
-        return self.upsert_stock_cyq_rows(rows)
+        return self.parquet_store.save_cyq_rows(rows)
 
     def delete_stock_cyq_dates(
         self,
@@ -1334,18 +1238,7 @@ class DuckDBStore:
         trade_dates: Sequence[date],
     ) -> int:
         """Delete stored CYQ rows for specific (symbol, adjust, trade_date) keys."""
-        if not trade_dates:
-            return 0
-        rows = [(symbol, adjust.value, dt) for dt in trade_dates]
-        with self._lock:
-            self._conn.executemany(
-                """
-                DELETE FROM stock_cyq
-                WHERE symbol = ? AND adjust = ? AND trade_date = ?
-                """,
-                rows,
-            )
-        return len(rows)
+        return self.parquet_store.delete_cyq_dates(symbol, adjust, trade_dates)
 
     def query_stock_cyq(
         self,
@@ -1356,7 +1249,18 @@ class DuckDBStore:
         limit: int = 60,
         include_distribution: bool = True,
     ) -> CyqResult | None:
-        """Query precomputed CYQ records from DuckDB; returns None if no stored rows exist."""
+        """Query precomputed CYQ records from Parquet; returns None if no stored rows exist."""
+        start_year = start_date.year if start_date is not None else None
+        end_year = end_date.year if end_date is not None else None
+        all_files = self.parquet_store.cyq_files(
+            adjust=adjust,
+            symbol=symbol,
+            start_year=start_year,
+            end_year=end_year,
+        )
+        if not all_files:
+            return None
+
         where_clauses = ["symbol = ?", "adjust = ?"]
         params: list[Any] = [symbol, adjust.value]
         if start_date is not None:
@@ -1367,22 +1271,31 @@ class DuckDBStore:
             params.append(end_date)
         params.append(limit)
 
-        sql = f"""
-            SELECT
-                trade_date, close, benefit_part, avg_cost,
-                cost_90_low, cost_90_high, concentration_90,
-                cost_70_low, cost_70_high, concentration_70,
-                distribution_json, total_input_bars, valid_turnover_bars,
-                missing_turnover_bars, turnover_coverage
-            FROM stock_cyq
-            WHERE {' AND '.join(where_clauses)}
-            ORDER BY trade_date DESC
-            LIMIT ?
-        """
-        with self._lock:
-            cur = self._conn.execute(sql, params)
-            cols = [d[0] for d in cur.description]
-            rows = [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
+        def _run_query(target_files: list[Path]) -> list[dict[str, Any]]:
+            files_sql = self._parquet_list_sql(target_files)
+            sql = f"""
+                SELECT
+                    trade_date, close, benefit_part, avg_cost,
+                    cost_90_low, cost_90_high, concentration_90,
+                    cost_70_low, cost_70_high, concentration_70,
+                    distribution_json, total_input_bars, valid_turnover_bars,
+                    missing_turnover_bars, turnover_coverage
+                FROM read_parquet({files_sql})
+                WHERE {' AND '.join(where_clauses)}
+                ORDER BY trade_date DESC
+                LIMIT ?
+            """
+            with self._lock:
+                cur = self._conn.execute(sql, params)
+                cols = [d[0] for d in cur.description]
+                return [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
+
+        if start_date is None and limit <= 500 and len(all_files) > 3:
+            rows = _run_query(all_files[-3:])
+            if len(rows) < limit:
+                rows = _run_query(all_files)
+        else:
+            rows = _run_query(all_files)
 
         if not rows:
             return None
@@ -1497,6 +1410,7 @@ class DuckDBStore:
         kline_count = self.parquet_store.count_kline_rows()
         intraday_count = self.parquet_store.count_intraday_rows()
         indicator_count = self.parquet_store.count_indicator_rows()
+        cyq_row_count = self.parquet_store.count_cyq_rows()
         with self._lock:
             stock_count = self._scalar_int("SELECT COUNT(*) FROM stock_universe")
             snap_count = self._scalar_int("SELECT COUNT(*) FROM realtime_snapshots")
@@ -1508,7 +1422,6 @@ class DuckDBStore:
                 "SELECT COUNT(*) FROM concept_boards WHERE board_type = 'concept'"
             )
             board_member_count = self._scalar_int("SELECT COUNT(*) FROM board_members")
-            cyq_row_count = self._scalar_int("SELECT COUNT(*) FROM stock_cyq")
         return {
             "stock_count": stock_count,
             "kline_bar_count": kline_count,

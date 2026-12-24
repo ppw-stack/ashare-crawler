@@ -48,7 +48,7 @@ from ashare_crawler.services.indicators import (
     compute_indicators_from_series,
 )
 from ashare_crawler.storage.duckdb_store import DuckDBStore
-from ashare_crawler.storage.parquet_store import ParquetStore
+from ashare_crawler.storage.parquet_store import ParquetStore, cyq_bucket
 
 # A raised sub-sync of ``retry_failed_items`` is counted as a failed group only for these
 # expected failures (upstream errors, timeouts, disk/Parquet/DuckDB errors, invalid data).
@@ -663,7 +663,6 @@ class SyncService:
 
         total_written = 0
         done_targets = 0
-        flush_rows_threshold = 25_000
         read_chunk_size = 200
         warmup_calendar_days = int(window * 1.8) + 60
         max_workers = min(10, max(1, (os.cpu_count() or 4) - 1))
@@ -695,7 +694,7 @@ class SyncService:
                     progress_cb(done_targets, total_written)
                 continue
 
-            sym_items = sorted(sym_ranges.items(), key=lambda item: item[0])
+            sym_items = sorted(sym_ranges.items(), key=lambda item: (cyq_bucket(item[0]), item[0]))
             pool_ctx: AbstractContextManager[ProcessPoolExecutor | None] = (
                 ProcessPoolExecutor(
                     max_workers=max_workers,
@@ -718,8 +717,8 @@ class SyncService:
                     done_targets += empty_syms
                     read_seconds = time.monotonic() - chunk_started
 
-                    # Drain every result before touching the database so a worker
-                    # exception aborts the chunk with stock_cyq still untouched.
+                    # Drain every result before writing Parquet so a worker exception
+                    # aborts the chunk with persisted CYQ partitions untouched.
                     if pool is not None:
                         results = list(pool.map(compute_cyq_worker_task, worker_tasks, chunksize=8))
                     else:
@@ -727,17 +726,13 @@ class SyncService:
 
                     pending_rows: list[tuple[Any, ...]] = []
                     deleted_dates = 0
-                    with self.duckdb_store.transaction():
-                        for sym_name, rows, skipped in results:
-                            if skipped and has_delete:
-                                self.duckdb_store.delete_stock_cyq_dates(sym_name, adj, skipped)
-                                deleted_dates += len(skipped)
-                            pending_rows.extend(rows)
-                            if len(pending_rows) >= flush_rows_threshold:
-                                total_written += self.duckdb_store.upsert_stock_cyq_rows(pending_rows)
-                                pending_rows.clear()
-                        if pending_rows:
-                            total_written += self.duckdb_store.upsert_stock_cyq_rows(pending_rows)
+                    for sym_name, rows, skipped in results:
+                        if skipped and has_delete:
+                            self.duckdb_store.delete_stock_cyq_dates(sym_name, adj, skipped)
+                            deleted_dates += len(skipped)
+                        pending_rows.extend(rows)
+                    if pending_rows:
+                        total_written += self.duckdb_store.upsert_stock_cyq_rows(pending_rows)
 
                     done_targets += len(results)
                     # Chunk-level metrics for monitoring the fast path: target count,
@@ -756,6 +751,8 @@ class SyncService:
                     if progress_cb is not None:
                         progress_cb(done_targets, total_written)
 
+        if total_written > 0:
+            self.duckdb_store.refresh_views()
         return total_written
 
     def _compute_and_store_cyq_for_targets(
