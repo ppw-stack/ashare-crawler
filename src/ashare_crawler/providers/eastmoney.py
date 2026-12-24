@@ -4,6 +4,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import httpx
+from loguru import logger
 
 from ashare_crawler.models.market import (
     AdjFactor,
@@ -445,7 +446,21 @@ class EastmoneyProvider(BaseProvider):
         symbol: str,
         trade_date: date | None = None,
     ) -> list[AuctionTick]:
-        """Fetch same-day pre-market call-auction ticks (09:15:00 - 09:29:59) from Eastmoney."""
+        """Fetch same-day pre-market call-auction ticks (09:15:00 - 09:29:59) from Eastmoney.
+
+        Args:
+            symbol: Stock symbol in any format accepted by ``Symbol.from_any``.
+            trade_date: Trade date to request. ``None`` uses the current date in
+                Shanghai time (UTC+8).
+
+        Returns:
+            Parsed auction ticks; empty when the source returns no matching ticks.
+
+        Raises:
+            ProviderError: The request still fails after the transport retry, or the
+                response is unusable (non-dict JSON, HTTP error, rate limited).
+            ValueError: ``symbol`` cannot be parsed as a stock symbol.
+        """
         sym = Symbol.from_any(symbol)
         url = "https://push2.eastmoney.com/api/qt/stock/details/get"
         params = {
@@ -457,14 +472,21 @@ class EastmoneyProvider(BaseProvider):
         }
         payload: dict[str, Any] | None = None
         last_exc: Exception | None = None
-        for _ in range(2):
+        for attempt in range(2):
             try:
                 payload = await self._get_json(url, params)
                 break
             except (httpx.RemoteProtocolError, httpx.ReadTimeout, httpx.ConnectError) as exc:
                 last_exc = exc
+                logger.warning(
+                    f"Auction request attempt {attempt + 1}/2 failed for {sym.standard}: "
+                    f"url={url} error={exc!r}"
+                )
         if payload is None:
-            raise ProviderError(f"Eastmoney auction request failed for {sym.standard}: {last_exc}")
+            logger.error(f"Auction request failed for {sym.standard}: url={url} error={last_exc!r}")
+            raise ProviderError(
+                f"Eastmoney auction request failed for {sym.standard}: {last_exc}"
+            ) from last_exc
 
         data = payload.get("data") or {}
         raw_details = data.get("details") or []

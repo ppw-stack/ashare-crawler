@@ -134,6 +134,20 @@ class BaseProvider:
         symbol: str,
         trade_date: date | None = None,
     ) -> list[AuctionTick]:
+        """Fetch pre-market call-auction ticks (09:15:00-09:29:59) for a stock.
+
+        Args:
+            symbol: Stock symbol in any format accepted by ``Symbol.from_any``.
+            trade_date: Trade date to request. ``None`` means the implementation's
+                default, which is the current date in the exchange's timezone.
+
+        Returns:
+            Auction ticks for the requested trade date; empty when the source has
+            no matching ticks.
+
+        Raises:
+            NotImplementedError: The provider does not support auction data.
+        """
         raise NotImplementedError(f"{self.name} does not support fetch_auction")
 
 

@@ -478,7 +478,14 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
         if refresh:
             try:
                 await _c().sync_service.sync_auction(symbols=[norm_symbol])
-            except Exception as exc:
+            except (ProviderError, TimeoutError, OSError, ValueError) as exc:
+                # Expected upstream/storage failure of this request: log the context and
+                # traceback, then map to 502. Unexpected errors keep propagating.
+                logger.exception(
+                    "sync_auction_failed symbol={} operation=sync_auction error={}",
+                    norm_symbol,
+                    exc,
+                )
                 raise HTTPException(status_code=502, detail=str(exc)) from exc
 
         ticks = _c().duckdb_store.query_auction(

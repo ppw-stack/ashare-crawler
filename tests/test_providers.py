@@ -1359,7 +1359,33 @@ async def test_ths_logs_retries_and_failure_for_transport_errors():
 
 
 @pytest.mark.asyncio
-async def test_ths_fetch_board_members_industry_and_concept():
+async def test_eastmoney_auction_logs_retries_and_final_failure():
+    url = "https://push2.eastmoney.com/api/qt/stock/details/get"
+    with respx.mock(assert_all_called=True) as mock:
+        # Both transport attempts fail, so the request is given up and reported.
+        route = mock.get(url).mock(
+            side_effect=[httpx.ReadTimeout("timed out"), httpx.ConnectError("reset by peer")]
+        )
+        async with httpx.AsyncClient() as client:
+            em = EastmoneyProvider(client=client, rate_per_sec=100.0)
+            with (
+                patch("ashare_crawler.providers.eastmoney.logger") as em_logger,
+                pytest.raises(ProviderError, match="reset by peer") as exc_info,
+            ):
+                await em.fetch_auction("600519.SH")
+            # Each failed attempt is logged with the symbol, attempt number and cause.
+            assert [c.args[0] for c in em_logger.warning.call_args_list] == [
+                f"Auction request attempt 1/2 failed for 600519.SH: url={url} "
+                "error=ReadTimeout('timed out')",
+                f"Auction request attempt 2/2 failed for 600519.SH: url={url} "
+                "error=ConnectError('reset by peer')",
+            ]
+            # The final failure is logged and the original transport error is kept as its cause.
+            em_logger.error.assert_called_once_with(
+                f"Auction request failed for 600519.SH: url={url} error=ConnectError('reset by peer')"
+            )
+            assert isinstance(exc_info.value.__cause__, httpx.ConnectError)
+            assert route.call_count == 2
     with respx.mock(assert_all_called=True) as mock:
         mock.get("https://d.10jqka.com.cn/v2/blockrank/881155/199112/d2000.js").mock(
             return_value=httpx.Response(

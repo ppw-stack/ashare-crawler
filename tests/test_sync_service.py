@@ -1032,3 +1032,85 @@ async def test_sync_auction_persists_ticks_and_records_failures(tmp_path):
     finally:
         db_store.close()
         await provider.client.aclose()
+
+
+def _auction_service(tmp_path):
+    """Build a SyncService whose single provider returns one auction tick per symbol."""
+    from ashare_crawler.models.market import AuctionTick
+
+    class _Provider(BaseProvider):
+        name = "eastmoney"
+        capabilities = ProviderCapabilities(auction=True)
+
+        async def fetch_auction(self, symbol: str, trade_date: date | None = None) -> list[AuctionTick]:
+            return [
+                AuctionTick(
+                    symbol=symbol,
+                    trade_date=date(2026, 12, 24),
+                    trade_time="09:15:00",
+                    price=12.08,
+                    prev_close=12.10,
+                    volume=572.0,
+                    amount=690976.0,
+                    deal_count=0,
+                    bs_flag="N",
+                    pct_change=-0.17,
+                    source="eastmoney",
+                )
+            ]
+
+    parquet_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "test.duckdb", parquet_store)
+    provider = _Provider(client=httpx.AsyncClient())
+    router = FailoverRouter({"eastmoney": provider})
+    service = SyncService(router=router, parquet_store=parquet_store, duckdb_store=db_store)
+    return service, db_store, provider
+
+
+@pytest.mark.asyncio
+async def test_sync_auction_counts_batch_as_failed_when_store_cannot_persist(tmp_path):
+    """Without save_auction the batch must be reported as failed and kept for retry, not dropped."""
+    service, db_store, provider = _auction_service(tmp_path)
+    # Duck-type a store without the persistence method at all.
+    service.parquet_store = object()
+    try:
+        res = await asyncio.wait_for(service.sync_auction(["000001.SZ"]), timeout=10)
+
+        assert res["status"] == "failed"
+        assert res["completed"] == 0
+        assert res["failed"] == 1
+        assert res["ticks_written"] == 0
+
+        failures = db_store.query_sync_failures(job_type="auction")
+        assert [f["target_key"] for f in failures] == ["000001.SZ"]
+        assert "save_auction" in failures[0]["last_error"]
+    finally:
+        db_store.close()
+        await provider.client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_sync_auction_unexpected_save_error_does_not_hang(tmp_path):
+    """An unexpected save_auction error must not leave workers blocked on the flush queue."""
+    service, db_store, provider = _auction_service(tmp_path)
+
+    def _boom(*_args):
+        raise AttributeError("unexpected storage failure")
+
+    object.__setattr__(service.parquet_store, "save_auction", _boom)
+    try:
+        # Two full flush batches (50 symbols each) plus a remainder: enough to fill the
+        # bounded flush queue if the flusher had died on the first batch.
+        symbols = [f"{i:06d}.SZ" for i in range(1, 121)]
+        res = await asyncio.wait_for(service.sync_auction(symbols), timeout=20)
+
+        assert res["status"] == "failed"
+        assert res["completed"] == 0
+        assert res["failed"] == len(symbols)
+        assert res["ticks_written"] == 0
+
+        failures = db_store.query_sync_failures(job_type="auction")
+        assert len(failures) == len(symbols)
+    finally:
+        db_store.close()
+        await provider.client.aclose()

@@ -2208,50 +2208,88 @@ class SyncService:
         buffer: list[Outcome] = []
 
         async def _flusher() -> None:
-            nonlocal completed, failed, ticks_written
+            nonlocal failed
             while True:
                 batch = await flush_queue.get()
                 if batch is None:
                     return
-                ok_syms: list[str] = []
-                batch_ticks: list[AuctionTick] = []
-                for sym, ticks, err in batch:
-                    if err is not None:
-                        failed += 1
-                        errors.append(f"{sym}: {err}")
-                        self.duckdb_store.record_sync_failure("auction", sym, err)
-                        continue
-                    ok_syms.append(sym)
-                    batch_ticks.extend(ticks)
+                try:
+                    await _flush_batch(batch)
+                except Exception as exc:
+                    # The flusher must keep consuming: if it exited here, workers would block
+                    # forever on `flush_queue.put` and the job would never finish. Mark the
+                    # batch as failed so its symbols stay retryable instead of being dropped.
+                    failed += len(batch)
+                    errors.append(f"flush failed: {exc!r}")
+                    logger.exception("auction flush failed unexpectedly: job_id={}", job_id)
+                    for sym, _ticks, err in batch:
+                        if err is None:
+                            self.duckdb_store.record_sync_failure("auction", sym, f"flush failed: {exc!r}")
 
-                if batch_ticks and hasattr(self.parquet_store, "save_auction"):
-                    try:
-                        written = await asyncio.to_thread(
-                            self.parquet_store.save_auction, batch_ticks
-                        )
-                        ticks_written += written
-                        completed += len(ok_syms)
-                        for sym in ok_syms:
-                            self.duckdb_store.clear_sync_failure("auction", sym)
-                    except (OSError, ValueError, RuntimeError) as exc:
-                        failed += len(ok_syms)
-                        errors.append(f"batch save failed: {exc}")
-                        for sym in ok_syms:
-                            self.duckdb_store.record_sync_failure(
-                                "auction", sym, f"batch save failed: {exc}"
-                            )
-                else:
+        async def _flush_batch(batch: list[Outcome]) -> None:
+            nonlocal completed, failed, ticks_written
+            ok_syms: list[str] = []
+            batch_ticks: list[AuctionTick] = []
+            for sym, ticks, err in batch:
+                if err is not None:
+                    failed += 1
+                    errors.append(f"{sym}: {err}")
+                    self.duckdb_store.record_sync_failure("auction", sym, err)
+                    continue
+                ok_syms.append(sym)
+                batch_ticks.extend(ticks)
+
+            if not batch_ticks:
+                completed += len(ok_syms)
+                for sym in ok_syms:
+                    self.duckdb_store.clear_sync_failure("auction", sym)
+            elif not hasattr(self.parquet_store, "save_auction"):
+                # No persistence for this batch: count it as failed so it stays retryable
+                # instead of reporting success while the ticks are dropped.
+                failed += len(ok_syms)
+                errors.append("parquet_store does not support save_auction")
+                for sym in ok_syms:
+                    self.duckdb_store.record_sync_failure(
+                        "auction", sym, "parquet_store does not support save_auction"
+                    )
+            else:
+                try:
+                    written = await asyncio.to_thread(
+                        self.parquet_store.save_auction, batch_ticks
+                    )
+                    ticks_written += written
                     completed += len(ok_syms)
                     for sym in ok_syms:
                         self.duckdb_store.clear_sync_failure("auction", sym)
+                except (OSError, ValueError, RuntimeError) as exc:
+                    failed += len(ok_syms)
+                    errors.append(f"batch save failed: {exc}")
+                    for sym in ok_syms:
+                        self.duckdb_store.record_sync_failure(
+                            "auction", sym, f"batch save failed: {exc}"
+                        )
+                except Exception as exc:
+                    # Unexpected persistence failure: record it and keep consuming the
+                    # queue, otherwise workers block on `flush_queue.put` forever.
+                    failed += len(ok_syms)
+                    errors.append(f"batch save failed: {exc!r}")
+                    logger.exception(
+                        "auction batch save failed unexpectedly: job_id={} symbols={}",
+                        job_id,
+                        ok_syms,
+                    )
+                    for sym in ok_syms:
+                        self.duckdb_store.record_sync_failure(
+                            "auction", sym, f"batch save failed: {exc!r}"
+                        )
 
-                await asyncio.to_thread(
-                    self.duckdb_store.update_job,
-                    job_id,
-                    completed_items=completed,
-                    failed_items=failed,
-                    message=f"progress: ticks={ticks_written}, ok={completed}, failed={failed}",
-                )
+            await asyncio.to_thread(
+                self.duckdb_store.update_job,
+                job_id,
+                completed_items=completed,
+                failed_items=failed,
+                message=f"progress: ticks={ticks_written}, ok={completed}, failed={failed}",
+            )
 
         async def _worker() -> None:
             while True:
