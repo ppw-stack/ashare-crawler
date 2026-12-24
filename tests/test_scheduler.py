@@ -19,6 +19,7 @@ def _make_scheduler() -> tuple[SyncScheduler, MagicMock, MagicMock]:
     sync_service.sync_board_klines = AsyncMock()
     sync_service.sync_board_members = AsyncMock()
     sync_service.sync_intraday = AsyncMock()
+    sync_service.sync_realtime = AsyncMock()
     sync_service.retry_failed_items = AsyncMock()
 
     duckdb_store = MagicMock()
@@ -37,6 +38,8 @@ async def test_scheduler_registers_three_cron_jobs_with_expected_weekdays() -> N
     try:
         jobs = {job.id: job for job in scheduler._scheduler.get_jobs()}
         assert set(jobs) == {
+            "realtime_sync",
+            "intraday_sync",
             "post_market_sync",
             "retry_failed_sync",
             "weekly_kline_sync",
@@ -45,10 +48,32 @@ async def test_scheduler_registers_three_cron_jobs_with_expected_weekdays() -> N
 
         # Reference: Thursday 2026-12-17 16:00
         ref = datetime(2026, 12, 17, 16, 0, tzinfo=UTC)
+        rt_next = jobs["realtime_sync"].trigger.get_next_fire_time(None, ref)
+        intra_next = jobs["intraday_sync"].trigger.get_next_fire_time(None, ref)
         daily_next = jobs["post_market_sync"].trigger.get_next_fire_time(None, ref)
         retry_next = jobs["retry_failed_sync"].trigger.get_next_fire_time(None, ref)
         weekly_next = jobs["weekly_kline_sync"].trigger.get_next_fire_time(None, ref)
         monthly_next = jobs["monthly_kline_sync"].trigger.get_next_fire_time(None, ref)
+
+        assert rt_next is not None
+        assert (rt_next.year, rt_next.month, rt_next.day, rt_next.hour, rt_next.minute) == (
+            2026,
+            12,
+            18,
+            9,
+            0,
+        )
+        assert intra_next is not None
+        assert (intra_next.year, intra_next.month, intra_next.day, intra_next.hour, intra_next.minute) == (
+            2026,
+            12,
+            18,
+            12,
+            5,
+        )
+        intra_afternoon = jobs["intraday_sync"].trigger.get_next_fire_time(intra_next, intra_next)
+        assert intra_afternoon is not None
+        assert (intra_afternoon.hour, intra_afternoon.minute) == (15, 5)
 
         assert daily_next is not None
         assert (daily_next.year, daily_next.month, daily_next.day, daily_next.hour, daily_next.minute) == (
@@ -146,3 +171,42 @@ async def test_monthly_sync_only_runs_monthly_period() -> None:
         periods=[KlinePeriod.MONTHLY],
         incremental=True,
     )
+
+
+@pytest.mark.asyncio
+async def test_realtime_sync_respects_trading_window() -> None:
+    scheduler, sync_service, _ = _make_scheduler()
+
+    # Outside trading hours (lunch break 12:00 and weekend) -> skipped
+    await scheduler._run_realtime_sync(now=datetime(2026, 12, 24, 12, 0))
+    await scheduler._run_realtime_sync(now=datetime(2026, 12, 26, 10, 0))
+    sync_service.sync_realtime.assert_not_awaited()
+
+    # Inside trading window (Thursday 10:15) -> runs full-market realtime sync
+    await scheduler._run_realtime_sync(now=datetime(2026, 12, 24, 10, 15))
+    sync_service.sync_realtime.assert_awaited_once_with(symbols=["600519.SH", "000001.SZ"])
+
+
+@pytest.mark.asyncio
+async def test_intraday_sync_runs_for_stocks_and_boards() -> None:
+    scheduler, sync_service, _ = _make_scheduler()
+    await scheduler._run_intraday_sync()
+
+    sync_service.sync_intraday.assert_awaited_once_with(
+        include_stocks=True,
+        include_boards=True,
+    )
+
+
+@pytest.mark.asyncio
+async def test_realtime_and_intraday_jobs_can_be_disabled() -> None:
+    scheduler, _, _ = _make_scheduler()
+    scheduler.realtime_sync_enabled = False
+    scheduler.intraday_sync_enabled = False
+    scheduler.start()
+    try:
+        ids = {job.id for job in scheduler._scheduler.get_jobs()}
+        assert "realtime_sync" not in ids
+        assert "intraday_sync" not in ids
+    finally:
+        scheduler.shutdown()
