@@ -440,6 +440,9 @@ def calculate_cyq_rows_from_series(
     Returns ``(rows, skipped_dates)`` where each tuple matches ``stock_cyq`` columns
     excluding ``updated_at`` (filled on upsert), and ``skipped_dates`` are target dates
     with no valid chips (e.g. missing turnover across the entire window).
+
+    Raises:
+        ValueError: If ``window < 1``, ``bins < 2`` or ``decay < 0``.
     """
     if window < 1:
         raise ValueError(f"window must be >= 1, got {window}")
