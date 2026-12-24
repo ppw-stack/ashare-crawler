@@ -471,12 +471,28 @@ async def test_clash_refresh_loop_surfaces_only_recoverable_errors():
     #    path hands over to the retry loop, the loop keeps the task alive, and the
     #    failure stays visible in the status.
     manager, ctl_client, direct = _manager_with_controller(503)
+    from loguru import logger
+
+    records: list[tuple[str, bool]] = []
+    sink_id = logger.add(
+        lambda message: records.append((str(message), message.record["exception"] is not None)),
+        level="WARNING",
+    )
     try:
         loop = asyncio.create_task(manager._startup_and_refresh_loop())
-        await asyncio.sleep(1.3)  # first refresh + at least one retry (retry interval is 1s)
+        # startup refresh + at least one periodic retry (retry interval is 1s)
+        await asyncio.sleep(1.3)
         assert not loop.done()
         assert manager.get_status()["last_error"].startswith("HTTPStatusError")
+        # Both swallowing except blocks (startup + periodic loop) log each failure
+        # with its exception attached, so past failures stay diagnosable after
+        # `last_error` is overwritten.
+        startup = [has_exc for msg, has_exc in records if "Startup Mihomo subscription refresh failed" in msg]
+        periodic = [has_exc for msg, has_exc in records if "Periodic Mihomo subscription refresh failed" in msg]
+        assert startup and all(startup)
+        assert periodic and all(periodic)
     finally:
+        logger.remove(sink_id)
         await manager.stop()
         await manager.proxy_pool.aclose()
         await ctl_client.aclose()

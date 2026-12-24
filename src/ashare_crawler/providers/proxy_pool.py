@@ -824,14 +824,19 @@ class ClashSubscriptionManager:
         if ready:
             try:
                 await self.refresh(force_reload=True)
-            except (httpx.HTTPError, ValueError, yaml.YAMLError):
+            except (httpx.HTTPError, ValueError, yaml.YAMLError) as exc:
                 # Recoverable failures: controller unreachable or returning an HTTP
                 # error status (httpx.HTTPError), a non-JSON controller body
                 # (ValueError), or a config that cannot be serialized (yaml.YAMLError).
-                # refresh() already logged the error and recorded it on
-                # self._last_error; _refresh_loop keeps retrying. Any other error is
-                # unexpected and propagates instead of being swallowed silently.
-                pass
+                # Log it here so every swallowed failure leaves a trace with its
+                # exception, not only the latest get_status()["last_error"];
+                # _refresh_loop keeps retrying. Any other error is unexpected and
+                # propagates instead of being swallowed silently.
+                controller_url = mask_proxy_url(self.controller_url)
+                logger.opt(exception=exc).warning(
+                    f"Startup Mihomo subscription refresh failed at {controller_url} "
+                    f"(recoverable, will retry in background): {exc!r}"
+                )
         else:
             self._last_error = f"Mihomo controller unreachable at {mask_proxy_url(self.controller_url)}"
             logger.warning(
@@ -855,11 +860,16 @@ class ClashSubscriptionManager:
                 pass
             try:
                 await self.refresh(force_reload=not self._initialized)
-            except (httpx.HTTPError, ValueError, yaml.YAMLError):
+            except (httpx.HTTPError, ValueError, yaml.YAMLError) as exc:
                 # Recoverable: controller unreachable, HTTP error status, or a
-                # non-JSON controller body. The failure is already logged and exposed
-                # via get_status()["last_error"].
-                pass
+                # non-JSON controller body. Log it here so every swallowed failure
+                # leaves a trace with its exception, not only the latest
+                # get_status()["last_error"]; the loop keeps retrying.
+                controller_url = mask_proxy_url(self.controller_url)
+                logger.opt(exception=exc).warning(
+                    f"Periodic Mihomo subscription refresh failed at {controller_url} "
+                    f"(recoverable, next retry in {wait_sec}s): {exc!r}"
+                )
 
     async def stop(self) -> None:
         """Stop background refresh loop and close controller client."""
