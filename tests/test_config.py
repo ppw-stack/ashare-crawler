@@ -55,6 +55,9 @@ def test_parsed_proxy_providers_modes_and_validation():
     assert Settings(
         proxy_providers="EastMoney, ths", _env_file=None
     ).parsed_proxy_providers() == frozenset({"eastmoney", "ths"})
+    assert Settings(
+        proxy_providers="auction", _env_file=None
+    ).parsed_proxy_providers() == frozenset({"auction"})
 
     with pytest.raises(ValueError, match="invalid provider in proxy_providers: 'unknown'"):
         Settings(proxy_providers="eastmoney,unknown", _env_file=None).parsed_proxy_providers()

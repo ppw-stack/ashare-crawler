@@ -82,16 +82,19 @@ class EastmoneyProvider(BaseProvider):
         rate_per_sec: float = 4.0,
         auction_rate_per_sec: float = 1.5,
         auction_jitter_sec: float = 0.0,
+        auction_client: AsyncHttpClient | None = None,
     ) -> None:
         """Initialize the Eastmoney provider with a dedicated call-auction limiter.
 
         Args:
-            client: Async HTTP client used for every request.
+            client: Async HTTP client used for general requests.
             rate_per_sec: Request rate (requests per second) for general endpoints. Defaults to 4.0.
             auction_rate_per_sec: Request rate (requests per second) dedicated to the
                 call-auction endpoint. Must be positive. Defaults to 1.5.
             auction_jitter_sec: Upper bound (seconds) of the random delay waited before each
                 call-auction request; negative values are clamped to 0. Defaults to 0.0.
+            auction_client: Optional dedicated HTTP client (for example a proxy pool) used
+                exclusively by ``fetch_auction``; falls back to ``client`` when omitted.
 
         Raises:
             ValueError: If ``auction_rate_per_sec`` is not positive.
@@ -104,6 +107,7 @@ class EastmoneyProvider(BaseProvider):
             capacity=1.0,
         )
         self._auction_jitter_sec = max(0.0, auction_jitter_sec)
+        self._auction_client = auction_client
 
     async def _get_json(
         self,
@@ -111,6 +115,7 @@ class EastmoneyProvider(BaseProvider):
         params: dict[str, Any],
         *,
         limiter: TokenBucketRateLimiter | None = None,
+        client: AsyncHttpClient | None = None,
     ) -> dict[str, Any]:
         """Send a GET request and return its JSON object response.
 
@@ -119,6 +124,7 @@ class EastmoneyProvider(BaseProvider):
             params: Query parameters.
             limiter: Optional rate limiter to acquire before the request. When omitted,
                 the provider's general limiter is used.
+            client: Optional HTTP client override for this request. Defaults to ``self.client``.
 
         Raises:
             RateLimitError: The server responded with HTTP 429.
@@ -127,7 +133,7 @@ class EastmoneyProvider(BaseProvider):
             ProviderError: The response body is not a JSON object.
         """
         await (limiter or self.limiter).acquire()
-        resp = await self.client.get(url, params=params, headers=_EM_HEADERS)
+        resp = await (client or self.client).get(url, params=params, headers=_EM_HEADERS)
         if resp.status_code == 429:
             raise RateLimitError("Eastmoney rate limited (429)")
         resp.raise_for_status()
@@ -529,7 +535,12 @@ class EastmoneyProvider(BaseProvider):
             try:
                 if self._auction_jitter_sec > 0:
                     await asyncio.sleep(random.uniform(0.0, self._auction_jitter_sec))
-                payload = await self._get_json(url, params, limiter=self._auction_limiter)
+                payload = await self._get_json(
+                    url,
+                    params,
+                    limiter=self._auction_limiter,
+                    client=self._auction_client,
+                )
                 break
             except (httpx.RemoteProtocolError, httpx.ReadTimeout, httpx.ConnectError) as exc:
                 last_exc = exc
