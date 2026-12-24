@@ -444,7 +444,7 @@
 
     <!-- Left Sidebar: 股票池 / 行业板块 / 概念板块 -->
     <!-- On < lg this becomes a bottom sheet opened from the header symbol selector -->
-    <div id="stock-sheet" class="hidden fixed inset-0 z-[70] lg:block lg:relative lg:inset-auto lg:z-auto w-full lg:w-[280px] shrink-0 xl:w-[312px]">
+    <div id="stock-sheet" class="hidden fixed inset-0 z-[70] lg:block lg:relative lg:inset-auto lg:z-auto w-full lg:w-[320px] xl:w-[360px] 2xl:w-[388px] shrink-0">
       <div class="lg:hidden absolute inset-0 bg-on-surface/40" onclick="closeStockSheet()"></div>
       <aside role="dialog" aria-label="选择标的" class="absolute inset-x-0 bottom-0 h-[82vh] rounded-t-2xl pb-safe lg:pb-0 lg:inset-0 lg:h-auto lg:rounded-xl w-full bg-surface-container-lowest border border-outline-variant/90 shadow-2xl lg:shadow-[0_1px_3px_rgba(15,23,42,0.04)] flex flex-col overflow-hidden">
         <div class="p-3 border-b border-outline-variant/80 space-y-2.5 shrink-0">
@@ -484,10 +484,14 @@
               class="stock-board-pill py-1 rounded-md font-medium bg-surface-container-low text-on-surface-variant hover:text-on-surface text-center transition">北交所</button>
           </div>
         </div>
-        <div id="sidebar-list-header" class="grid grid-cols-12 px-3 py-2 bg-surface-container-low/75 border-b border-outline-variant/80 text-[11px] font-semibold text-on-surface-variant shrink-0">
+        <div id="sidebar-list-header" class="grid grid-cols-12 items-center px-3 py-2 bg-surface-container-low/75 border-b border-outline-variant/80 text-[11px] font-semibold text-on-surface-variant shrink-0">
           <div class="col-span-6">名称 / 代码</div>
           <div class="col-span-3 text-right" id="sidebar-col2-label">最新价</div>
-          <div class="col-span-3 text-right" id="sidebar-col3-label">涨跌幅</div>
+          <button type="button" id="sidebar-pct-sort-btn" onclick="toggleSidebarPctSort()" title="点击按涨跌幅排序"
+            class="col-span-3 flex items-center justify-end gap-0.5 text-right cursor-pointer select-none hover:text-on-surface transition-colors">
+            <span id="sidebar-col3-label">涨跌幅</span>
+            <span id="sidebar-pct-sort-icon" class="text-[10px] opacity-40 leading-none">⇅</span>
+          </button>
         </div>
         <div id="stock-list" class="flex-1 min-h-0 divide-y divide-outline-variant/60 overflow-y-auto overscroll-contain">
           <div class="p-6 text-center text-xs text-on-surface-variant">加载列表中...</div>
@@ -640,12 +644,12 @@
               <button type="button" data-window="all" onclick="setChartWindow('all')" class="window-pill px-2 py-1 rounded text-[11px] font-medium text-on-surface-variant hover:text-on-surface">全部</button>
             </div>
             <button type="button" onclick="toggleCyqPanel()" id="btn-toggle-cyq"
-              class="h-7 px-2.5 rounded-lg border border-outline-variant bg-surface-container-lowest hover:bg-surface-container-low text-[11px] font-medium text-on-surface-variant flex items-center gap-1 transition">
+              class="h-7 px-2.5 rounded-lg border border-primary bg-primary-fixed/40 hover:bg-primary-fixed/60 text-[11px] font-medium text-primary flex items-center gap-1 transition">
               <span class="material-symbols-outlined text-[14px]">bar_chart</span>
               <span>筹码</span>
             </button>
             <button type="button" onclick="toggleKlineTable()" id="btn-toggle-table"
-              class="h-7 px-2.5 rounded-lg border border-outline-variant bg-surface-container-lowest hover:bg-surface-container-low text-[11px] font-medium text-on-surface-variant flex items-center gap-1 transition">
+              class="h-7 px-2.5 rounded-lg border border-primary bg-primary-fixed/40 hover:bg-primary-fixed/60 text-[11px] font-medium text-primary flex items-center gap-1 transition">
               <span class="material-symbols-outlined text-[14px]">table_rows</span>
               <span>明细</span>
             </button>
@@ -680,7 +684,7 @@
           </div>
 
           <!-- Optional Right-Side CYQ Chip Distribution Panel (Individual Stocks, Daily K-Line) -->
-          <aside id="cyq-panel" class="hidden absolute inset-y-0 right-0 z-[25] w-[176px] shadow-xl bg-surface-container-lowest/95 backdrop-blur-sm sm:static sm:z-auto sm:w-[256px] sm:shadow-none sm:bg-surface-container-lowest sm:backdrop-blur-none shrink-0 h-full border-l border-outline-variant/80 flex flex-col">
+          <aside id="cyq-panel" class="absolute inset-y-0 right-0 z-[25] w-[176px] shadow-xl bg-surface-container-lowest/95 backdrop-blur-sm sm:static sm:z-auto sm:w-[256px] sm:shadow-none sm:bg-surface-container-lowest sm:backdrop-blur-none shrink-0 h-full border-l border-outline-variant/80 flex flex-col">
             <div class="px-2.5 sm:px-3 py-1.5 border-b border-outline-variant/70 flex items-center justify-between gap-1.5 text-[11px]">
               <span class="font-semibold text-on-surface">筹码分布</span>
               <div class="flex items-center gap-1">
@@ -738,7 +742,7 @@
         </div>
 
         <!-- Optional Collapsible OHLCV / Intraday Raw Data Table -->
-        <div id="kline-table-wrapper" class="hidden border-t border-outline-variant pt-3">
+        <div id="kline-table-wrapper" class="border-t border-outline-variant pt-3">
           <div class="overflow-x-auto max-h-72">
             <table id="kline-data-table" class="w-full text-[12px] text-right font-mono tabular-nums">
               <thead class="text-[11px] text-on-surface-variant border-b border-outline-variant sticky top-0 bg-surface-container-low">
@@ -919,7 +923,13 @@
         loading: false,
         isFallback: false,
         board: '',
+        sortDir: '',
         requestSeq: 0
+      },
+      sidebarSort: {
+        stock: '',
+        industry: 'desc',
+        concept: 'desc'
       },
       stockBoardFilter: '',
       sidebarBoardsCache: [],
@@ -947,7 +957,7 @@
       intradayResolvedDate: null,
       intradayItems: [],
       intradayByTime: {},
-      cyqVisible: false,
+      cyqVisible: true,
       cyqItems: [],
       cyqByDate: {},
       cyqActiveSummary: null,
@@ -1796,8 +1806,8 @@
       let base = narrow ? 400 : 460;
       if (desktop) {
         base = hasBottomCard
-          ? Math.max(440, Math.min(580, vh - 460))
-          : Math.max(500, Math.min(740, vh - 275));
+          ? Math.max(440, Math.min(540, vh - 480))
+          : Math.max(480, Math.min(620, vh - 340));
       }
       const subH = desktop ? 110 : 100;
       const mainH = subCount === 0 ? base : Math.max(320, base - subH);
@@ -1901,8 +1911,61 @@
         if (col2) col2.textContent = '领涨股';
         if (col3) col3.textContent = '涨跌幅';
       }
+      updateSidebarSortIcon();
       updateBottomSectionVisibility();
       loadSidebarItems(document.getElementById('stock-search').value.trim(), false, true);
+    }
+
+    function updateSidebarSortIcon() {
+      const iconEl = document.getElementById('sidebar-pct-sort-icon');
+      const btnEl = document.getElementById('sidebar-pct-sort-btn');
+      if (!iconEl) return;
+      const dir = (state.sidebarSort && state.sidebarSort[state.sidebarTab]) || '';
+      if (dir === 'desc') {
+        iconEl.textContent = '↓';
+        iconEl.className = 'text-[10px] text-primary opacity-100 font-bold leading-none';
+        if (btnEl) btnEl.className = 'col-span-3 flex items-center justify-end gap-0.5 text-right cursor-pointer select-none text-primary transition-colors';
+      } else if (dir === 'asc') {
+        iconEl.textContent = '↑';
+        iconEl.className = 'text-[10px] text-primary opacity-100 font-bold leading-none';
+        if (btnEl) btnEl.className = 'col-span-3 flex items-center justify-end gap-0.5 text-right cursor-pointer select-none text-primary transition-colors';
+      } else {
+        iconEl.textContent = '⇅';
+        iconEl.className = 'text-[10px] opacity-40 leading-none';
+        if (btnEl) btnEl.className = 'col-span-3 flex items-center justify-end gap-0.5 text-right cursor-pointer select-none hover:text-on-surface transition-colors';
+      }
+    }
+
+    function toggleSidebarPctSort() {
+      const tab = state.sidebarTab || 'stock';
+      const cur = (state.sidebarSort && state.sidebarSort[tab]) || '';
+      let next = '';
+      if (tab === 'stock') {
+        next = cur === '' ? 'desc' : (cur === 'desc' ? 'asc' : '');
+      } else {
+        next = cur === 'desc' ? 'asc' : 'desc';
+      }
+      state.sidebarSort[tab] = next;
+      updateSidebarSortIcon();
+
+      if (tab === 'stock' && state.sidebarState.isFallback) {
+        const sorted = state.stocksCache.slice().sort((a, b) => {
+          if (!next) return String(a.symbol).localeCompare(String(b.symbol));
+          const rta = state.realtimeMap[a.symbol];
+          const rtb = state.realtimeMap[b.symbol];
+          const va = rta && rta.pct_change != null ? Number(rta.pct_change) : (a.latest_pct_change != null ? Number(a.latest_pct_change) : null);
+          const vb = rtb && rtb.pct_change != null ? Number(rtb.pct_change) : (b.latest_pct_change != null ? Number(b.latest_pct_change) : null);
+          if (va == null && vb == null) return String(a.symbol).localeCompare(String(b.symbol));
+          if (va == null) return 1;
+          if (vb == null) return -1;
+          return next === 'desc' ? (vb - va) : (va - vb);
+        });
+        state.stocksCache = sorted;
+        renderStockSidebar(state.stocksCache, true);
+        return;
+      }
+
+      loadSidebarItems(state.sidebarState.query, false, false);
     }
 
     function setStockBoardFilter(board) {
@@ -1951,14 +2014,17 @@
     async function loadSidebarItems(query = '', append = false, autoSelectFirst = false) {
       const tab = state.sidebarTab;
       const board = tab === 'stock' ? (state.stockBoardFilter || '') : '';
+      const sortDir = (state.sidebarSort && state.sidebarSort[tab]) || '';
       const s = state.sidebarState;
+      updateSidebarSortIcon();
       if (append) {
-        if (s.loading || !s.hasMore || s.tab !== tab || s.query !== query || s.board !== board) return false;
+        if (s.loading || !s.hasMore || s.tab !== tab || s.query !== query || s.board !== board || s.sortDir !== sortDir) return false;
       } else {
         s.requestSeq += 1;
         s.tab = tab;
         s.query = query;
         s.board = board;
+        s.sortDir = sortDir;
         s.offset = 0;
         s.total = 0;
         s.hasMore = false;
@@ -1985,6 +2051,10 @@
           const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
           if (query) params.set('q', query);
           if (board) params.set('board', board);
+          if (sortDir) {
+            params.set('sort_by', 'pct_change');
+            params.set('sort_dir', sortDir);
+          }
           const res = await fetch(`/api/stocks?${params.toString()}`);
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const data = await res.json();
@@ -2032,6 +2102,10 @@
           offset: String(offset),
         });
         if (query) params.set('q', query);
+        if (sortDir) {
+          params.set('sort_by', 'pct_change');
+          params.set('sort_dir', sortDir);
+        }
         const res = await fetch(`/api/boards?${params.toString()}`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
@@ -2643,6 +2717,9 @@
           );
           updateQuoteHeader(rt, null);
           renderKlineTable([]);
+          if (state.cyqVisible && isCyqSupported()) {
+            clearCyqView('暂无筹码数据');
+          }
           return;
         }
 
@@ -2655,6 +2732,9 @@
         renderKlineTable(items);
         if (state.cyqVisible && isCyqSupported()) {
           await loadCyqData();
+          if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(() => renderCyqCanvas());
+          }
         }
       } catch (err) {
         showChartEmpty('网络异常', err.message);
@@ -2675,6 +2755,9 @@
         btn.classList.toggle('border-primary', active);
         btn.classList.toggle('text-primary', active);
         btn.classList.toggle('bg-primary-fixed/40', active);
+        btn.classList.toggle('border-outline-variant', !active);
+        btn.classList.toggle('text-on-surface-variant', !active);
+        btn.classList.toggle('bg-surface-container-lowest', !active);
       }
       if (panel) {
         panel.classList.toggle('hidden', !(supported && state.cyqVisible));
@@ -3244,9 +3327,14 @@
     function toggleKlineTable() {
       const wrap = document.getElementById('kline-table-wrapper');
       wrap.classList.toggle('hidden');
+      const active = !wrap.classList.contains('hidden');
       const btn = document.getElementById('btn-toggle-table');
-      btn.classList.toggle('border-primary', !wrap.classList.contains('hidden'));
-      btn.classList.toggle('text-primary', !wrap.classList.contains('hidden'));
+      btn.classList.toggle('border-primary', active);
+      btn.classList.toggle('text-primary', active);
+      btn.classList.toggle('bg-primary-fixed/40', active);
+      btn.classList.toggle('border-outline-variant', !active);
+      btn.classList.toggle('text-on-surface-variant', !active);
+      btn.classList.toggle('bg-surface-container-lowest', !active);
     }
 
     function renderKlineTable(items) {

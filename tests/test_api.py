@@ -1127,6 +1127,11 @@ def test_stocks_api_hides_delisted_and_sync_reconciles(tmp_path):
 
             health = client.get("/api/health").json()
             assert health["storage"]["stock_count"] == 2
+
+            # Invalid sort params return 400
+            assert client.get("/api/stocks?sort_by=invalid").status_code == 400
+            assert client.get("/api/stocks?sort_by=pct_change&sort_dir=sideways").status_code == 400
+            assert client.get("/api/boards?sort_by=invalid").status_code == 400
     finally:
         container.duckdb_store.close()
 

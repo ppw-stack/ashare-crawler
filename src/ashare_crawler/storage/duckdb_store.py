@@ -556,7 +556,21 @@ class DuckDBStore:
         board: str | None = None,
         include_latest: bool = True,
         include_delisted: bool = False,
+        sort_by: str | None = None,
+        sort_dir: str = "asc",
     ) -> list[dict[str, Any]]:
+        norm_sort_by = (sort_by or "symbol").strip().lower()
+        norm_sort_dir = (sort_dir or "asc").strip().lower()
+        if norm_sort_by not in {"symbol", "pct_change"}:
+            raise ValueError(
+                f"Unsupported sort_by: {sort_by!r}; expected one of: symbol, pct_change"
+            )
+        if norm_sort_dir not in {"asc", "desc"}:
+            raise ValueError(
+                f"Unsupported sort_dir: {sort_dir!r}; expected one of: asc, desc"
+            )
+        dir_sql = "DESC" if norm_sort_dir == "desc" else "ASC"
+
         if include_latest:
             self._ensure_latest_kline_populated()
 
@@ -568,13 +582,27 @@ class DuckDBStore:
         )
         with self._lock:
             if include_latest:
-                select_sql = """
-                    SELECT
-                        u.symbol, u.code, u.name, u.market, u.industry, u.status, u.source, u.updated_at,
-                        l.latest_trade_date, l.latest_close, l.latest_pct_change
-                    FROM stock_universe u
-                    LEFT JOIN stock_latest_kline l ON u.symbol = l.symbol
-                """
+                if norm_sort_by == "pct_change":
+                    select_sql = """
+                        SELECT
+                            u.symbol, u.code, u.name, u.market, u.industry, u.status, u.source, u.updated_at,
+                            l.latest_trade_date, l.latest_close, l.latest_pct_change
+                        FROM stock_universe u
+                        LEFT JOIN stock_latest_kline l ON u.symbol = l.symbol
+                        LEFT JOIN realtime_snapshots r ON u.symbol = r.symbol
+                    """
+                    order_sql = (
+                        f"ORDER BY COALESCE(r.pct_change, l.latest_pct_change) {dir_sql} NULLS LAST, u.symbol ASC"
+                    )
+                else:
+                    select_sql = """
+                        SELECT
+                            u.symbol, u.code, u.name, u.market, u.industry, u.status, u.source, u.updated_at,
+                            l.latest_trade_date, l.latest_close, l.latest_pct_change
+                        FROM stock_universe u
+                        LEFT JOIN stock_latest_kline l ON u.symbol = l.symbol
+                    """
+                    order_sql = f"ORDER BY u.symbol {dir_sql}"
             else:
                 select_sql = """
                     SELECT
@@ -582,12 +610,13 @@ class DuckDBStore:
                         NULL AS latest_trade_date, NULL AS latest_close, NULL AS latest_pct_change
                     FROM stock_universe u
                 """
+                order_sql = f"ORDER BY u.symbol {dir_sql}"
 
             cur = self._conn.execute(
                 f"""
                 {select_sql}
                 {where_sql}
-                ORDER BY u.symbol
+                {order_sql}
                 LIMIT ? OFFSET ?
                 """,
                 [*params, limit, offset],
@@ -784,7 +813,27 @@ class DuckDBStore:
         q: str | None = None,
         limit: int = 200,
         offset: int = 0,
+        *,
+        sort_by: str | None = None,
+        sort_dir: str = "desc",
     ) -> list[dict[str, Any]]:
+        norm_sort_by = (sort_by or "pct_change").strip().lower()
+        norm_sort_dir = (sort_dir or "desc").strip().lower()
+        if norm_sort_by not in {"pct_change", "board_code"}:
+            raise ValueError(
+                f"Unsupported sort_by: {sort_by!r}; expected one of: pct_change, board_code"
+            )
+        if norm_sort_dir not in {"asc", "desc"}:
+            raise ValueError(
+                f"Unsupported sort_dir: {sort_dir!r}; expected one of: asc, desc"
+            )
+        dir_sql = "DESC" if norm_sort_dir == "desc" else "ASC"
+        order_sql = (
+            f"ORDER BY b.board_code {dir_sql}"
+            if norm_sort_by == "board_code"
+            else f"ORDER BY COALESCE(b.pct_change, bl.latest_pct_change) {dir_sql} NULLS LAST, b.board_code ASC"
+        )
+
         self._ensure_latest_kline_populated()
         self._ensure_board_latest_kline_populated()
         where: list[str] = ["1=1"]
@@ -837,7 +886,7 @@ class DuckDBStore:
                 LEFT JOIN stock_latest_kline bl ON b.board_code = bl.symbol
                 LEFT JOIN member_stats ms ON b.board_code = ms.board_code
                 WHERE {' AND '.join(where)}
-                ORDER BY COALESCE(b.pct_change, bl.latest_pct_change) DESC NULLS LAST, b.board_code ASC
+                {order_sql}
                 LIMIT ? OFFSET ?
                 """,
                 params,

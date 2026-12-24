@@ -721,14 +721,17 @@ if (testCase === 'sidebar_fallback') {
       };
     };
 
+    const defaultCyqVisible = vm.runInContext(`state.cyqVisible`, ctx);
     vm.runInContext(`
       state.currentSymbol = '600519.SH';
       state.klinePeriod = '1d';
       state.klineAdjust = 'qfq';
+      syncCyqControlsVisibility();
     `, ctx);
 
-    await vm.runInContext(`toggleCyqPanel()`, ctx);
+    await vm.runInContext(`loadCyqData()`, ctx);
     const afterOpen = {
+      defaultCyqVisible,
       panelHidden: getEl('cyq-panel').classList.contains('hidden'),
       dateLabel: getEl('cyq-date-label').textContent,
       benefit: getEl('cyq-benefit').textContent,
@@ -747,6 +750,12 @@ if (testCase === 'sidebar_fallback') {
       qualityHidden: getEl('cyq-quality-badge').classList.contains('hidden'),
       distDate: vm.runInContext(`state.cyqDistributionDate`, ctx),
     };
+
+    // Toggle closes then re-opens
+    await vm.runInContext(`toggleCyqPanel()`, ctx);
+    const afterClose = { panelHidden: getEl('cyq-panel').classList.contains('hidden') };
+    await vm.runInContext(`toggleCyqPanel()`, ctx);
+    const afterReopen = { panelHidden: getEl('cyq-panel').classList.contains('hidden') };
 
     // Switch to board -> hides CYQ button and panel
     vm.runInContext(`
@@ -769,7 +778,7 @@ if (testCase === 'sidebar_fallback') {
       panelHidden: getEl('cyq-panel').classList.contains('hidden'),
     };
 
-    console.log(JSON.stringify({ fetchedUrls, afterOpen, afterHover, boardVisibility, intradayVisibility }));
+    console.log(JSON.stringify({ fetchedUrls, afterOpen, afterHover, afterClose, afterReopen, boardVisibility, intradayVisibility }));
   })().catch(err => {
     console.error(err);
     process.exit(1);
@@ -892,6 +901,77 @@ if (testCase === 'sidebar_fallback') {
     lowCls: getEl('quote-low').className,
     changeCls: getEl('quote-change').className,
   }));
+} else if (testCase === 'sidebar_pct_sort') {
+  sandbox.URLSearchParams = URLSearchParams;
+  const fetched = [];
+  sandbox.fetch = async (url) => {
+    fetched.push(String(url));
+    const u = new URL('http://localhost' + url);
+    if (u.pathname === '/api/stocks') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          items: [
+            { symbol: '000026.SZ', name: '飞亚达', latest_close: 31.0, latest_pct_change: 10.01 },
+          ],
+          total: 1,
+          has_more: false,
+        }),
+      };
+    }
+    if (u.pathname === '/api/boards') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          boards: [
+            { board_code: 'BK0100', board_name: '白酒', board_type: 'industry', pct_change: 2.5 },
+          ],
+          total: 1,
+          has_more: false,
+        }),
+      };
+    }
+    throw new Error('unexpected url: ' + url);
+  };
+  (async () => {
+    // Stock tab cycles '' -> 'desc' -> 'asc' -> ''
+    await vm.runInContext(`loadSidebarItems('')`, ctx);
+    const iconDefault = getEl('sidebar-pct-sort-icon').textContent;
+
+    vm.runInContext(`toggleSidebarPctSort()`, ctx);
+    await new Promise(r => setTimeout(r, 10));
+    const iconDesc = getEl('sidebar-pct-sort-icon').textContent;
+
+    vm.runInContext(`toggleSidebarPctSort()`, ctx);
+    await new Promise(r => setTimeout(r, 10));
+    const iconAsc = getEl('sidebar-pct-sort-icon').textContent;
+
+    vm.runInContext(`toggleSidebarPctSort()`, ctx);
+    await new Promise(r => setTimeout(r, 10));
+    const iconReset = getEl('sidebar-pct-sort-icon').textContent;
+
+    // Industry tab starts 'desc' and toggles to 'asc'
+    vm.runInContext(`state.sidebarTab = 'industry'; updateSidebarSortIcon();`, ctx);
+    const boardIconInit = getEl('sidebar-pct-sort-icon').textContent;
+    vm.runInContext(`toggleSidebarPctSort()`, ctx);
+    await new Promise(r => setTimeout(r, 10));
+    const boardIconAsc = getEl('sidebar-pct-sort-icon').textContent;
+
+    console.log(JSON.stringify({
+      fetched,
+      iconDefault,
+      iconDesc,
+      iconAsc,
+      iconReset,
+      boardIconInit,
+      boardIconAsc,
+    }));
+  })().catch(err => {
+    console.error(err);
+    process.exit(1);
+  });
 } else {
   throw new Error('Unknown testCase: ' + testCase);
 }
@@ -1147,7 +1227,7 @@ def test_board_members_section_replaces_boards_table_and_sidebar_fallback():
     except OSError as exc:
         pytest.fail(f"无法读取前端页面 {INDEX_HTML}: {exc}")
     assert 'id="stock-sheet"' in html
-    assert "lg:relative" in html and "lg:w-[280px] shrink-0" in html
+    assert "lg:relative" in html and "lg:w-[320px]" in html and "shrink-0" in html
     assert "absolute inset-x-0 bottom-0" in html and "lg:inset-0" in html
     assert "flex-1 min-h-0 divide-y divide-outline-variant/60 overflow-y-auto" in html
 
@@ -1157,6 +1237,7 @@ def test_cyq_panel_toggle_visibility_and_hover():
     out = _run_ui_case("cyq_panel_view")
 
     after_open = out["afterOpen"]
+    assert after_open["defaultCyqVisible"] is True
     assert after_open["panelHidden"] is False
     assert after_open["dateLabel"] == "2026-12-23"
     assert after_open["benefit"] == "75.25%"
@@ -1164,6 +1245,14 @@ def test_cyq_panel_toggle_visibility_and_hover():
     assert after_open["qualityHidden"] is False
     assert "71.4%" in after_open["qualityText"]
     assert after_open["distCount"] == 2
+    assert out["afterClose"] == {"panelHidden": True}
+    assert out["afterReopen"] == {"panelHidden": False}
+
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    cyq_m = re.search(r'<aside id="cyq-panel" class="([^"]+)"', html)
+    tbl_m = re.search(r'<div id="kline-table-wrapper" class="([^"]+)"', html)
+    assert cyq_m is not None and "hidden" not in cyq_m.group(1).split()
+    assert tbl_m is not None and "hidden" not in tbl_m.group(1).split()
 
     after_hover = out["afterHover"]
     assert after_hover["dateLabel"] == "2026-12-22"
@@ -1224,9 +1313,27 @@ def test_kline_desktop_layout_proportions_and_quote_color_coding():
     assert "max-w-[1760px]" in m.group(1)
 
     out = _run_ui_case("desktop_layout_and_quote_colors")
-    assert out["stockMode"]["totalH"] == 740
-    assert out["boardMode"]["totalH"] == 580
+    assert out["stockMode"]["totalH"] == 620
+    assert out["boardMode"]["totalH"] == 540
     assert "text-down" in out["openCls"]
     assert "text-up" in out["highCls"]
     assert "text-down" in out["lowCls"]
     assert "bg-up-bg/75" in out["changeCls"]
+
+
+def test_sidebar_pct_change_header_sort():
+    """左侧列表涨跌幅表头支持排序切换并透传 sort_by/sort_dir 到后端接口。"""
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    assert 'id="sidebar-pct-sort-btn"' in html
+    assert 'onclick="toggleSidebarPctSort()"' in html
+
+    out = _run_ui_case("sidebar_pct_sort")
+    assert out["iconDefault"] == "⇅"
+    assert out["iconDesc"] == "↓"
+    assert out["iconAsc"] == "↑"
+    assert out["iconReset"] == "⇅"
+    assert out["boardIconInit"] == "↓"
+    assert out["boardIconAsc"] == "↑"
+    assert any("sort_by=pct_change&sort_dir=desc" in u for u in out["fetched"] if "/api/stocks" in u)
+    assert any("sort_by=pct_change&sort_dir=asc" in u for u in out["fetched"] if "/api/stocks" in u)
+    assert any("sort_by=pct_change&sort_dir=asc" in u for u in out["fetched"] if "/api/boards" in u)

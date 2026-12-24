@@ -335,6 +335,14 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
             default=False,
             description="Include delisted stocks in results (defaults to false)",
         ),
+        sort_by: str | None = Query(
+            default=None,
+            description="Optional sort field: symbol, pct_change",
+        ),
+        sort_dir: str = Query(
+            default="asc",
+            description="Sort direction: asc or desc",
+        ),
         limit: int = Query(default=50, ge=1, le=2000),
         offset: int = Query(default=0, ge=0),
     ) -> dict[str, Any]:
@@ -347,6 +355,8 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
                 limit=limit,
                 offset=offset,
                 include_delisted=include_delisted,
+                sort_by=sort_by,
+                sort_dir=sort_dir,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -713,12 +723,30 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
     def get_boards(
         board_type: BoardType | None = Query(default=None, description="industry or concept"),
         q: str | None = Query(default=None, description="Search by board name or code"),
+        sort_by: str | None = Query(
+            default=None,
+            description="Optional sort field: pct_change, board_code",
+        ),
+        sort_dir: str = Query(
+            default="desc",
+            description="Sort direction: asc or desc",
+        ),
         limit: int = Query(default=200, ge=1, le=2000),
         offset: int = Query(default=0, ge=0),
     ) -> dict[str, Any]:
         store = _c().duckdb_store
-        total = store.count_boards(board_type=board_type, q=q)
-        boards = store.query_boards(board_type=board_type, q=q, limit=limit, offset=offset)
+        try:
+            total = store.count_boards(board_type=board_type, q=q)
+            boards = store.query_boards(
+                board_type=board_type,
+                q=q,
+                limit=limit,
+                offset=offset,
+                sort_by=sort_by,
+                sort_dir=sort_dir,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {
             "count": len(boards),
             "total": total,
