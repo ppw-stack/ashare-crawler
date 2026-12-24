@@ -61,6 +61,20 @@ def _safe_float(val: Any, default: float | None = None) -> float | None:
         return default
 
 
+def _is_delisted_item(item: dict[str, Any]) -> bool:
+    """Return True if an Eastmoney clist/ulist row represents a delisted security."""
+    # f292: market trading status (7 = delisted)
+    if str(item.get("f292", "")).strip() == "7":
+        return True
+    # f148: security attribute bitmask (bit 1 / value 2 = delisted)
+    raw_flag = item.get("f148")
+    if isinstance(raw_flag, int) and (raw_flag & 2) != 0:
+        return True
+    if isinstance(raw_flag, str) and raw_flag.strip().isdigit() and (int(raw_flag.strip()) & 2) != 0:
+        return True
+    return False
+
+
 class EastmoneyProvider(BaseProvider):
     """Primary stock data provider backed by Eastmoney public HTTP endpoints."""
 
@@ -159,7 +173,7 @@ class EastmoneyProvider(BaseProvider):
                 "invt": 2,
                 "fid": "f12",
                 "fs": "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23,m:0+t:81+s:2048",
-                "fields": "f12,f13,f14,f100",
+                "fields": "f12,f13,f14,f100,f148,f292",
             }
             payload = await self._get_json(url, params)
             data = payload.get("data") or {}
@@ -168,8 +182,13 @@ class EastmoneyProvider(BaseProvider):
                 break
 
             for item in diff:
+                if _is_delisted_item(item):
+                    continue
                 code = str(item.get("f12", "")).strip()
                 if len(code) != 6 or not code.isdigit():
+                    continue
+                name = str(item.get("f14", "")).strip()
+                if not name or name == "-":
                     continue
                 try:
                     sym = Symbol.from_any(code)
@@ -179,7 +198,7 @@ class EastmoneyProvider(BaseProvider):
                     StockInfo(
                         symbol=sym.standard,
                         code=sym.code,
-                        name=str(item.get("f14", "")).strip(),
+                        name=name,
                         market=sym.market.value,
                         industry=(str(item["f100"]).strip() if item.get("f100") not in (None, "-") else None),
                         source=self.name,

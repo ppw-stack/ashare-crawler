@@ -1559,3 +1559,104 @@ async def test_eastmoney_fetch_auction_502_retries_then_raises_unsupported_witho
             ticks = await em.fetch_auction("600519.SH")
             assert len(ticks) == 1
             assert ticks[0].price == 10.10
+
+
+@pytest.mark.asyncio
+async def test_eastmoney_and_exchange_fetch_stock_list_filters_delisted():
+    """Eastmoney and SSE stock list endpoints must skip delisted stocks while keeping active ST stocks."""
+    szse_xlsx = _build_minimal_xlsx(
+        [
+            ["A股代码", "A股简称", "A股上市日期", "所属行业"],
+            ["000001", "平安银行", "1991-04-03", "J 金融业"],
+        ]
+    )
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get("https://82.push2.eastmoney.com/api/qt/clist/get").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "total": 6,
+                        "diff": [
+                            {"f12": "000001", "f13": 0, "f14": "平安银行", "f100": "银行", "f148": 1089, "f292": 5},
+                            {"f12": "000010", "f13": 0, "f14": "*ST美丽", "f100": "基础建设", "f148": 4, "f292": 5},
+                            {"f12": "000033", "f13": 0, "f14": "新都退", "f100": "-", "f148": 2, "f292": 7},
+                            {"f12": "000040", "f13": 0, "f14": "*ST旭蓝", "f100": "-", "f148": 2, "f292": 5},
+                            {"f12": "920305", "f13": 0, "f14": "云创退", "f100": "-", "f148": 0, "f292": 7},
+                            {"f12": "600519", "f13": 1, "f14": "贵州茅台", "f100": "白酒"},
+                        ],
+                    }
+                },
+            )
+        )
+        mock.get("https://query.sse.com.cn/sseQuery/commonQuery.do").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "pageHelp": {
+                        "total": 5,
+                        "data": [
+                            {
+                                "A_STOCK_CODE": "600000",
+                                "SEC_NAME_CN": "浦发银行",
+                                "LIST_DATE": "19991110",
+                                "DELIST_DATE": "-",
+                                "STATE_CODE": "2",
+                                "STATE_CODE_STOCK": "4",
+                                "CSRC_CODE_DESC": "金融业",
+                            },
+                            {
+                                "A_STOCK_CODE": "600053",
+                                "SEC_NAME_CN": "*ST九鼎",
+                                "LIST_DATE": "19970519",
+                                "DELIST_DATE": "-",
+                                "STATE_CODE": "7",
+                                "STATE_CODE_STOCK": "8",
+                                "CSRC_CODE_DESC": "金融业",
+                            },
+                            {
+                                "A_STOCK_CODE": "600001",
+                                "SEC_NAME_CN": "-",
+                                "COMPANY_ABBR": "邯郸钢铁",
+                                "LIST_DATE": "19980122",
+                                "DELIST_DATE": "20091229",
+                                "STATE_CODE": "3",
+                                "STATE_CODE_STOCK": "6",
+                                "CSRC_CODE_DESC": "制造业",
+                            },
+                            {
+                                "A_STOCK_CODE": "600070",
+                                "SEC_NAME_CN": "退市样例",
+                                "LIST_DATE": "19970604",
+                                "DELIST_DATE": "20250430",
+                                "STATE_CODE": "2",
+                                "STATE_CODE_STOCK": "4",
+                                "CSRC_CODE_DESC": "制造业",
+                            },
+                            {
+                                "A_STOCK_CODE": "600074",
+                                "SEC_NAME_CN": "-",
+                                "COMPANY_ABBR": "退市保千",
+                                "LIST_DATE": "20000601",
+                                "DELIST_DATE": "-",
+                                "STATE_CODE": "2",
+                                "STATE_CODE_STOCK": "4",
+                                "CSRC_CODE_DESC": "制造业",
+                            },
+                        ],
+                    }
+                },
+            )
+        )
+        mock.get("https://www.szse.cn/api/report/ShowReport").mock(
+            return_value=httpx.Response(200, content=szse_xlsx)
+        )
+
+        async with httpx.AsyncClient() as client:
+            em = EastmoneyProvider(client=client, rate_per_sec=100.0)
+            em_stocks = await em.fetch_stock_list()
+            assert [s.symbol for s in em_stocks] == ["000001.SZ", "000010.SZ", "600519.SH"]
+
+            ex = ExchangeProvider(client=client, rate_per_sec=100.0)
+            ex_stocks = await ex.fetch_stock_list()
+            assert [s.symbol for s in ex_stocks] == ["600000.SH", "600053.SH", "000001.SZ"]

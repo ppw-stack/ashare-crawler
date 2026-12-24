@@ -275,6 +275,9 @@ class BaoStockProvider(BaseProvider):
                 continue
             if str(item.get("status", "")).strip() != "1":
                 continue
+            out_dt = _opt_date(item.get("outDate"))
+            if out_dt is not None and out_dt <= date.today():
+                continue
             raw_code = str(item.get("code", "")).strip()
             if not raw_code:
                 continue

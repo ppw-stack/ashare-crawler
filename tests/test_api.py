@@ -1084,3 +1084,49 @@ def test_api_clash_mode_refresh_and_lifespan(monkeypatch, tmp_path):
     container.client.aclose.assert_awaited_once_with()
     container.duckdb_store.close.assert_called_once_with()
 
+
+def test_stocks_api_hides_delisted_and_sync_reconciles(tmp_path):
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        duckdb_path=tmp_path / "data" / "ashare.duckdb",
+        parquet_dir=tmp_path / "data" / "parquet",
+        scheduler_enabled=False,
+    )
+    container: AppContainer = build_container(settings)
+    container.duckdb_store.upsert_stocks(
+        [
+            StockInfo(symbol="000001.SZ", code="000001", name="平安银行", market="SZ", status="listed", source="exchange"),
+            StockInfo(symbol="000033.SZ", code="000033", name="新都退", market="SZ", status="listed", source="eastmoney"),
+            StockInfo(symbol="000038.SZ", code="000038", name="大通退", market="SZ", status="delisted", source="eastmoney"),
+            StockInfo(symbol="920992.BJ", code="920992", name="中科美菱", market="BJ", status="listed", source="eastmoney"),
+        ]
+    )
+    container.router.execute = AsyncMock(
+        return_value=[
+            StockInfo(symbol="000001.SZ", code="000001", name="平安银行", market="SZ", status="listed", source="exchange"),
+        ]
+    )
+
+    app = create_app(custom_container=container)
+    try:
+        with TestClient(app) as client:
+            before = client.get("/api/stocks?limit=50").json()
+            assert [x["symbol"] for x in before["items"]] == ["000001.SZ", "000033.SZ", "920992.BJ"]
+            assert before["total"] == 3
+
+            with_delisted = client.get("/api/stocks?limit=50&include_delisted=true").json()
+            assert with_delisted["total"] == 4
+
+            sync_resp = client.post("/api/sync/trigger", json={"action": "stock_list"})
+            assert sync_resp.status_code == 200
+            assert sync_resp.json()["marked_delisted"] == 1
+
+            after = client.get("/api/stocks?limit=50").json()
+            assert [x["symbol"] for x in after["items"]] == ["000001.SZ", "920992.BJ"]
+            assert after["total"] == 2
+
+            health = client.get("/api/health").json()
+            assert health["storage"]["stock_count"] == 2
+    finally:
+        container.duckdb_store.close()
+

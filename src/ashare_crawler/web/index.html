@@ -14,7 +14,7 @@
       theme: {
         extend: {
           colors: {
-            "background": "#f8fafc",
+            "background": "#f3f6fb",
             "surface": "#faf8ff",
             "surface-container-lowest": "#ffffff",
             "surface-container-low": "#f1f5f9",
@@ -86,8 +86,8 @@
 <body data-page="scraping" class="bg-background text-on-surface min-h-screen antialiased flex flex-col selection:bg-primary-fixed selection:text-primary">
 
   <!-- Top Navigation Header -->
-  <header class="sticky top-0 z-50 w-full bg-surface-container-lowest border-b border-outline-variant shadow-sm">
-    <div class="w-full max-w-[1440px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
+  <header class="sticky top-0 z-50 w-full bg-surface-container-lowest/95 backdrop-blur-md border-b border-outline-variant/90 shadow-[0_1px_3px_rgba(15,23,42,0.04)]">
+    <div class="w-full max-w-[1760px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
       <!-- Brand -->
       <div id="brand-block" class="hide-on-kline-mobile flex items-center gap-3 min-w-0">
         <div class="w-8 h-8 rounded-lg bg-primary-container flex items-center justify-center text-on-primary shrink-0 shadow-sm">
@@ -159,7 +159,7 @@
   </nav>
 
   <!-- ==================== VIEW 1: 数据抓取与调度 ==================== -->
-  <main id="view-scraping" class="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-4 sm:py-5 space-y-4 sm:space-y-5">
+  <main id="view-scraping" class="flex-1 w-full max-w-[1760px] mx-auto px-4 sm:px-6 py-4 sm:py-5 space-y-4 sm:space-y-5">
 
     <!-- Section 1: Storage KPI Strip -->
     <section aria-label="存储引擎概览" class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
@@ -440,59 +440,59 @@
   </main>
 
   <!-- ==================== VIEW 2: K线与行情分析 ==================== -->
-  <div id="view-kline" class="hidden flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-4 sm:py-5 flex flex-col lg:flex-row gap-4">
+  <div id="view-kline" class="hidden w-full max-w-[1760px] mx-auto px-4 sm:px-6 py-4 sm:py-5 flex flex-col lg:flex-row gap-4">
 
     <!-- Left Sidebar: 股票池 / 行业板块 / 概念板块 -->
     <!-- On < lg this becomes a bottom sheet opened from the header symbol selector -->
-    <div id="stock-sheet" class="hidden fixed inset-0 z-[70] lg:block lg:relative lg:inset-auto lg:z-auto w-full lg:w-[280px] shrink-0">
+    <div id="stock-sheet" class="hidden fixed inset-0 z-[70] lg:block lg:relative lg:inset-auto lg:z-auto w-full lg:w-[280px] shrink-0 xl:w-[312px]">
       <div class="lg:hidden absolute inset-0 bg-on-surface/40" onclick="closeStockSheet()"></div>
-      <aside role="dialog" aria-label="选择标的" class="absolute inset-x-0 bottom-0 h-[82vh] rounded-t-2xl pb-safe lg:pb-0 lg:inset-0 lg:h-auto lg:rounded-xl w-full bg-surface-container-lowest border border-outline-variant shadow-2xl lg:shadow-sm flex flex-col overflow-hidden">
-        <div class="p-3 border-b border-outline-variant space-y-2.5 shrink-0">
+      <aside role="dialog" aria-label="选择标的" class="absolute inset-x-0 bottom-0 h-[82vh] rounded-t-2xl pb-safe lg:pb-0 lg:inset-0 lg:h-auto lg:rounded-xl w-full bg-surface-container-lowest border border-outline-variant/90 shadow-2xl lg:shadow-[0_1px_3px_rgba(15,23,42,0.04)] flex flex-col overflow-hidden">
+        <div class="p-3 border-b border-outline-variant/80 space-y-2.5 shrink-0">
           <div class="lg:hidden flex justify-center -mt-1"><span class="w-10 h-1 rounded-full bg-outline/50"></span></div>
           <div class="flex items-center justify-between gap-2">
-            <h2 class="text-[16px] lg:text-[14px] font-semibold text-on-surface" id="sidebar-title">股票与板块标的</h2>
+            <h2 class="text-[16px] lg:text-[14px] font-semibold text-on-surface tracking-tight" id="sidebar-title">股票与板块标的</h2>
             <div class="flex items-center gap-1">
-              <span class="font-mono text-[11px] text-on-surface-variant bg-surface-container-low px-1.5 py-0.5 rounded" id="sidebar-stock-count">-</span>
+              <span class="font-mono text-[11px] font-medium text-on-surface-variant bg-surface-container-low px-2 py-0.5 rounded-md border border-outline-variant/60 tabular-nums" id="sidebar-stock-count">-</span>
               <button type="button" onclick="closeStockSheet()" aria-label="关闭" class="lg:hidden w-9 h-9 -mr-1 rounded-full flex items-center justify-center text-on-surface-variant active:bg-surface-container-low">
                 <span class="material-symbols-outlined text-[20px]">close</span>
               </button>
             </div>
           </div>
-          <div class="grid grid-cols-3 gap-1 bg-surface-container-low p-0.5 rounded-lg border border-outline-variant text-[11px]">
+          <div class="grid grid-cols-3 gap-1 bg-surface-container-low p-0.5 rounded-lg border border-outline-variant/80 text-[11px]">
             <button type="button" data-stab="stock" onclick="setSidebarTab('stock')"
-              class="sidebar-tab-btn py-1 rounded font-semibold bg-surface-container-lowest text-primary shadow-sm">个股</button>
+              class="sidebar-tab-btn py-1 rounded-md font-semibold bg-surface-container-lowest text-primary shadow-sm">个股</button>
             <button type="button" data-stab="industry" onclick="setSidebarTab('industry')"
-              class="sidebar-tab-btn py-1 rounded font-medium text-on-surface-variant hover:text-on-surface">行业板块</button>
+              class="sidebar-tab-btn py-1 rounded-md font-medium text-on-surface-variant hover:text-on-surface">行业板块</button>
             <button type="button" data-stab="concept" onclick="setSidebarTab('concept')"
-              class="sidebar-tab-btn py-1 rounded font-medium text-on-surface-variant hover:text-on-surface">概念板块</button>
+              class="sidebar-tab-btn py-1 rounded-md font-medium text-on-surface-variant hover:text-on-surface">概念板块</button>
           </div>
           <div class="relative">
             <span class="material-symbols-outlined text-[16px] text-outline absolute left-2.5 top-1/2 -translate-y-1/2">search</span>
             <input id="stock-search" type="text" placeholder="搜索代码/简称/BK板块，回车直达"
-              class="w-full h-10 lg:h-8 pl-8 pr-2.5 text-[12px] bg-surface-container-lowest border border-outline-variant rounded-lg text-on-surface placeholder:text-outline focus:outline-none focus:border-primary-container focus:ring-2 focus:ring-primary-container/15" />
+              class="w-full h-10 lg:h-8 pl-8 pr-2.5 text-[12px] bg-surface-container-low/45 border border-outline-variant rounded-lg text-on-surface placeholder:text-outline focus:bg-surface-container-lowest focus:outline-none focus:border-primary-container focus:ring-2 focus:ring-primary-container/15 transition-colors" />
           </div>
-          <div id="stock-board-filter" class="flex flex-wrap items-center gap-1 text-[11px]">
+          <div id="stock-board-filter" class="grid grid-cols-5 gap-1 text-[11px]">
             <button type="button" data-board="" onclick="setStockBoardFilter('')"
-              class="stock-board-pill px-2 py-0.5 rounded-md font-semibold bg-primary-fixed text-primary transition">全部</button>
+              class="stock-board-pill py-1 rounded-md font-semibold bg-primary-fixed text-primary text-center transition">全部</button>
             <button type="button" data-board="main" onclick="setStockBoardFilter('main')"
-              class="stock-board-pill px-2 py-0.5 rounded-md font-medium bg-surface-container-low text-on-surface-variant hover:text-on-surface transition">主板</button>
+              class="stock-board-pill py-1 rounded-md font-medium bg-surface-container-low text-on-surface-variant hover:text-on-surface text-center transition">主板</button>
             <button type="button" data-board="star" onclick="setStockBoardFilter('star')"
-              class="stock-board-pill px-2 py-0.5 rounded-md font-medium bg-surface-container-low text-on-surface-variant hover:text-on-surface transition">科创板</button>
+              class="stock-board-pill py-1 rounded-md font-medium bg-surface-container-low text-on-surface-variant hover:text-on-surface text-center transition">科创板</button>
             <button type="button" data-board="chinext" onclick="setStockBoardFilter('chinext')"
-              class="stock-board-pill px-2 py-0.5 rounded-md font-medium bg-surface-container-low text-on-surface-variant hover:text-on-surface transition">创业板</button>
+              class="stock-board-pill py-1 rounded-md font-medium bg-surface-container-low text-on-surface-variant hover:text-on-surface text-center transition">创业板</button>
             <button type="button" data-board="bse" onclick="setStockBoardFilter('bse')"
-              class="stock-board-pill px-2 py-0.5 rounded-md font-medium bg-surface-container-low text-on-surface-variant hover:text-on-surface transition">北交所</button>
+              class="stock-board-pill py-1 rounded-md font-medium bg-surface-container-low text-on-surface-variant hover:text-on-surface text-center transition">北交所</button>
           </div>
         </div>
-        <div id="sidebar-list-header" class="grid grid-cols-12 px-3 py-2 bg-surface-container-low/70 border-b border-outline-variant text-[11px] font-semibold text-on-surface-variant shrink-0">
-          <div class="col-span-5">名称 / 代码</div>
-          <div class="col-span-4 text-right" id="sidebar-col2-label">最新价</div>
+        <div id="sidebar-list-header" class="grid grid-cols-12 px-3 py-2 bg-surface-container-low/75 border-b border-outline-variant/80 text-[11px] font-semibold text-on-surface-variant shrink-0">
+          <div class="col-span-6">名称 / 代码</div>
+          <div class="col-span-3 text-right" id="sidebar-col2-label">最新价</div>
           <div class="col-span-3 text-right" id="sidebar-col3-label">涨跌幅</div>
         </div>
         <div id="stock-list" class="flex-1 min-h-0 divide-y divide-outline-variant/60 overflow-y-auto overscroll-contain">
           <div class="p-6 text-center text-xs text-on-surface-variant">加载列表中...</div>
         </div>
-        <div id="sidebar-list-footer" class="hidden shrink-0 border-t border-outline-variant bg-surface-container-low/50 px-3 py-2 text-[11px] text-on-surface-variant flex items-center justify-between gap-2"></div>
+        <div id="sidebar-list-footer" class="hidden shrink-0 border-t border-outline-variant/80 bg-surface-container-low/60 px-3 py-2 text-[11px] text-on-surface-variant flex items-center justify-between gap-2"></div>
       </aside>
     </div>
 
@@ -500,60 +500,60 @@
     <main class="flex-1 min-w-0 flex flex-col gap-4">
 
       <!-- 1. Stock Quote Summary Card -->
-      <section class="bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm p-4">
+      <section class="bg-surface-container-lowest border border-outline-variant/90 rounded-xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] px-4 sm:px-5 py-3.5 sm:py-4">
         <div class="flex flex-wrap items-center justify-between gap-4">
           <!-- Identity & Hero Price -->
-          <div>
+          <div class="min-w-0">
             <div class="flex flex-wrap items-center gap-2">
-              <h1 class="text-[22px] font-bold text-on-surface tracking-tight" id="quote-name">贵州茅台</h1>
-              <span class="font-mono text-[14px] text-on-surface-variant tabular-nums" id="quote-symbol">600519.SH</span>
-              <span class="px-2 py-0.5 rounded bg-surface-container-low text-on-surface-variant text-[11px] font-medium" id="quote-market">上交所</span>
-              <span class="px-2 py-0.5 rounded bg-[#e0f2fe] text-[#0369a1] text-[11px] font-semibold" id="quote-board">主板</span>
-              <span class="hidden px-2 py-0.5 rounded bg-primary-fixed text-on-primary-fixed-variant text-[11px] font-medium" id="quote-industry"></span>
+              <h1 class="text-[22px] font-bold text-on-surface tracking-tight leading-snug" id="quote-name">贵州茅台</h1>
+              <span class="font-mono text-[13px] font-medium text-on-surface-variant tabular-nums" id="quote-symbol">600519.SH</span>
+              <span class="px-2 py-0.5 rounded-md bg-surface-container-low text-on-surface-variant text-[11px] font-medium border border-outline-variant/60" id="quote-market">上交所</span>
+              <span class="px-2 py-0.5 rounded-md bg-[#e0f2fe] text-[#0369a1] text-[11px] font-semibold" id="quote-board">主板</span>
+              <span class="hidden px-2 py-0.5 rounded-md bg-primary-fixed text-on-primary-fixed-variant text-[11px] font-medium" id="quote-industry"></span>
             </div>
-            <div class="flex items-baseline gap-3 mt-1">
-              <span class="font-mono text-[30px] sm:text-[26px] font-semibold tabular-nums text-on-surface" id="quote-price">--</span>
-              <span class="font-mono text-[14px] font-medium tabular-nums text-on-surface-variant" id="quote-change">--</span>
+            <div class="flex flex-wrap items-center gap-2.5 mt-1.5">
+              <span class="font-mono text-[30px] sm:text-[28px] leading-none font-bold tabular-nums text-on-surface tracking-tight" id="quote-price">--</span>
+              <span class="inline-flex items-center px-2 py-0.5 rounded-md bg-surface-container-low font-mono text-[13px] font-semibold tabular-nums text-on-surface-variant" id="quote-change">--</span>
             </div>
           </div>
 
           <!-- Intraday Stats & Actions -->
-          <div class="w-full sm:w-auto flex flex-wrap items-center gap-4">
-            <div class="w-full sm:w-auto grid grid-cols-3 sm:grid-cols-4 gap-x-4 sm:gap-x-5 gap-y-2 sm:gap-y-1.5 text-[13px] sm:text-[12px] pt-3 sm:pt-0 border-t sm:border-t-0 border-outline-variant">
+          <div class="w-full lg:w-auto flex flex-wrap items-center gap-4 lg:gap-5">
+            <div class="w-full sm:w-auto grid grid-cols-3 sm:grid-cols-4 gap-x-5 sm:gap-x-6 gap-y-2 sm:gap-y-1.5 text-[13px] sm:text-[12px] pt-3 lg:pt-0 border-t lg:border-t-0 lg:border-l border-outline-variant/75 lg:pl-5">
               <div>
-                <span class="block text-[11px] text-on-surface-variant">今开</span>
-                <span class="font-mono font-medium tabular-nums" id="quote-open">-</span>
+                <span class="block text-[11px] text-on-surface-variant/90">今开</span>
+                <span class="font-mono font-semibold tabular-nums text-on-surface" id="quote-open">-</span>
               </div>
               <div>
-                <span class="block text-[11px] text-on-surface-variant">最高</span>
-                <span class="font-mono font-medium tabular-nums" id="quote-high">-</span>
+                <span class="block text-[11px] text-on-surface-variant/90">最高</span>
+                <span class="font-mono font-semibold tabular-nums text-on-surface" id="quote-high">-</span>
               </div>
               <div>
-                <span class="block text-[11px] text-on-surface-variant">最低</span>
-                <span class="font-mono font-medium tabular-nums" id="quote-low">-</span>
+                <span class="block text-[11px] text-on-surface-variant/90">最低</span>
+                <span class="font-mono font-semibold tabular-nums text-on-surface" id="quote-low">-</span>
               </div>
               <div>
-                <span class="block text-[11px] text-on-surface-variant">昨收</span>
-                <span class="font-mono font-medium tabular-nums" id="quote-prev">-</span>
+                <span class="block text-[11px] text-on-surface-variant/90">昨收</span>
+                <span class="font-mono font-semibold tabular-nums text-on-surface" id="quote-prev">-</span>
               </div>
               <div>
-                <span class="block text-[11px] text-on-surface-variant">成交量</span>
-                <span class="font-mono font-medium tabular-nums" id="quote-volume">-</span>
+                <span class="block text-[11px] text-on-surface-variant/90">成交量</span>
+                <span class="font-mono font-semibold tabular-nums text-on-surface" id="quote-volume">-</span>
               </div>
               <div>
-                <span class="block text-[11px] text-on-surface-variant">成交额</span>
-                <span class="font-mono font-medium tabular-nums" id="quote-amount">-</span>
+                <span class="block text-[11px] text-on-surface-variant/90">成交额</span>
+                <span class="font-mono font-semibold tabular-nums text-on-surface" id="quote-amount">-</span>
               </div>
               <div class="col-span-3 sm:col-span-2">
-                <span class="block text-[11px] text-on-surface-variant">数据源 / 更新时间</span>
-                <span class="font-mono text-[11px] text-on-surface truncate block max-w-full sm:max-w-[170px]" id="quote-source">-</span>
+                <span class="block text-[11px] text-on-surface-variant/90">数据源 / 更新时间</span>
+                <span class="font-mono text-[11px] font-medium text-on-surface truncate block max-w-full sm:max-w-[200px]" id="quote-source">-</span>
               </div>
             </div>
 
-            <div class="w-full sm:w-auto flex items-center gap-2">
+            <div class="w-full sm:w-auto flex items-center gap-2 shrink-0">
               <button onclick="syncCurrentSymbolKline()" id="btn-sync-kline" type="button"
-                class="w-full sm:w-auto justify-center h-11 sm:h-8 px-3 rounded-xl sm:rounded-lg bg-primary-container hover:bg-primary text-on-primary text-[12px] font-medium flex items-center gap-1.5 active:scale-[0.98] transition shadow-sm">
-                <span class="material-symbols-outlined text-[15px]">sync</span>
+                class="w-full sm:w-auto justify-center h-11 sm:h-9 px-3.5 rounded-xl sm:rounded-lg bg-primary-container hover:bg-primary text-on-primary text-[12px] font-semibold flex items-center gap-1.5 active:scale-[0.98] transition shadow-sm">
+                <span class="material-symbols-outlined text-[16px]">sync</span>
                 <span id="btn-sync-kline-label">同步最新K线</span>
               </button>
             </div>
@@ -563,7 +563,7 @@
       </section>
 
       <!-- 2. TradingView Lightweight Charts K-Line Card -->
-      <section class="bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm p-4 flex flex-col gap-3">
+      <section class="bg-surface-container-lowest border border-outline-variant/90 rounded-xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] p-4 flex flex-col gap-3">
         <!-- Toolbar -->
         <div class="flex flex-col lg:flex-row lg:flex-wrap lg:items-center justify-between gap-2.5 pb-3 border-b border-outline-variant">
           <div class="flex flex-col lg:flex-row lg:flex-wrap lg:items-center gap-2.5 min-w-0">
@@ -653,10 +653,10 @@
         </div>
 
         <!-- Chart Container with Floating Legend, Empty State & Optional CYQ Side Panel -->
-        <div id="chart-stage" class="relative w-full h-[400px] sm:h-[440px] bg-surface-container-lowest rounded-lg border border-outline-variant/70 overflow-hidden flex">
+        <div id="chart-stage" class="relative w-full h-[400px] sm:h-[460px] lg:h-[560px] bg-surface-container-lowest rounded-lg border border-outline-variant/80 overflow-hidden flex">
           <div class="relative flex-1 min-w-0 h-full">
             <!-- Floating OHLCV + MA Crosshair Legend -->
-            <div id="chart-legend" class="pointer-events-none absolute top-2 left-2 sm:top-2.5 sm:left-3 z-20 max-w-[calc(100%-72px)] sm:max-w-[calc(100%-84px)] bg-surface-container-lowest/90 backdrop-blur-sm border border-outline-variant/80 rounded-lg px-2 sm:px-3 py-1 sm:py-1.5 shadow-sm flex flex-wrap items-center gap-x-2 sm:gap-x-3 gap-y-0.5 sm:gap-y-1 font-mono text-[10px] sm:text-[11px] tabular-nums">
+            <div id="chart-legend" class="pointer-events-none absolute top-2 left-2 sm:top-2.5 sm:left-3 z-20 max-w-[calc(100%-72px)] sm:max-w-[calc(100%-84px)] bg-surface-container-lowest/90 backdrop-blur-md border border-outline-variant/75 rounded-lg px-2.5 sm:px-3 py-1 sm:py-1.5 shadow-sm flex flex-wrap items-center gap-x-2 sm:gap-x-3 gap-y-0.5 sm:gap-y-1 font-mono text-[10px] sm:text-[11px] tabular-nums">
               <span class="text-on-surface-variant">悬停 K 线查看 OHLCV 与均线数值</span>
             </div>
 
@@ -1778,16 +1778,29 @@
       });
     }
 
-    // Chart stage height (px). Mirrors the #chart-stage classes: 400px on phones (below `sm`),
-    // 440px on larger screens, plus 100px per stacked sub-indicator pane.
-    // The inline style must track the breakpoint, otherwise it would override the responsive classes.
+    // Chart stage height (px). Tracks viewport height cleanly on desktop so the K-line card
+    // fills the screen proportionally and the left sidebar aligns flush with the right column.
     function chartLayout(subCount) {
       const narrow = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
         ? window.matchMedia('(max-width: 639px)').matches
         : false;
-      const base = narrow ? 400 : 440;
-      const mainH = subCount === 0 ? base : base - 100;
-      const subH = 100;
+      const desktop = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(min-width: 1024px)').matches
+        : false;
+      const vh = (typeof window !== 'undefined' && typeof window.innerHeight === 'number' && window.innerHeight > 0)
+        ? window.innerHeight
+        : 900;
+      const boardsVisible = !document.getElementById('boards-card')?.classList?.contains('hidden');
+      const membersVisible = !document.getElementById('board-members-card')?.classList?.contains('hidden');
+      const hasBottomCard = boardsVisible || membersVisible;
+      let base = narrow ? 400 : 460;
+      if (desktop) {
+        base = hasBottomCard
+          ? Math.max(440, Math.min(580, vh - 460))
+          : Math.max(500, Math.min(740, vh - 275));
+      }
+      const subH = desktop ? 110 : 100;
+      const mainH = subCount === 0 ? base : Math.max(320, base - subH);
       return { mainH, subH, totalH: mainH + subCount * subH };
     }
 
@@ -1874,8 +1887,8 @@
       document.querySelectorAll('.sidebar-tab-btn').forEach(btn => {
         const active = btn.dataset.stab === tab;
         btn.className = active
-          ? 'sidebar-tab-btn py-1 rounded font-semibold bg-surface-container-lowest text-primary shadow-sm'
-          : 'sidebar-tab-btn py-1 rounded font-medium text-on-surface-variant hover:text-on-surface';
+          ? 'sidebar-tab-btn py-1 rounded-md font-semibold bg-surface-container-lowest text-primary shadow-sm'
+          : 'sidebar-tab-btn py-1 rounded-md font-medium text-on-surface-variant hover:text-on-surface';
       });
       const col2 = document.getElementById('sidebar-col2-label');
       const col3 = document.getElementById('sidebar-col3-label');
@@ -1897,8 +1910,8 @@
       document.querySelectorAll('.stock-board-pill').forEach(btn => {
         const active = (btn.dataset.board || '') === state.stockBoardFilter;
         btn.className = active
-          ? 'stock-board-pill px-2 py-0.5 rounded-md font-semibold bg-primary-fixed text-primary transition'
-          : 'stock-board-pill px-2 py-0.5 rounded-md font-medium bg-surface-container-low text-on-surface-variant hover:text-on-surface transition';
+          ? 'stock-board-pill py-1 rounded-md font-semibold bg-primary-fixed text-primary text-center transition'
+          : 'stock-board-pill py-1 rounded-md font-medium bg-surface-container-low text-on-surface-variant hover:text-on-surface text-center transition';
       });
       if (state.sidebarTab === 'stock') {
         loadSidebarItems(document.getElementById('stock-search').value.trim(), false, true);
@@ -1919,15 +1932,15 @@
       footer.classList.remove('hidden');
       const total = Math.max(s.total, loaded);
       if (s.loading) {
-        footer.innerHTML = `<span class="font-mono tabular-nums">已加载 ${fmtInt(loaded)} / ${fmtInt(total)} ${unit}</span><span class="text-primary">加载中...</span>`;
+        footer.innerHTML = `<span class="font-mono tabular-nums">已加载 ${fmtInt(loaded)} / ${fmtInt(total)} ${unit}</span><span class="text-primary font-medium">加载中...</span>`;
         return;
       }
       if (s.hasMore) {
         footer.innerHTML = `
-          <span class="font-mono tabular-nums">已加载 ${fmtInt(loaded)} / ${fmtInt(total)} ${unit}</span>
-          <div class="flex items-center gap-2 shrink-0">
-            <button type="button" onclick="loadMoreSidebarItems()" class="text-primary hover:underline font-medium">加载更多</button>
-            <button type="button" onclick="loadAllSidebarItems()" class="text-on-surface-variant hover:text-primary font-medium">加载全部</button>
+          <span class="font-mono tabular-nums text-[11px]">已加载 ${fmtInt(loaded)} / ${fmtInt(total)} ${unit}</span>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button type="button" onclick="loadMoreSidebarItems()" class="px-2 py-0.5 rounded-md bg-primary-fixed/70 hover:bg-primary-fixed text-primary font-semibold transition">加载更多</button>
+            <button type="button" onclick="loadAllSidebarItems()" class="px-1.5 py-0.5 rounded-md hover:bg-surface-container text-on-surface-variant hover:text-on-surface font-medium transition">加载全部</button>
           </div>
         `;
       } else {
@@ -2086,11 +2099,19 @@
     function renderBoardRow(b) {
       const active = b.board_code === state.currentSymbol;
       const pctStr = fmtSignedPct(b.pct_change);
+      const pctNum = b.pct_change != null ? Number(b.pct_change) : null;
       const clr = pctColorClass(b.pct_change);
+      const pctPillCls = pctNum == null
+        ? 'text-on-surface-variant'
+        : pctNum > 0
+          ? 'px-1.5 py-0.5 rounded bg-up-bg/70 text-up'
+          : pctNum < 0
+            ? 'px-1.5 py-0.5 rounded bg-down-bg/70 text-down'
+            : 'px-1.5 py-0.5 rounded bg-surface-container-low text-on-surface-variant';
       const col2Text = b.leading_stock || (b.latest_close != null ? fmtNum(b.latest_close) : '-');
       const col2Cls = b.leading_stock
         ? 'text-[11px] text-on-surface-variant'
-        : `font-mono text-[12px] tabular-nums ${clr}`;
+        : `font-mono text-[12px] tabular-nums font-medium ${clr}`;
       const meta = {
         symbol: b.board_code,
         name: b.board_name,
@@ -2101,13 +2122,13 @@
       };
       return `
         <button type="button" onclick='selectBoard(${escapeHtml(JSON.stringify(b.board_code))}, ${escapeHtml(JSON.stringify(meta))})'
-          class="w-full grid grid-cols-12 items-center px-3 py-3 lg:py-2.5 text-left transition-colors border-l-2 ${active ? 'bg-primary-fixed/45 border-primary' : 'hover:bg-surface-container-low/70 border-transparent'}">
-          <div class="col-span-5 min-w-0 pr-1">
-            <div class="text-[13px] ${active ? 'font-semibold' : 'font-medium'} text-on-surface truncate">${escapeHtml(b.board_name)}</div>
-            <div class="font-mono text-[11px] text-on-surface-variant tabular-nums truncate">${escapeHtml(b.board_code)}</div>
+          class="w-full grid grid-cols-12 items-center px-3 py-2.5 lg:py-2 text-left transition-colors border-l-[3px] ${active ? 'bg-primary-fixed/40 border-primary' : 'hover:bg-surface-container-low/70 border-transparent'}">
+          <div class="col-span-6 min-w-0 pr-1.5">
+            <div class="text-[13px] ${active ? 'font-semibold text-primary' : 'font-medium text-on-surface'} truncate">${escapeHtml(b.board_name)}</div>
+            <div class="font-mono text-[11px] text-on-surface-variant tabular-nums truncate mt-0.5">${escapeHtml(b.board_code)}</div>
           </div>
-          <div class="col-span-4 text-right truncate pl-1 ${col2Cls}">${escapeHtml(col2Text)}</div>
-          <div class="col-span-3 text-right font-mono text-[11px] tabular-nums font-medium whitespace-nowrap ${clr}">${pctStr}</div>
+          <div class="col-span-3 text-right truncate pl-1 ${col2Cls}">${escapeHtml(col2Text)}</div>
+          <div class="col-span-3 text-right pl-1"><span class="inline-block font-mono text-[11px] tabular-nums font-semibold whitespace-nowrap ${pctPillCls}">${pctStr}</span></div>
         </button>
       `;
     }
@@ -2165,19 +2186,26 @@
       const priceStr = latestPrice != null ? fmtNum(latestPrice) : '--';
       const pctStr = latestPct != null ? fmtSignedPct(latestPct) : '--';
       const clr = latestPct != null ? pctColorClass(latestPct) : 'text-on-surface-variant';
+      const pctPillCls = latestPct == null
+        ? 'text-on-surface-variant'
+        : Number(latestPct) > 0
+          ? 'px-1.5 py-0.5 rounded bg-up-bg/70 text-up'
+          : Number(latestPct) < 0
+            ? 'px-1.5 py-0.5 rounded bg-down-bg/70 text-down'
+            : 'px-1.5 py-0.5 rounded bg-surface-container-low text-on-surface-variant';
       const boardBadge = renderStockBoardBadge(s.symbol, s.market, s.board);
       return `
         <button type="button" onclick='selectSymbol(${JSON.stringify(s.symbol)}, ${JSON.stringify(s)})'
-          class="w-full grid grid-cols-12 items-center px-3 py-3 lg:py-2.5 text-left transition-colors border-l-2 ${active ? 'bg-primary-fixed/45 border-primary' : 'hover:bg-surface-container-low/70 border-transparent'}">
-          <div class="col-span-5 min-w-0 pr-1">
-            <div class="text-[13px] ${active ? 'font-semibold' : 'font-medium'} text-on-surface truncate">${escapeHtml(s.name || s.symbol)}</div>
+          class="w-full grid grid-cols-12 items-center px-3 py-2.5 lg:py-2 text-left transition-colors border-l-[3px] ${active ? 'bg-primary-fixed/40 border-primary' : 'hover:bg-surface-container-low/70 border-transparent'}">
+          <div class="col-span-6 min-w-0 pr-1.5">
+            <div class="text-[13px] ${active ? 'font-semibold text-primary' : 'font-medium text-on-surface'} truncate leading-snug">${escapeHtml(s.name || s.symbol)}</div>
             <div class="flex items-center gap-1 mt-0.5 min-w-0">
               <span class="font-mono text-[11px] text-on-surface-variant tabular-nums truncate">${escapeHtml(s.symbol)}</span>
               ${boardBadge}
             </div>
           </div>
-          <div class="col-span-4 text-right font-mono text-[13px] tabular-nums font-medium whitespace-nowrap ${clr}">${priceStr}</div>
-          <div class="col-span-3 text-right font-mono text-[11px] tabular-nums font-medium whitespace-nowrap ${clr}">${pctStr}</div>
+          <div class="col-span-3 text-right font-mono text-[12.5px] tabular-nums font-semibold whitespace-nowrap ${clr}">${priceStr}</div>
+          <div class="col-span-3 text-right pl-1"><span class="inline-block font-mono text-[11px] tabular-nums font-semibold whitespace-nowrap ${pctPillCls}">${pctStr}</span></div>
         </button>
       `;
     }
@@ -2913,15 +2941,23 @@
     function updateQuoteHeader(rt, lastBar) {
       const priceEl = document.getElementById('quote-price');
       const chgEl = document.getElementById('quote-change');
+      const openEl = document.getElementById('quote-open');
+      const highEl = document.getElementById('quote-high');
+      const lowEl = document.getElementById('quote-low');
+      const baseStatCls = 'font-mono font-semibold tabular-nums';
 
       const src = rt || lastBar;
       if (!src) {
         priceEl.textContent = '--';
-        priceEl.className = 'font-mono text-[30px] sm:text-[26px] font-semibold tabular-nums text-on-surface';
+        priceEl.className = 'font-mono text-[30px] sm:text-[28px] leading-none font-bold tabular-nums text-on-surface tracking-tight';
         chgEl.textContent = '--';
-        chgEl.className = 'font-mono text-[14px] font-medium tabular-nums text-on-surface-variant';
+        chgEl.className = 'inline-flex items-center px-2 py-0.5 rounded-md bg-surface-container-low font-mono text-[13px] font-semibold tabular-nums text-on-surface-variant';
         ['quote-open', 'quote-high', 'quote-low', 'quote-prev', 'quote-volume', 'quote-amount', 'quote-source'].forEach(id => {
-          document.getElementById(id).textContent = '-';
+          const el = document.getElementById(id);
+          if (el) el.textContent = '-';
+        });
+        [openEl, highEl, lowEl].forEach(el => {
+          if (el) el.className = `${baseStatCls} text-on-surface`;
         });
         return;
       }
@@ -2931,16 +2967,32 @@
       const prev = rt ? rt.prev_close : (lastBar.change_amount != null ? lastBar.close - lastBar.change_amount : null);
       const chgAmt = rt && rt.prev_close != null ? (rt.price - rt.prev_close) : (lastBar ? lastBar.change_amount : null);
       const clr = pctColorClass(pct);
+      const pillBg = pct == null || Number(pct) === 0
+        ? 'bg-surface-container-low text-on-surface-variant'
+        : Number(pct) > 0
+          ? 'bg-up-bg/75 text-up'
+          : 'bg-down-bg/75 text-down';
 
       const isBoard = isBoardSymbol(state.currentSymbol);
       priceEl.textContent = isBoard ? fmtNum(price) : `¥${fmtNum(price)}`;
-      priceEl.className = `font-mono text-[30px] sm:text-[26px] font-semibold tabular-nums ${clr}`;
+      priceEl.className = `font-mono text-[30px] sm:text-[28px] leading-none font-bold tabular-nums tracking-tight ${clr}`;
       chgEl.textContent = `${chgAmt != null ? (chgAmt > 0 ? '+' : '') + fmtNum(chgAmt) + ' ' : ''}(${fmtSignedPct(pct)})`;
-      chgEl.className = `font-mono text-[14px] font-medium tabular-nums ${clr}`;
+      chgEl.className = `inline-flex items-center px-2 py-0.5 rounded-md font-mono text-[13px] font-semibold tabular-nums ${pillBg}`;
 
-      document.getElementById('quote-open').textContent = fmtNum(src.open);
-      document.getElementById('quote-high').textContent = fmtNum(src.high);
-      document.getElementById('quote-low').textContent = fmtNum(src.low);
+      const relColor = (v) => {
+        if (v == null || prev == null || Number.isNaN(Number(v)) || Number.isNaN(Number(prev))) return 'text-on-surface';
+        const diff = Number(v) - Number(prev);
+        if (diff > 0) return 'text-up';
+        if (diff < 0) return 'text-down';
+        return 'text-on-surface';
+      };
+
+      openEl.textContent = fmtNum(src.open);
+      openEl.className = `${baseStatCls} ${relColor(src.open)}`;
+      highEl.textContent = fmtNum(src.high);
+      highEl.className = `${baseStatCls} ${relColor(src.high)}`;
+      lowEl.textContent = fmtNum(src.low);
+      lowEl.className = `${baseStatCls} ${relColor(src.low)}`;
       document.getElementById('quote-prev').textContent = fmtNum(prev);
       document.getElementById('quote-volume').textContent = fmtVolume(src.volume);
       document.getElementById('quote-amount').textContent = (src.amount != null && Number(src.amount) > 0) ? fmtAmount(src.amount) : '-';
@@ -3451,6 +3503,9 @@
       }
       if (backListBtn) {
         backListBtn.classList.toggle('hidden', showBoardsList || !(showMembers && onStockTab));
+      }
+      if (tvChart && state.klinePeriod !== 'intraday') {
+        applySubIndicatorVisibility();
       }
     }
 

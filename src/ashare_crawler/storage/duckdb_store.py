@@ -269,6 +269,31 @@ class DuckDBStore:
             )
         return len(rows)
 
+    def mark_missing_stocks_delisted(
+        self,
+        active_symbols: Sequence[str],
+        markets: Sequence[str],
+    ) -> int:
+        """Mark previously listed stocks absent from a full market sync as delisted."""
+        clean_symbols = list(dict.fromkeys(str(s).strip() for s in active_symbols if str(s).strip()))
+        clean_markets = list(dict.fromkeys(str(m).strip().upper() for m in markets if str(m).strip()))
+        if not clean_symbols or not clean_markets:
+            return 0
+        now = datetime.now()
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                UPDATE stock_universe
+                SET status = 'delisted', updated_at = ?
+                WHERE UPPER(COALESCE(market, '')) IN (SELECT UNNEST(?))
+                  AND LOWER(COALESCE(status, 'listed')) != 'delisted'
+                  AND symbol NOT IN (SELECT UNNEST(?))
+                RETURNING symbol
+                """,
+                [now, clean_markets, clean_symbols],
+            ).fetchall()
+        return len(rows)
+
     @staticmethod
     def _parquet_list_sql(files: list[Path]) -> str:
         quoted = ", ".join("'" + str(p).replace("'", "''") + "'" for p in files)
@@ -479,14 +504,25 @@ class DuckDBStore:
         return ""
 
     @staticmethod
+    def _active_stock_clause(alias: str = "u") -> str:
+        prefix = f"{alias}." if alias else ""
+        return (
+            f"LOWER(COALESCE({prefix}status, 'listed')) != 'delisted' "
+            f"AND TRIM(COALESCE({prefix}name, '')) != '-'"
+        )
+
+    @staticmethod
     def _build_stock_where(
         q: str | None,
         board: str | None,
         *,
         alias: str = "u",
+        include_delisted: bool = False,
     ) -> tuple[str, list[Any]]:
         clauses: list[str] = []
         params: list[Any] = []
+        if not include_delisted:
+            clauses.append(DuckDBStore._active_stock_clause(alias))
         if q and q.strip():
             like = f"%{q.strip()}%"
             clauses.append(f"({alias}.symbol ILIKE ? OR {alias}.name ILIKE ? OR {alias}.code ILIKE ?)")
@@ -519,11 +555,17 @@ class DuckDBStore:
         *,
         board: str | None = None,
         include_latest: bool = True,
+        include_delisted: bool = False,
     ) -> list[dict[str, Any]]:
         if include_latest:
             self._ensure_latest_kline_populated()
 
-        where_sql, params = self._build_stock_where(q, board, alias="u")
+        where_sql, params = self._build_stock_where(
+            q,
+            board,
+            alias="u",
+            include_delisted=include_delisted,
+        )
         with self._lock:
             if include_latest:
                 select_sql = """
@@ -556,8 +598,19 @@ class DuckDBStore:
                 item["board"] = self._classify_stock_board(item.get("code"), item.get("market"))
             return items
 
-    def count_stocks(self, q: str | None = None, *, board: str | None = None) -> int:
-        where_sql, params = self._build_stock_where(q, board, alias="u")
+    def count_stocks(
+        self,
+        q: str | None = None,
+        *,
+        board: str | None = None,
+        include_delisted: bool = False,
+    ) -> int:
+        where_sql, params = self._build_stock_where(
+            q,
+            board,
+            alias="u",
+            include_delisted=include_delisted,
+        )
         with self._lock:
             row = self._conn.execute(
                 f"SELECT COUNT(*) FROM stock_universe u {where_sql}",
@@ -851,6 +904,7 @@ class DuckDBStore:
                 LEFT JOIN stock_latest_kline l ON m.symbol = l.symbol
                 LEFT JOIN stock_universe u ON m.symbol = u.symbol
                 WHERE m.board_code = ?
+                  AND (u.symbol IS NULL OR (LOWER(COALESCE(u.status, 'listed')) != 'delisted' AND TRIM(COALESCE(u.name, '')) != '-'))
                 ORDER BY COALESCE(r.pct_change, l.latest_pct_change) DESC NULLS LAST, m.symbol ASC
                 LIMIT ?
                 """,
@@ -1484,7 +1538,9 @@ class DuckDBStore:
         cyq_row_count = self.parquet_store.count_cyq_rows()
         auction_row_count = self.parquet_store.count_auction_rows()
         with self._lock:
-            stock_count = self._scalar_int("SELECT COUNT(*) FROM stock_universe")
+            stock_count = self._scalar_int(
+                f"SELECT COUNT(*) FROM stock_universe WHERE {self._active_stock_clause('')}"
+            )
             snap_count = self._scalar_int("SELECT COUNT(*) FROM realtime_snapshots")
             board_count = self._scalar_int("SELECT COUNT(*) FROM concept_boards")
             industry_board_count = self._scalar_int(

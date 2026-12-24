@@ -166,15 +166,41 @@ class SyncService:
                 preferred_provider=preferred_provider,
                 load_balance=(preferred_provider is None),
             )
-            count = self.duckdb_store.upsert_stocks(stocks)
+            active_stocks = [s for s in stocks if s.status.lower() != "delisted"]
+            active_symbols = [s.symbol for s in active_stocks]
+            covered_markets = sorted({s.market.upper() for s in active_stocks if s.market})
+
+            def _persist_stock_list() -> tuple[int, int]:
+                upserted = self.duckdb_store.upsert_stocks(stocks)
+                marked_delisted = 0
+                if (
+                    active_symbols
+                    and covered_markets
+                    and hasattr(self.duckdb_store, "mark_missing_stocks_delisted")
+                ):
+                    marked_delisted = self.duckdb_store.mark_missing_stocks_delisted(
+                        active_symbols=active_symbols,
+                        markets=covered_markets,
+                    )
+                return upserted, marked_delisted
+
+            if hasattr(self.duckdb_store, "transaction"):
+                with self.duckdb_store.transaction():
+                    count, delisted_count = _persist_stock_list()
+            else:
+                count, delisted_count = _persist_stock_list()
+
+            msg = f"Synced {count} stocks"
+            if delisted_count > 0:
+                msg += f", marked {delisted_count} delisted"
             self.duckdb_store.update_job(
                 job_id,
                 status="completed",
                 completed_items=1,
-                message=f"Synced {count} stocks",
+                message=msg,
                 finished=True,
             )
-            return {"job_id": job_id, "count": count}
+            return {"job_id": job_id, "count": count, "marked_delisted": delisted_count}
         except Exception as exc:
             self.duckdb_store.update_job(
                 job_id,

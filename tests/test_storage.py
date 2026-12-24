@@ -839,3 +839,55 @@ def test_parquet_fills_derived_fields_across_year_boundary(tmp_path):
         assert jan_bar.amplitude == 5.0
     finally:
         db_store.close()
+
+
+def test_delisted_stocks_excluded_by_default_and_reconciled_by_market(tmp_path):
+    pq_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "ashare.duckdb", pq_store)
+    try:
+        db_store.upsert_stocks(
+            [
+                StockInfo(symbol="000001.SZ", code="000001", name="平安银行", market="SZ", status="listed", source="exchange"),
+                StockInfo(symbol="000033.SZ", code="000033", name="新都退", market="SZ", status="listed", source="eastmoney"),
+                StockInfo(symbol="600001.SH", code="600001", name="-", market="SH", status="listed", source="exchange"),
+                StockInfo(symbol="600519.SH", code="600519", name="贵州茅台", market="SH", status="listed", source="exchange"),
+                StockInfo(symbol="920992.BJ", code="920992", name="中科美菱", market="BJ", status="listed", source="eastmoney"),
+                StockInfo(symbol="000038.SZ", code="000038", name="大通退", market="SZ", status="delisted", source="eastmoney"),
+            ]
+        )
+
+        # Placeholder '-' name and explicit 'delisted' status are hidden by default
+        active = db_store.query_stocks(limit=50)
+        assert [s["symbol"] for s in active] == ["000001.SZ", "000033.SZ", "600519.SH", "920992.BJ"]
+        assert db_store.count_stocks() == 4
+        assert db_store.get_storage_stats()["stock_count"] == 4
+
+        # include_delisted=True exposes every stored row
+        all_rows = db_store.query_stocks(limit=50, include_delisted=True)
+        assert len(all_rows) == 6
+        assert db_store.count_stocks(include_delisted=True) == 6
+
+        # Reconciling SH + SZ marks missing SH/SZ rows delisted without touching BJ
+        marked = db_store.mark_missing_stocks_delisted(
+            active_symbols=["000001.SZ", "600519.SH"],
+            markets=["SH", "SZ"],
+        )
+        assert marked == 2  # 000033.SZ and 600001.SH
+        active_after = db_store.query_stocks(limit=50)
+        assert [s["symbol"] for s in active_after] == ["000001.SZ", "600519.SH", "920992.BJ"]
+        assert db_store.count_stocks() == 3
+        assert db_store.get_storage_stats()["stock_count"] == 3
+
+        # Board members also exclude known delisted stocks while keeping unknown/listed symbols
+        db_store.replace_board_members(
+            "BK0477",
+            [
+                BoardMember(board_code="BK0477", board_type=BoardType.INDUSTRY, symbol="600519.SH", stock_name="贵州茅台", source="eastmoney"),
+                BoardMember(board_code="BK0477", board_type=BoardType.INDUSTRY, symbol="000033.SZ", stock_name="新都退", source="eastmoney"),
+                BoardMember(board_code="BK0477", board_type=BoardType.INDUSTRY, symbol="000858.SZ", stock_name="五粮液", source="eastmoney"),
+            ],
+        )
+        members = db_store.query_board_members("BK0477")
+        assert {m["symbol"] for m in members} == {"600519.SH", "000858.SZ"}
+    finally:
+        db_store.close()

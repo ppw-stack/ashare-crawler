@@ -859,6 +859,39 @@ if (testCase === 'sidebar_fallback') {
     console.error(err);
     process.exit(1);
   });
+} else if (testCase === 'desktop_layout_and_quote_colors') {
+  sandbox.window.innerHeight = 1080;
+  sandbox.window.matchMedia = (q) => ({ matches: q.includes('min-width: 1024px') });
+  getEl('boards-card').classList.add('hidden');
+  getEl('board-members-card').classList.add('hidden');
+  const stockMode = vm.runInContext(`chartLayout(1)`, ctx);
+
+  getEl('board-members-card').classList.remove('hidden');
+  const boardMode = vm.runInContext(`chartLayout(1)`, ctx);
+
+  vm.runInContext(`
+    state.currentSymbol = '000037.SZ';
+    updateQuoteHeader(null, {
+      open: 7.65,
+      high: 7.72,
+      low: 7.63,
+      close: 7.68,
+      volume: 21800,
+      amount: 16738000,
+      pct_change: 0.13,
+      change_amount: 0.01,
+      source: 'eastmoney',
+      trade_date: '2026-12-24'
+    });
+  `, ctx);
+  console.log(JSON.stringify({
+    stockMode,
+    boardMode,
+    openCls: getEl('quote-open').className,
+    highCls: getEl('quote-high').className,
+    lowCls: getEl('quote-low').className,
+    changeCls: getEl('quote-change').className,
+  }));
 } else {
   throw new Error('Unknown testCase: ' + testCase);
 }
@@ -1180,3 +1213,20 @@ def test_mobile_redesign_views_and_stock_sheet():
         "klineActive": True,
         "scrapingActive": False,
     }
+
+
+def test_kline_desktop_layout_proportions_and_quote_color_coding():
+    """桌面端 K 线容器不强制拉伸整页空隙，图表高度随视口响应，开高低相对昨收着色。"""
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    m = re.search(r'<div id="view-kline" class="([^"]+)"', html)
+    assert m is not None
+    assert "flex-1" not in m.group(1).split()
+    assert "max-w-[1760px]" in m.group(1)
+
+    out = _run_ui_case("desktop_layout_and_quote_colors")
+    assert out["stockMode"]["totalH"] == 740
+    assert out["boardMode"]["totalH"] == 580
+    assert "text-down" in out["openCls"]
+    assert "text-up" in out["highCls"]
+    assert "text-down" in out["lowCls"]
+    assert "bg-up-bg/75" in out["changeCls"]
