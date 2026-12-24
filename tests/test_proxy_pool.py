@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import uuid
 from typing import Any
 from urllib.parse import unquote
 
@@ -22,10 +23,13 @@ def _make_mock_client(handler) -> httpx.AsyncClient:
 
 
 def test_mask_proxy_url_hides_credentials_and_query():
-    assert (
-        mask_proxy_url("http://alice:s3cr3t@proxy.example.com:8080/path?token=xyz")
-        == "http://***@proxy.example.com:8080/path"
-    )
+    # Placeholder credentials are generated at runtime so no credential literal lives in source.
+    user, password, token = (f"{prefix}-{uuid.uuid4().hex}" for prefix in ("user", "pw", "tok"))
+    masked = mask_proxy_url(f"http://{user}:{password}@proxy.example.com:8080/path?token={token}")
+    assert masked == "http://***@proxy.example.com:8080/path"
+    assert user not in masked
+    assert password not in masked
+    assert token not in masked
     assert mask_proxy_url("socks5://127.0.0.1:1080") == "socks5://127.0.0.1:1080"
     assert mask_proxy_url("http://mihomo:9090") == "http://mihomo:9090"
     assert mask_proxy_url("not-a-url") == "***"
@@ -306,11 +310,13 @@ async def test_clash_manager_dynamic_scaling_expansion_shrink_and_hot_swap():
         mode="clash",
         client_factory=lambda url: _make_mock_client(lambda req: httpx.Response(200)),
     )
+    # Placeholder secrets are generated at runtime so no credential literal lives in source.
+    sub_token, ctl_secret = (f"{prefix}-{uuid.uuid4().hex}" for prefix in ("tok", "ctl"))
     manager = ClashSubscriptionManager(
         proxy_pool=pool,
-        sub_url="https://sub.example.com/clash?token=super-secret-token",
+        sub_url=f"https://sub.example.com/clash?token={sub_token}",
         controller_url="http://mihomo:9090",
-        secret="ctl-secret",
+        secret=ctl_secret,
         proxy_host="mihomo",
         base_port=10000,
         slot_count=0,  # auto-scale dynamically!
@@ -324,7 +330,7 @@ async def test_clash_manager_dynamic_scaling_expansion_shrink_and_hot_swap():
         # 1. Verify generated YAML safely includes subscription, filters, secret, and listeners
         cfg = yaml.safe_load(manager.build_mihomo_config(3))
         assert cfg["external-controller"] == "0.0.0.0:9090"
-        assert cfg["secret"] == "ctl-secret"
+        assert cfg["secret"] == ctl_secret
         assert cfg["proxy-providers"]["sub"]["filter"] == "香港|新加坡"
         assert cfg["proxy-providers"]["sub"]["exclude-filter"] == "剩余|到期"
         assert len(cfg["listeners"]) == 3
@@ -343,8 +349,8 @@ async def test_clash_manager_dynamic_scaling_expansion_shrink_and_hot_swap():
         assert all(s.latency_ms is not None and s.latency_ms > 0 for s in pool.slots)
         assert len({s.node_name for s in pool.slots}) == 24
         # Ensure secret token is never leaked in status
-        assert "super-secret-token" not in str(status)
-        assert "ctl-secret" not in str(status)
+        assert sub_token not in str(status)
+        assert ctl_secret not in str(status)
 
         # 3. Subscription grows to 36 healthy nodes -> dynamically expands to max_slots=30 + 6 spares!
         pushes_before_grow = len(fake.pushed_configs)
@@ -395,5 +401,112 @@ async def test_clash_manager_dynamic_scaling_expansion_shrink_and_hot_swap():
     finally:
         await manager.stop()
         await pool.aclose()
+        await ctl_client.aclose()
+        await direct.aclose()
+
+
+def _manager_with_controller(
+    controller_status: int,
+) -> tuple[ClashSubscriptionManager, httpx.AsyncClient, httpx.AsyncClient]:
+    """Build a manager whose mock controller returns ``controller_status`` for every call.
+
+    ``/version`` always answers 200 so the manager treats the controller as ready.
+    """
+    direct = _make_mock_client(lambda req: httpx.Response(200))
+    pool = ProxyPoolClient(
+        direct_client=direct,
+        mode="clash",
+        client_factory=lambda url: _make_mock_client(lambda req: httpx.Response(200)),
+    )
+
+    def controller_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/version":
+            return httpx.Response(200, json={"version": "v1.19.0"})
+        return httpx.Response(controller_status)
+
+    ctl_client = httpx.AsyncClient(
+        base_url="http://mihomo:9090",
+        transport=httpx.MockTransport(controller_handler),
+    )
+    manager = ClashSubscriptionManager(
+        proxy_pool=pool,
+        sub_url="https://sub.example.com/clash",
+        controller_url="http://mihomo:9090",
+        startup_wait_seconds=1.0,
+        retry_interval_seconds=1.0,
+        controller_client=ctl_client,
+    )
+    return manager, ctl_client, direct
+
+
+async def _raise_unexpected_error() -> list[tuple[str, int | None]]:
+    raise RuntimeError("boom")
+
+
+async def _raise_malformed_json() -> list[tuple[str, int | None]]:
+    raise ValueError("invalid json")
+
+
+@pytest.mark.asyncio
+async def test_clash_refresh_loop_retries_malformed_controller_response():
+    # A non-JSON controller body (ValueError) is treated as recoverable, like an HTTP
+    # error: the startup path hands over to the retry loop instead of surfacing it.
+    manager, ctl_client, direct = _manager_with_controller(204)
+    try:
+        manager._fetch_provider_nodes = _raise_malformed_json  # type: ignore[method-assign]
+        loop = asyncio.create_task(manager._startup_and_refresh_loop())
+        await asyncio.sleep(1.3)  # first refresh + at least one retry (retry interval is 1s)
+        assert not loop.done()
+        assert manager.get_status()["last_error"] == "ValueError: invalid json"
+    finally:
+        await manager.stop()
+        await manager.proxy_pool.aclose()
+        await ctl_client.aclose()
+        await direct.aclose()
+
+
+@pytest.mark.asyncio
+async def test_clash_refresh_loop_surfaces_only_recoverable_errors():
+    # 1. The controller answers every call with HTTP 503: recoverable, so the startup
+    #    path hands over to the retry loop, the loop keeps the task alive, and the
+    #    failure stays visible in the status.
+    manager, ctl_client, direct = _manager_with_controller(503)
+    try:
+        loop = asyncio.create_task(manager._startup_and_refresh_loop())
+        await asyncio.sleep(1.3)  # first refresh + at least one retry (retry interval is 1s)
+        assert not loop.done()
+        assert manager.get_status()["last_error"].startswith("HTTPStatusError")
+    finally:
+        await manager.stop()
+        await manager.proxy_pool.aclose()
+        await ctl_client.aclose()
+        await direct.aclose()
+
+    # 2. Unexpected (non-HTTP) error during the startup refresh: not recoverable, so
+    #    it must surface instead of being swallowed on the way to the retry loop.
+    manager, ctl_client, direct = _manager_with_controller(204)
+    try:
+        manager._fetch_provider_nodes = _raise_unexpected_error  # type: ignore[method-assign]
+        with pytest.raises(RuntimeError, match="boom"):
+            await manager._startup_and_refresh_loop()
+        assert manager.get_status()["last_error"] == "RuntimeError: boom"
+    finally:
+        await manager.stop()
+        await manager.proxy_pool.aclose()
+        await ctl_client.aclose()
+        await direct.aclose()
+
+    # 3. Same for the periodic retry loop: an unexpected error ends the loop instead of
+    #    being retried forever.
+    manager, ctl_client, direct = _manager_with_controller(204)
+    try:
+        manager._initialized = True
+        manager.sub_update_interval = 60
+        manager._fetch_provider_nodes = _raise_unexpected_error  # type: ignore[method-assign]
+        with pytest.raises(RuntimeError, match="boom"):
+            await manager._refresh_loop()
+    finally:
+        await manager.stop()
+        await manager.proxy_pool.aclose()
         await ctl_client.aclose()
         await direct.aclose()

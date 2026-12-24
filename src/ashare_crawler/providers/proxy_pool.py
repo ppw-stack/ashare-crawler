@@ -824,8 +824,13 @@ class ClashSubscriptionManager:
         if ready:
             try:
                 await self.refresh(force_reload=True)
-            except Exception:
-                # Error already logged & recorded on self._last_error; loop below will retry.
+            except (httpx.HTTPError, ValueError, yaml.YAMLError):
+                # Recoverable failures: controller unreachable or returning an HTTP
+                # error status (httpx.HTTPError), a non-JSON controller body
+                # (ValueError), or a config that cannot be serialized (yaml.YAMLError).
+                # refresh() already logged the error and recorded it on
+                # self._last_error; _refresh_loop keeps retrying. Any other error is
+                # unexpected and propagates instead of being swallowed silently.
                 pass
         else:
             self._last_error = f"Mihomo controller unreachable at {mask_proxy_url(self.controller_url)}"
@@ -850,7 +855,10 @@ class ClashSubscriptionManager:
                 pass
             try:
                 await self.refresh(force_reload=not self._initialized)
-            except Exception:
+            except (httpx.HTTPError, ValueError, yaml.YAMLError):
+                # Recoverable: controller unreachable, HTTP error status, or a
+                # non-JSON controller body. The failure is already logged and exposed
+                # via get_status()["last_error"].
                 pass
 
     async def stop(self) -> None:

@@ -81,6 +81,12 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _validate_clash_ports(self) -> "Settings":
+        """Reject configs whose Clash listener port range would exceed 65535.
+
+        Raises:
+            pydantic.ValidationError: If ``clash_base_port + max(clash_max_slots,
+                clash_slot_count) - 1`` exceeds 65535.
+        """
         max_needed = max(self.clash_max_slots, self.clash_slot_count)
         if self.clash_base_port + max_needed - 1 > 65535:
             raise ValueError(
@@ -104,6 +110,10 @@ class Settings(BaseSettings):
 
         Accepts ``all`` / ``*`` / blank (all HTTP providers), ``none`` (empty set),
         or a comma-separated subset of ``ALL_PROXY_PROVIDERS``.
+
+        Raises:
+            ValueError: If ``proxy_providers`` contains a name that is not one of
+                ``ALL_PROXY_PROVIDERS``, ``all``, ``*``, or ``none``.
         """
         raw_val = (self.proxy_providers or "").strip()
         if not raw_val:

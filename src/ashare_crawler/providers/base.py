@@ -89,9 +89,17 @@ class AsyncHttpClient(Protocol):
         params: Any = ...,
         headers: Any = ...,
         timeout: Any = ...,
-    ) -> httpx.Response: ...
+    ) -> httpx.Response:
+        """Send an async GET request to ``url`` and return the response.
 
-    async def aclose(self) -> None: ...
+        Raises:
+            httpx.HTTPError: If the request fails before a response is received.
+        """
+        ...
+
+    async def aclose(self) -> None:
+        """Release the underlying connections and other resources held by the client."""
+        ...
 
 
 class BaseProvider:
