@@ -826,6 +826,12 @@ async def test_sync_realtime_persists_same_day_daily_klines_and_skips_suspended(
         res = await service.sync_realtime(["000001.SZ", "600519.SH"])
         assert res["count"] == 2
         assert res["kline_bars_written"] == 2  # qfq + none for 000001.SZ only
+        assert res["indicator_rows"] == 2  # same-day indicators persisted for qfq + none
+
+        qfq_ind = db_store.query_indicators("000001.SZ", KlinePeriod.DAILY, AdjustType.QFQ)
+        assert date(2026, 12, 24) in qfq_ind
+        assert qfq_ind[date(2026, 12, 24)]["macd_dif"] is not None
+        assert qfq_ind[date(2026, 12, 24)]["kdj_k"] is not None
 
         qfq_bars = db_store.query_klines_with_ma("000001.SZ", KlinePeriod.DAILY, AdjustType.QFQ, limit=5)
         none_bars = db_store.query_klines_with_ma("000001.SZ", KlinePeriod.DAILY, AdjustType.NONE, limit=5)

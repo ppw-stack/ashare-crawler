@@ -981,9 +981,22 @@ class SyncService:
         period: KlinePeriod,
         adjust: AdjustType,
         symbols: set[str] | None = None,
+        *,
+        min_trade_date: date | None = None,
     ) -> int:
-        """Compute and persist technical indicators for one `(period, adjust)` slice from Parquet."""
-        files = self.parquet_store.kline_files(period=period, adjust=adjust)
+        """Compute and persist technical indicators for one `(period, adjust)` slice from Parquet.
+
+        When ``min_trade_date`` is given, reads enough preceding years for indicator warmup
+        (at least 1 prior year for daily bars) and only persists rows on/after ``min_trade_date``.
+        """
+        start_year: int | None = None
+        if min_trade_date is not None and period == KlinePeriod.DAILY:
+            start_year = min_trade_date.year - 1
+        files = self.parquet_store.kline_files(
+            period=period,
+            adjust=adjust,
+            start_year=start_year,
+        )
         if not files:
             return 0
 
@@ -1026,7 +1039,11 @@ class SyncService:
 
         # Full-partition rebuild: pack compact per-year columnar buffers to minimize memory and
         # replace each year partition atomically in one pass.
-        if symbols is None and hasattr(self.parquet_store, "replace_indicator_partition"):
+        if (
+            symbols is None
+            and min_trade_date is None
+            and hasattr(self.parquet_store, "replace_indicator_partition")
+        ):
             col_names = ("symbol", "period", "adjust", "trade_date", *ALL_INDICATOR_COLUMNS)
             year_buffers: dict[int, dict[str, list[Any]]] = {}
             for sym in sorted(series_by_symbol):
@@ -1064,22 +1081,25 @@ class SyncService:
             highs = [by_date[d][0] for d in dates]
             lows = [by_date[d][1] for d in dates]
             closes = [by_date[d][2] for d in dates]
-            rows.extend(
-                build_indicator_rows_from_series(
-                    symbol=sym,
-                    period=period_val,
-                    adjust=adjust_val,
-                    trade_dates=dates,
-                    highs=highs,
-                    lows=lows,
-                    closes=closes,
-                )
+            sym_rows = build_indicator_rows_from_series(
+                symbol=sym,
+                period=period_val,
+                adjust=adjust_val,
+                trade_dates=dates,
+                highs=highs,
+                lows=lows,
+                closes=closes,
             )
+            if min_trade_date is not None:
+                sym_rows = [r for r in sym_rows if r["trade_date"] >= min_trade_date]
+            rows.extend(sym_rows)
         return self.parquet_store.save_indicators(rows)
 
     def _compute_and_store_indicators_for_targets(
         self,
         targets: set[tuple[str, KlinePeriod, AdjustType]],
+        *,
+        min_trade_date: date | None = None,
     ) -> int:
         """Compute and upsert indicators for the given `(symbol, period, adjust)` targets."""
         grouped: dict[tuple[KlinePeriod, AdjustType], set[str]] = defaultdict(set)
@@ -1094,6 +1114,7 @@ class SyncService:
                 period=period,
                 adjust=adj,
                 symbols=syms,
+                min_trade_date=min_trade_date,
             )
         return total_written
 
@@ -1227,17 +1248,33 @@ class SyncService:
             count = self.duckdb_store.upsert_realtime_quotes(quotes)
             daily_bars = _realtime_quotes_to_daily_bars(quotes)
             kline_bars_written = 0
+            indicator_rows = 0
             if daily_bars and hasattr(self.parquet_store, "save_klines"):
                 kline_bars_written = await asyncio.to_thread(
                     self.parquet_store.save_klines, daily_bars
                 )
                 if hasattr(self.duckdb_store, "upsert_stock_latest_klines"):
                     self.duckdb_store.upsert_stock_latest_klines(daily_bars)
+                if hasattr(self.parquet_store, "save_indicators") and hasattr(
+                    self.parquet_store, "kline_files"
+                ):
+                    ind_targets = {(b.symbol, b.period, b.adjust) for b in daily_bars}
+                    min_dt = min(b.trade_date for b in daily_bars)
+                    try:
+                        indicator_rows = await asyncio.to_thread(
+                            self._compute_and_store_indicators_for_targets,
+                            ind_targets,
+                            min_trade_date=min_dt,
+                        )
+                    except (OSError, ValueError, RuntimeError) as exc:
+                        logger.warning(f"Post-realtime indicator calculation failed: {exc}")
                 if hasattr(self.duckdb_store, "refresh_views"):
                     await asyncio.to_thread(self.duckdb_store.refresh_views)
             msg = f"Updated {count} quotes"
             if kline_bars_written > 0:
                 msg += f", {kline_bars_written} daily kline bars"
+            if indicator_rows > 0:
+                msg += f", {indicator_rows} indicators"
             self.duckdb_store.update_job(
                 job_id,
                 status="completed",
@@ -1249,6 +1286,7 @@ class SyncService:
                 "job_id": job_id,
                 "count": count,
                 "kline_bars_written": kline_bars_written,
+                "indicator_rows": indicator_rows,
                 "quotes": quotes,
             }
         except Exception as exc:
