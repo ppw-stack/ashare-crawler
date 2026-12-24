@@ -1,3 +1,4 @@
+import asyncio
 import io
 import zipfile
 from datetime import date, timedelta
@@ -1514,3 +1515,14 @@ async def test_eastmoney_auction_handles_missing_or_unusable_source_data():
 
             with pytest.raises(UnsupportedProviderError):
                 await ths.fetch_board_members("BK0475", BoardType.INDUSTRY)
+
+
+def test_eastmoney_provider_rejects_non_positive_auction_rate():
+    """A zero or negative auction rate must fail fast instead of misbehaving at request time."""
+    client = httpx.AsyncClient()
+    try:
+        for bad in (0.0, -1.5):
+            with pytest.raises(ValueError, match="auction_rate_per_sec must be positive"):
+                EastmoneyProvider(client=client, auction_rate_per_sec=bad)
+    finally:
+        asyncio.run(client.aclose())

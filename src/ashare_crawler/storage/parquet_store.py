@@ -994,6 +994,17 @@ class ParquetStore:
                     self._auction_row_count_cache.pop(stale_key, None)
         return total
 
+    def auction_symbols_for_date(self, trade_date: date) -> set[str]:
+        """Return distinct stock symbols already stored in the auction partition for ``trade_date``."""
+        part_path = self.auction_dir / f"date={trade_date.isoformat()}" / "data.parquet"
+        if not part_path.exists():
+            return set()
+        try:
+            tbl = pq.read_table(part_path, columns=["symbol"])
+        except Exception:
+            return set()
+        return {str(sym) for sym in tbl.column("symbol").to_pylist() if sym}
+
     def save_auction(self, ticks: list[AuctionTick]) -> int:
         """Upsert pre-market call-auction ticks into per-day (`date=YYYY-MM-DD`) Parquet files."""
         if not ticks:

@@ -1,5 +1,7 @@
 """Eastmoney (东方财富) data provider."""
 
+import asyncio
+import random
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
@@ -20,10 +22,12 @@ from ashare_crawler.models.market import (
 )
 from ashare_crawler.models.symbol import Symbol, is_board_code, normalize_board_code
 from ashare_crawler.providers.base import (
+    AsyncHttpClient,
     BaseProvider,
     ProviderCapabilities,
     ProviderError,
     RateLimitError,
+    TokenBucketRateLimiter,
     UnsupportedProviderError,
 )
 
@@ -72,8 +76,57 @@ class EastmoneyProvider(BaseProvider):
         auction=True,
     )
 
-    async def _get_json(self, url: str, params: dict[str, Any]) -> dict[str, Any]:
-        await self.limiter.acquire()
+    def __init__(
+        self,
+        client: AsyncHttpClient,
+        rate_per_sec: float = 4.0,
+        auction_rate_per_sec: float = 1.5,
+        auction_jitter_sec: float = 0.0,
+    ) -> None:
+        """Initialize the Eastmoney provider with a dedicated call-auction limiter.
+
+        Args:
+            client: Async HTTP client used for every request.
+            rate_per_sec: Request rate (requests per second) for general endpoints. Defaults to 4.0.
+            auction_rate_per_sec: Request rate (requests per second) dedicated to the
+                call-auction endpoint. Must be positive. Defaults to 1.5.
+            auction_jitter_sec: Upper bound (seconds) of the random delay waited before each
+                call-auction request; negative values are clamped to 0. Defaults to 0.0.
+
+        Raises:
+            ValueError: If ``auction_rate_per_sec`` is not positive.
+        """
+        if auction_rate_per_sec <= 0:
+            raise ValueError(f"auction_rate_per_sec must be positive, got {auction_rate_per_sec!r}")
+        super().__init__(client=client, rate_per_sec=rate_per_sec)
+        self._auction_limiter = TokenBucketRateLimiter(
+            rate_per_sec=auction_rate_per_sec,
+            capacity=1.0,
+        )
+        self._auction_jitter_sec = max(0.0, auction_jitter_sec)
+
+    async def _get_json(
+        self,
+        url: str,
+        params: dict[str, Any],
+        *,
+        limiter: TokenBucketRateLimiter | None = None,
+    ) -> dict[str, Any]:
+        """Send a GET request and return its JSON object response.
+
+        Args:
+            url: Request URL.
+            params: Query parameters.
+            limiter: Optional rate limiter to acquire before the request. When omitted,
+                the provider's general limiter is used.
+
+        Raises:
+            RateLimitError: The server responded with HTTP 429.
+            httpx.HTTPError: The request failed or the server returned another non-2xx
+                status (via ``raise_for_status``).
+            ProviderError: The response body is not a JSON object.
+        """
+        await (limiter or self.limiter).acquire()
         resp = await self.client.get(url, params=params, headers=_EM_HEADERS)
         if resp.status_code == 429:
             raise RateLimitError("Eastmoney rate limited (429)")
@@ -474,7 +527,9 @@ class EastmoneyProvider(BaseProvider):
         last_exc: Exception | None = None
         for attempt in range(2):
             try:
-                payload = await self._get_json(url, params)
+                if self._auction_jitter_sec > 0:
+                    await asyncio.sleep(random.uniform(0.0, self._auction_jitter_sec))
+                payload = await self._get_json(url, params, limiter=self._auction_limiter)
                 break
             except (httpx.RemoteProtocolError, httpx.ReadTimeout, httpx.ConnectError) as exc:
                 last_exc = exc

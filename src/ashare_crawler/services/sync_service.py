@@ -9,7 +9,7 @@ from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import AbstractContextManager, nullcontext
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import duckdb
@@ -145,11 +145,13 @@ class SyncService:
         duckdb_store: DuckDBStore,
         max_concurrency: int = 4,
         default_adjusts: list[AdjustType] | None = None,
+        auction_max_concurrency: int = 2,
     ) -> None:
         self.router = router
         self.parquet_store = parquet_store
         self.duckdb_store = duckdb_store
         self.max_concurrency = max(1, max_concurrency)
+        self.auction_max_concurrency = max(1, auction_max_concurrency)
         self.default_adjusts = (
             list(default_adjusts) if default_adjusts else list(ALL_ADJUST_TYPES)
         )
@@ -2158,11 +2160,30 @@ class SyncService:
         self,
         symbols: list[str] | None = None,
         preferred_provider: str | None = None,
+        skip_existing: bool | None = None,
+        trade_date: date | None = None,
     ) -> dict[str, Any]:
         """Sync same-day pre-market call-auction ticks (09:15:00-09:29:59) into Parquet.
 
-        Uses conservative concurrency (at most 4 workers) to avoid triggering Eastmoney
-        upstream disconnects during full-market post-market batch runs.
+        Uses conservative concurrency (``self.auction_max_concurrency``, default 2) and
+        circuit-breaker cooldown handling to avoid hammering Eastmoney after upstream
+        disconnects. Full-market runs (``symbols is None``) automatically skip symbols
+        already persisted for the target trade date so interrupted jobs resume cleanly.
+
+        Args:
+            symbols: Symbols to sync. ``None`` means the full stock universe.
+            preferred_provider: Optional provider name passed to the router instead of
+                load-balanced routing.
+            skip_existing: Whether to skip symbols already stored for ``trade_date``.
+                ``None`` infers the default from ``symbols``: full-market runs skip,
+                explicit symbol lists do not.
+            trade_date: Trade date whose stored symbols are looked up when skipping.
+                ``None`` means today in UTC+8.
+
+        Returns:
+            Result dict. ``completed`` counts only symbols fetched successfully in this run;
+            symbols skipped because they were already stored are reported separately in
+            ``skipped_existing``.
         """
         if symbols:
             target_symbols = [Symbol.from_any(s).standard for s in symbols if not is_board_code(s)]
@@ -2173,29 +2194,56 @@ class SyncService:
                 if not is_board_code(s["symbol"])
             ]
 
-        total = len(target_symbols)
+        should_skip_existing = (symbols is None) if skip_existing is None else skip_existing
+        eff_date = trade_date or datetime.now(tz=timezone(timedelta(hours=8))).date()
+        already_synced = 0
+        if should_skip_existing and target_symbols and hasattr(self.parquet_store, "auction_symbols_for_date"):
+            try:
+                existing_syms = await asyncio.to_thread(
+                    self.parquet_store.auction_symbols_for_date, eff_date
+                )
+            except (OSError, ValueError) as exc:
+                # Resume support must not become a new failure point: fall back to a full
+                # sync of the target symbols rather than aborting before the job is created.
+                logger.warning(
+                    "auction_symbols_for_date failed; resuming without skipping existing symbols: "
+                    "trade_date={} error={!r}",
+                    eff_date,
+                    exc,
+                )
+                existing_syms = set()
+            if existing_syms:
+                pending_symbols = [s for s in target_symbols if s not in existing_syms]
+                already_synced = len(target_symbols) - len(pending_symbols)
+                target_symbols = pending_symbols
+
+        total = len(target_symbols) + already_synced
         job_id = f"auction-{uuid.uuid4().hex[:8]}"
         self.duckdb_store.create_job(job_id, "auction", total)
 
         completed = 0
         failed = 0
+        skipped = 0
         ticks_written = 0
         errors: list[str] = []
 
         if not target_symbols:
+            msg = f"ticks=0, ok={completed}, failed=0, skipped_existing={already_synced}"
             self.duckdb_store.update_job(
                 job_id,
                 status="completed",
-                completed_items=0,
-                message="ticks=0, ok=0, failed=0",
+                completed_items=completed,
+                message=msg,
                 finished=True,
             )
             return {
                 "job_id": job_id,
                 "status": "completed",
                 "ticks_written": 0,
-                "completed": 0,
+                "completed": completed,
                 "failed": 0,
+                "skipped": 0,
+                "skipped_existing": already_synced,
             }
 
         work_queue: asyncio.Queue[str] = asyncio.Queue()
@@ -2206,6 +2254,56 @@ class SyncService:
         flush_size = 50
         flush_queue: asyncio.Queue[list[Outcome] | None] = asyncio.Queue(maxsize=2)
         buffer: list[Outcome] = []
+        cooldown_lock = asyncio.Lock()
+        fatal_error: Exception | None = None
+        cooldown_waits = 0
+        max_cooldown_waits = 2
+
+        def _auction_candidates() -> list[str]:
+            return [
+                name
+                for name in self.router.priorities.get("auction", [])
+                if name in self.router.providers
+                and getattr(self.router.providers[name].capabilities, "auction", False)
+            ]
+
+        def _all_cooling(candidates: list[str]) -> bool:
+            return bool(candidates) and all(self.router.health[name].is_open for name in candidates)
+
+        def _all_auth_blocked(candidates: list[str]) -> bool:
+            return bool(candidates) and all(
+                self.router.health[name].is_open and self.router.health[name].auth_blocked
+                for name in candidates
+            )
+
+        async def _handle_cooldown(exc: Exception) -> None:
+            """Abort on auth blocks or exhausted cooldowns; wait out bounded transient cooldowns."""
+            nonlocal fatal_error, cooldown_waits
+            candidates = _auction_candidates()
+            if not _all_cooling(candidates):
+                return
+            if _all_auth_blocked(candidates):
+                fatal_error = exc
+                return
+            async with cooldown_lock:
+                if fatal_error is not None or not _all_cooling(candidates):
+                    return
+                if _all_auth_blocked(candidates) or cooldown_waits >= max_cooldown_waits:
+                    fatal_error = exc
+                    return
+                now = time.monotonic()
+                wait_sec = min(
+                    max(0.0, self.router.health[name].cooldown_until - now)
+                    for name in candidates
+                )
+                cooldown_waits += 1
+                if wait_sec > 0:
+                    logger.warning(
+                        f"All auction providers in transient cooldown; "
+                        f"waiting {wait_sec:.1f}s before resuming "
+                        f"(wait {cooldown_waits}/{max_cooldown_waits})"
+                    )
+                    await asyncio.sleep(wait_sec)
 
         async def _flusher() -> None:
             nonlocal failed
@@ -2288,15 +2386,21 @@ class SyncService:
                 job_id,
                 completed_items=completed,
                 failed_items=failed,
-                message=f"progress: ticks={ticks_written}, ok={completed}, failed={failed}",
+                message=f"progress: ticks={ticks_written}, ok={completed}, failed={failed}, skipped={skipped}",
             )
 
         async def _worker() -> None:
+            nonlocal skipped
             while True:
                 try:
                     sym = work_queue.get_nowait()
                 except asyncio.QueueEmpty:
                     return
+                if fatal_error is not None:
+                    skipped += 1
+                    work_queue.task_done()
+                    continue
+
                 async def _fetch_auction(provider: BaseProvider, target_sym: str = sym) -> list[AuctionTick]:
                     return await provider.fetch_auction(target_sym)
 
@@ -2310,6 +2414,7 @@ class SyncService:
                     buffer.append((sym, ticks, None))
                 except _INTRADAY_SYNC_ERRORS as exc:
                     buffer.append((sym, [], str(exc)))
+                    await _handle_cooldown(exc)
                 finally:
                     work_queue.task_done()
                 if len(buffer) >= flush_size:
@@ -2317,7 +2422,7 @@ class SyncService:
                     buffer.clear()
                     await flush_queue.put(to_flush)
 
-        worker_count = min(4, max(1, self.max_concurrency), total)
+        worker_count = min(self.auction_max_concurrency, max(1, self.max_concurrency), len(target_symbols))
         flusher_task = asyncio.create_task(_flusher())
         workers = [asyncio.create_task(_worker()) for _ in range(worker_count)]
         try:
@@ -2334,7 +2439,7 @@ class SyncService:
                 status="failed",
                 completed_items=completed,
                 failed_items=failed,
-                message=f"ticks={ticks_written}, ok={completed}, failed={failed} | aborted: {exc}",
+                message=f"ticks={ticks_written}, ok={completed}, failed={failed}, skipped={skipped} | aborted: {exc}",
                 finished=True,
             )
             raise
@@ -2347,10 +2452,16 @@ class SyncService:
         if ticks_written > 0:
             await asyncio.to_thread(self.duckdb_store.refresh_views)
 
-        status = "completed" if failed == 0 else ("partial" if completed > 0 else "failed")
+        status = "completed" if failed == 0 and fatal_error is None else ("partial" if completed > 0 else "failed")
         msg = f"ticks={ticks_written}, ok={completed}, failed={failed}"
+        if skipped > 0:
+            msg += f", skipped={skipped}"
+        if already_synced > 0:
+            msg += f", skipped_existing={already_synced}"
         if errors:
             msg += f" | {'; '.join(errors[:3])}"
+        if fatal_error is not None:
+            msg += f" | aborted early, no auction provider available: {fatal_error}"
         self.duckdb_store.update_job(
             job_id,
             status=status,
@@ -2365,6 +2476,8 @@ class SyncService:
             "ticks_written": ticks_written,
             "completed": completed,
             "failed": failed,
+            "skipped": skipped,
+            "skipped_existing": already_synced,
         }
 
     async def _run_retry_sub_job(

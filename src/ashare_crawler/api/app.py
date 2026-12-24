@@ -152,6 +152,8 @@ def build_container(settings: Settings) -> AppContainer:
         "eastmoney": EastmoneyProvider(
             client=_client_for("eastmoney"),
             rate_per_sec=settings.default_rate_limit,
+            auction_rate_per_sec=settings.auction_rate_limit,
+            auction_jitter_sec=settings.auction_jitter_sec,
         ),
         "tencent": TencentProvider(
             client=_client_for("tencent"),
@@ -189,6 +191,7 @@ def build_container(settings: Settings) -> AppContainer:
         duckdb_store=duckdb_store,
         max_concurrency=settings.max_concurrency,
         default_adjusts=settings.parsed_default_adjusts(),
+        auction_max_concurrency=settings.auction_max_concurrency,
     )
     scheduler = SyncScheduler(
         sync_service=sync_service,
