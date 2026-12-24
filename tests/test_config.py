@@ -30,6 +30,19 @@ def test_retry_max_attempts_accepts_boundary_values():
         assert Settings(retry_max_attempts=value, _env_file=None).retry_max_attempts == value
 
 
+@pytest.mark.parametrize("value", [1, 2, 8, 9, 64, 256])
+def test_auction_max_concurrency_has_no_hard_upper_bound(value):
+    # Multi-node proxy pools scale the cap with the number of healthy exit nodes, so the
+    # only bound is the lower one; the request rate itself is capped by auction_rate_limit.
+    assert Settings(auction_max_concurrency=value, _env_file=None).auction_max_concurrency == value
+
+
+@pytest.mark.parametrize("value", [0, -1])
+def test_auction_max_concurrency_rejects_values_below_one(value):
+    with pytest.raises(ValidationError, match="auction_max_concurrency"):
+        Settings(auction_max_concurrency=value, _env_file=None)
+
+
 def test_parsed_default_adjusts_rejects_invalid_token():
     settings = Settings(default_adjusts="qfq,qf", _env_file=None)
     with pytest.raises(ValueError, match="invalid adjust type in default_adjusts: 'qf'"):
