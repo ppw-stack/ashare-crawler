@@ -72,6 +72,8 @@ class AppContainer:
 
 
 class ProviderCookieUpdateRequest(BaseModel):
+    """Request body for ``POST /api/providers/{provider}/cookie``."""
+
     cookie: str = Field(..., min_length=1, description="Cookie header value (optional 'Cookie:' prefix accepted)")
     persist: bool = Field(default=True, description="Persist cookie to disk so it survives restarts")
     reset_breaker: bool = Field(default=True, description="Reset provider circuit-breaker cooldown immediately")
@@ -328,6 +330,11 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
         return {"providers": _c().router.get_status()}
 
     def _get_cookie_store(provider: str) -> CookieStore:
+        """Return the ``CookieStore`` registered for ``provider`` (case-insensitive).
+
+        Raises:
+            HTTPException: 404 if the provider does not support cookie hot-reload.
+        """
         key = provider.strip().lower()
         store = _c().cookie_stores.get(key)
         if store is None:
@@ -340,6 +347,11 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
 
     @api.get("/api/providers/{provider}/cookie")
     def get_provider_cookie_status(provider: str) -> dict[str, Any]:
+        """Return the provider's cookie metadata (no secret value) and breaker health.
+
+        Raises:
+            HTTPException: 404 if the provider does not support cookie hot-reload.
+        """
         key = provider.strip().lower()
         store = _get_cookie_store(key)
         cookie_status = store.get_status()
@@ -351,6 +363,12 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
 
     @api.post("/api/providers/{provider}/cookie")
     def update_provider_cookie(provider: str, req: ProviderCookieUpdateRequest) -> dict[str, Any]:
+        """Update a provider's cookie at runtime, optionally persisting it and resetting the breaker.
+
+        Raises:
+            HTTPException: 404 if the provider does not support cookie hot-reload;
+                400 if the cookie value is invalid; 500 if persisting the cookie file fails.
+        """
         key = provider.strip().lower()
         store = _get_cookie_store(key)
         try:
@@ -375,9 +393,21 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
         provider: str,
         remove_file: bool = Query(default=True, description="Also delete the persisted cookie file"),
     ) -> dict[str, Any]:
+        """Clear a provider's active cookie and optionally delete the persisted cookie file.
+
+        Raises:
+            HTTPException: 404 if the provider does not support cookie hot-reload;
+                500 if deleting the persisted cookie file fails.
+        """
         key = provider.strip().lower()
         store = _get_cookie_store(key)
-        cookie_status = store.clear_cookie(remove_file=remove_file)
+        try:
+            cookie_status = store.clear_cookie(remove_file=remove_file)
+        except OSError as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Failed to clear cookie file: {exc}",
+            ) from exc
         health = _c().router.health.get(key)
         return {
             "status": "cleared",

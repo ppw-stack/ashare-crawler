@@ -249,12 +249,14 @@ class THSProvider(BaseProvider):
 
     @property
     def cookie(self) -> str | None:
+        """Return the active cookie, hot-reloading it from disk first when a store is attached."""
         if self._cookie_store is not None:
             return self._cookie_store.get_cookie()
         return self._cookie
 
     @cookie.setter
     def cookie(self, value: str | None) -> None:
+        """Set the runtime-only cookie (never written to disk); an empty value clears it."""
         if self._cookie_store is not None:
             if value and value.strip():
                 self._cookie_store.set_cookie(value, persist=False)
@@ -264,11 +266,13 @@ class THSProvider(BaseProvider):
             self._cookie = value
 
     def reload_cookie(self) -> bool:
+        """Reload the cookie from disk if the file changed; return True when it was applied."""
         if self._cookie_store is not None:
             return self._cookie_store.reload_if_changed()
         return False
 
     def get_cookie_status(self) -> dict[str, Any]:
+        """Return non-sensitive metadata (source, length, masked value) for the active cookie."""
         if self._cookie_store is not None:
             return self._cookie_store.get_status()
         raw = self._cookie

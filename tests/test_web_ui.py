@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import secrets
 import shutil
 import subprocess
 from pathlib import Path
@@ -10,6 +11,8 @@ import pytest
 
 INDEX_HTML = Path(__file__).resolve().parents[1] / "src" / "ashare_crawler" / "web" / "index.html"
 INIT_MARKER = "// ==================== SEARCH DEBOUNCE & INIT ===================="
+# Throwaway cookie value generated per test run and injected into the UI fixture.
+TEST_COOKIE_VALUE = secrets.token_hex(5)
 
 NODE_RUNNER = r"""
 const fs = require('fs');
@@ -24,6 +27,8 @@ if (scripts.length < 2) {
 }
 const rawScript = scripts[scripts.length - 1][1];
 const markerIdx = rawScript.indexOf(process.argv[3]);
+// Per-run throwaway cookie value injected by the test; no cookie literal lives in the repo.
+const testCookieValue = process.argv[4];
 if (markerIdx === -1) {
   throw new Error('Could not locate INIT marker in index.html script');
 }
@@ -1095,7 +1100,7 @@ if (testCase === 'sidebar_fallback') {
     await vm.runInContext(`openCookieModal('ths')`, ctx);
     const modalOpen = !getEl('cookie-modal').classList.contains('hidden');
     const statusBefore = getEl('cm-status-box').innerHTML;
-    getEl('cm-cookie-input').value = 'Cookie: v=test123456';
+    getEl('cm-cookie-input').value = 'Cookie: v=' + testCookieValue;
     await vm.runInContext(`submitCookieForm({ preventDefault() {} })`, ctx);
     const inputCleared = getEl('cm-cookie-input').value === '';
     const msgText = getEl('cm-msg').textContent;
@@ -1108,12 +1113,12 @@ if (testCase === 'sidebar_fallback') {
 """
 
 
-def _run_ui_case(case_name: str) -> dict:
+def _run_ui_case(case_name: str, *script_args: str) -> dict:
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not available in PATH")
     proc = subprocess.run(
-        [node, "-e", NODE_RUNNER, str(INDEX_HTML), case_name, INIT_MARKER],
+        [node, "-e", NODE_RUNNER, str(INDEX_HTML), case_name, INIT_MARKER, *script_args],
         capture_output=True,
         text=True,
         check=True,
@@ -1514,7 +1519,7 @@ def test_portfolio_holdings_escapes_text_and_keeps_handlers_off_the_markup():
 
 def test_provider_cookie_hot_reload_modal():
     """数据源表格展示 Cookie 状态与更新按钮，弹窗提交可调用热更新接口并清空输入框。"""
-    out = _run_ui_case("provider_cookie_modal")
+    out = _run_ui_case("provider_cookie_modal", TEST_COOKIE_VALUE)
     assert "需更新 Cookie" in out["beforeDesktop"]
     assert 'data-cookie-provider="ths"' in out["beforeDesktop"]
     assert 'data-cookie-provider="eastmoney"' not in out["beforeDesktop"]
@@ -1528,7 +1533,7 @@ def test_provider_cookie_hot_reload_modal():
     post_req = next(r for r in out["requests"] if r["method"] == "POST")
     assert post_req["url"] == "/api/providers/ths/cookie"
     assert json.loads(post_req["body"]) == {
-        "cookie": "Cookie: v=test123456",
+        "cookie": f"Cookie: v={TEST_COOKIE_VALUE}",
         "persist": True,
         "reset_breaker": True,
     }

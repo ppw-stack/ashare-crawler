@@ -1242,3 +1242,29 @@ def test_provider_cookie_hot_reload_endpoints_and_persistence(tmp_path):
         container.duckdb_store.close()
 
 
+
+
+def test_provider_cookie_clear_reports_file_deletion_failure(tmp_path):
+    """DELETE /api/providers/{provider}/cookie 删除持久化文件失败时返回带明确信息的 500，而不是未处理异常。"""
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        duckdb_path=tmp_path / "data" / "ashare.duckdb",
+        parquet_dir=tmp_path / "data" / "parquet",
+        ths_cookie="v=env_secret_000",
+        scheduler_enabled=False,
+    )
+    container = build_container(settings)
+    app = create_app(custom_container=container)
+    try:
+        with patch.object(
+            container.cookie_stores["ths"],
+            "clear_cookie",
+            side_effect=OSError("Read-only file system"),
+        ):
+            with TestClient(app, raise_server_exceptions=False) as client:
+                r_del = client.delete("/api/providers/ths/cookie")
+        assert r_del.status_code == 500
+        assert "Read-only file system" in r_del.json()["detail"]
+        assert r_del.json()["detail"].startswith("Failed to clear cookie file")
+    finally:
+        container.duckdb_store.close()

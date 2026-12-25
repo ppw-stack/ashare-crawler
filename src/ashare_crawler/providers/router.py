@@ -115,7 +115,7 @@ class FailoverRouter:
         stat.consecutive_failures = 0
         stat.breaker_trips = 0
         stat.last_error = None
-        logger.info(f"Reset circuit breaker health for provider {name}")
+        logger.info("Reset circuit breaker health for provider %s", name)
         return True
 
     def get_status(self) -> list[dict[str, Any]]:
