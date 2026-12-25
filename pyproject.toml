@@ -17,6 +17,7 @@ dependencies = [
     "apscheduler>=3.10.4",
     "loguru>=0.7.2",
     "baostock>=0.9.4",
+    "eltdx>=3.4.2",
 ]
 
 [project.optional-dependencies]

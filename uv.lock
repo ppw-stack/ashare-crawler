@@ -67,6 +67,7 @@ dependencies = [
     { name = "apscheduler" },
     { name = "baostock" },
     { name = "duckdb" },
+    { name = "eltdx" },
     { name = "fastapi" },
     { name = "httpx", extra = ["http2", "socks"] },
     { name = "loguru" },
@@ -93,6 +94,7 @@ requires-dist = [
     { name = "apscheduler", specifier = ">=3.10.4" },
     { name = "baostock", specifier = ">=0.9.4" },
     { name = "duckdb", specifier = ">=1.0.0" },
+    { name = "eltdx", specifier = ">=3.4.2" },
     { name = "fastapi", specifier = ">=0.111.0" },
     { name = "httpx", extras = ["http2", "socks"], specifier = ">=0.27.0" },
     { name = "loguru", specifier = ">=0.7.2" },
@@ -360,6 +362,19 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/0d/3e/da0560077b09e964a42c9e4ec735610aaf24e8f010aa46d33c3ef62760e1/duckdb-2.0.1-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:39ffeb136abed770a496e5592a464f18a07b1543e7ddb1ff6453215e179f1647", size = 24944619, upload-time = "2026-11-20T13:35:45.136Z" },
     { url = "https://files.pythonhosted.org/packages/64/24/ef16dd65e70af5d8f8ea23a948f69354a86a13f47b8727a9c1d084e1fd67/duckdb-2.0.1-cp312-abi3-win_amd64.whl", hash = "sha256:67a7dab509897ec1f1d46283783edb8fdc005f02fde6e263fb77a8a3bf7f1b85", size = 16139439, upload-time = "2026-11-20T13:35:47.651Z" },
     { url = "https://files.pythonhosted.org/packages/e4/3c/91080f5428794a647be62f18eb74e8592c08a23c566ec5eb3f7f7daafcc7/duckdb-2.0.1-cp312-abi3-win_arm64.whl", hash = "sha256:c73e8f28853c66d0590ec1bd35ee6ef837ccd50fa4b429149f79ec57e0f0556a", size = 15783028, upload-time = "2026-11-20T13:35:49.872Z" },
+]
+
+[[package]]
+name = "eltdx"
+version = "3.4.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/aa/a9/dafd1adeb7355981146bbf72f26be2ff6343bf3b37b8ae39c4099a2bf3d8/eltdx-3.4.2.tar.gz", hash = "sha256:a9f973eecb71522ca73c9afe409444999affd46d494c7f4be525b30b925393fb", size = 4142261, upload-time = "2026-12-20T15:59:48.45Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e4/1a/6194269a54f62bd753f67b308dc6eecdd7834728e2fc3d2ee7b5e801a55d/eltdx-3.4.2-cp310-abi3-macosx_10_12_x86_64.whl", hash = "sha256:e9ee83f6e61e0a767a8b287cd855c5a54a426bf0ab68ad331054ad69766e84ca", size = 4819852, upload-time = "2026-12-20T15:59:39.678Z" },
+    { url = "https://files.pythonhosted.org/packages/dc/94/243a2c1d18b8cd4e555328cc94af78e6ef2ad301cc7bd121f7d99a301c2c/eltdx-3.4.2-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:e68a37615c86a4b9e59c3348fd1b2bc39b528fc7f71be0fad15e2f7c3380dedb", size = 4802448, upload-time = "2026-12-20T15:59:41.529Z" },
+    { url = "https://files.pythonhosted.org/packages/6d/91/39aef9f00fef860f55dc7d34bcdd6f8e986390226f15af611a03e77a6156/eltdx-3.4.2-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:ff6f0c29972c1f9c880e24ed941559108c41355d14df4bb568d73403f62f723e", size = 4950378, upload-time = "2026-12-20T15:59:43.227Z" },
+    { url = "https://files.pythonhosted.org/packages/26/a5/e0a23051c8eb3709d417e0a85bc8ef21f1b9841e0c61b8b70b37911b1fbf/eltdx-3.4.2-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:63ef71d2e96c86c7fbf14636b89f31ffa322aa941f169852c335c032c2d8fdc5", size = 4990465, upload-time = "2026-12-20T15:59:44.917Z" },
+    { url = "https://files.pythonhosted.org/packages/6e/08/00c741116060bda076804e6910bed5c25e75fd834a3238b25a552a7083da/eltdx-3.4.2-cp310-abi3-win_amd64.whl", hash = "sha256:b27d712131607b3b2907f82f26a3bcb67d7e862209ffc5bb867ba1dfea9273a3", size = 5034112, upload-time = "2026-12-20T15:59:46.834Z" },
 ]
 
 [[package]]

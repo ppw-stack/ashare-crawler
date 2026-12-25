@@ -4,6 +4,19 @@
 
 ## [Unreleased]
 
+### Added
+
+- **集合竞价新增 `eltdx` 数据源并支持历史交易日**：新增 `EltdxProvider`（通达信 7709 协议，仅限个人学习与非商业研究），
+  提供当日与历史交易日的 09:15–09:25 竞价明细及 09:25 开盘撮合。
+  `sync_auction`、`GET /api/auction?refresh=true` 与 `POST /api/sync`（`action=auction`，`trade_date` 取 `start_date`）
+  支持传入 `trade_date` 回填历史交易日；历史日期只调用支持历史竞价的 provider，不会再回退到仅支持当日的 `eastmoney`。
+  新增环境变量 `ASHARE_ELTDX_RATE_LIMIT`（默认 `10.0`）。
+
+### Changed
+
+- **集合竞价默认数据源切换为 `eltdx`**：`FailoverRouter` 的 `auction` 默认优先级调整为 `eltdx` → `eastmoney`，
+  `eltdx` 失败时当日请求自动回退到 `eastmoney`。详见 README「集合竞价」的监控与回滚。
+
 ### Changed
 
 - **分时数据默认数据源切换为腾讯（`tencent`）**：个股 1 分钟分时改由无 cookie 的腾讯分钟接口提供，
