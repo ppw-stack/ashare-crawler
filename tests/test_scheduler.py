@@ -277,6 +277,13 @@ async def test_intraday_sync_logs_expected_failures_with_traceback_and_reraises_
 async def test_market_overview_syncs_log_expected_failures_and_reraise_unexpected() -> None:
     scheduler, sync_service, _ = _make_scheduler()
 
+    # Market capital-flow failures surface as ProviderError from the provider layer.
+    sync_service.sync_market_overview = AsyncMock(
+        side_effect=ProviderError("Eastmoney market capital flow failed (SH: timeout)")
+    )
+    await scheduler._run_post_market_sync()
+    sync_service.sync_market_overview.assert_awaited_once()
+
     sync_service.sync_market_overview = AsyncMock(side_effect=httpx.ConnectError("down"))
     await scheduler._run_post_market_sync()
     sync_service.sync_market_overview.assert_awaited_once()

@@ -193,7 +193,7 @@ class SyncScheduler:
                 await self.sync_service.sync_market_overview(
                     include_intraday=self.post_market_intraday_enabled,
                 )
-            except (httpx.HTTPError, TimeoutError, OSError, ValueError) as exc:
+            except (ProviderError, httpx.HTTPError, TimeoutError, OSError, ValueError) as exc:
                 logger.exception(f"Post-market market_overview sync failed: {exc}")
 
     async def _sync_periodic_klines(self, period: KlinePeriod, label: str) -> None:
