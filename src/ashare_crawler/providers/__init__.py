@@ -18,6 +18,7 @@ from ashare_crawler.providers.cookie_store import (
     normalize_cookie,
 )
 from ashare_crawler.providers.eastmoney import EastmoneyProvider
+from ashare_crawler.providers.eltdx import EltdxProvider
 from ashare_crawler.providers.exchange import ExchangeProvider
 from ashare_crawler.providers.proxy_pool import (
     ClashSubscriptionManager,
@@ -38,6 +39,7 @@ __all__ = [
     "ClashSubscriptionManager",
     "CookieStore",
     "EastmoneyProvider",
+    "EltdxProvider",
     "ExchangeProvider",
     "FailoverRouter",
     "ProviderCapabilities",

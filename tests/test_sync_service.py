@@ -1365,3 +1365,71 @@ async def test_sync_auction_aborts_early_when_provider_trips_cooldown(tmp_path):
     finally:
         db_store.close()
         await provider.client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_sync_auction_forwards_trade_date_and_skips_non_historical_fallback(tmp_path):
+    """Historical sync_auction forwards trade_date to eltdx and refuses to fall back to same-day-only eastmoney."""
+    from ashare_crawler.models.market import AuctionTick
+
+    eltdx_dates: list[date | None] = []
+    em_called = False
+
+    class _HistoricalEltdx(BaseProvider):
+        name = "eltdx"
+        capabilities = ProviderCapabilities(auction=True)
+        supports_historical_auction = True
+
+        async def fetch_auction(self, symbol: str, trade_date: date | None = None) -> list[AuctionTick]:
+            eltdx_dates.append(trade_date)
+            if symbol == "000002.SZ":
+                raise ProviderError("tdx timeout")
+            return [
+                AuctionTick(
+                    symbol=symbol,
+                    trade_date=trade_date or date(2025, 12, 1),
+                    trade_time="09:25:00",
+                    price=1500.0,
+                    prev_close=1490.0,
+                    volume=200.0,
+                    amount=30000000.0,
+                    deal_count=50,
+                    bs_flag="N",
+                    pct_change=0.67,
+                    source="eltdx",
+                )
+            ]
+
+    class _SameDayEastmoney(BaseProvider):
+        name = "eastmoney"
+        capabilities = ProviderCapabilities(auction=True)
+        supports_historical_auction = False
+
+        async def fetch_auction(self, symbol: str, trade_date: date | None = None) -> list[AuctionTick]:
+            nonlocal em_called
+            em_called = True
+            return []
+
+    parquet_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "test.duckdb", parquet_store)
+    client = httpx.AsyncClient()
+    router = FailoverRouter(
+        {"eltdx": _HistoricalEltdx(client=client), "eastmoney": _SameDayEastmoney(client=client)}
+    )
+    service = SyncService(router=router, parquet_store=parquet_store, duckdb_store=db_store)
+    target_date = date(2025, 12, 1)
+    try:
+        res = await service.sync_auction(symbols=["600519.SH", "000002.SZ"], trade_date=target_date)
+        assert res["status"] == "partial"
+        assert res["completed"] == 1
+        assert res["failed"] == 1
+        assert eltdx_dates == [target_date, target_date]
+        assert em_called is False
+        assert router.health["eastmoney"].failure_count == 0
+        ticks = db_store.query_auction("600519.SH", trade_date=target_date)
+        assert len(ticks) == 1
+        assert ticks[0].source == "eltdx"
+        assert ticks[0].trade_date == target_date
+    finally:
+        db_store.close()
+        await client.aclose()
