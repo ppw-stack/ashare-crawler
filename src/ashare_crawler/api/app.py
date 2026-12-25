@@ -321,8 +321,18 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
             if isinstance(eltdx_provider, EltdxProvider):
                 try:
                     eltdx_provider.close()
-                except Exception as exc:
+                except (OSError, RuntimeError, ProviderError) as exc:
                     logger.warning(f"ELTDX client close failed during shutdown: {exc}")
+                except Exception:
+                    # Unknown errors (e.g. programming mistakes) must not be swallowed as a
+                    # routine shutdown warning: log the traceback and let it surface.
+                    logger.exception("Unexpected error closing ELTDX client during shutdown")
+                    # Still release the HTTP client and DuckDB file lock before surfacing it.
+                    try:
+                        await container.client.aclose()
+                    finally:
+                        container.duckdb_store.close()
+                    raise
             await container.client.aclose()
             container.duckdb_store.close()
 

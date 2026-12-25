@@ -42,6 +42,47 @@
 - 回滚：将 `ASHARE_POST_MARKET_INTRADAY_ENABLED` 设为 `false` 并重启。
   已落盘的分时数据可保留；如需彻底清除，删除 `data/parquet/intraday/` 目录（`v_intraday` 视图随后为空）。
 
+## 集合竞价（09:15–09:25，eltdx 为主、eastmoney 回退）
+
+### 查询：`GET /api/auction`
+
+| 参数 | 必填 | 说明 |
+| --- | --- | --- |
+| `symbol` | 是 | 股票代码（`600519.SH`）；不支持板块代码 |
+| `trade_date` | 否 | 指定交易日（`YYYY-MM-DD`），省略时为当日 |
+| `limit` | 否 | 返回条数上限，默认 200，最大 2000 |
+| `refresh` | 否 | 默认 `false`。设为 `true` 时先从上游拉取该标的在 `trade_date` 的竞价数据并落盘，再查询 |
+
+返回字段：`symbol`、`trade_date`、`count`，以及 `items` 中的竞价明细（`trade_time`、`price`、`prev_close`、`volume`、`amount`、`bs_flag`、`pct_change`、`source`），
+覆盖 09:15:00–09:29:59，其中 09:25:00 为开盘撮合。
+
+### 数据源与日期规则
+
+- **当日**：默认优先 `eltdx`（通达信 7709 协议），失败时自动回退到 `eastmoney`。
+- **历史交易日**：只有支持历史竞价的 provider（`eltdx`）会被调用；`eastmoney` 等仅支持当日的 provider 会被跳过。
+  因此历史回填不会用当日数据冒充历史数据；当没有任何支持历史竞价的 provider 可用时，任务记为失败，不会写入数据。
+- `eltdx` 仅用于个人学习与非商业研究（见其许可协议）。
+
+### 同步与配置
+
+- 盘后自动同步：`ASHARE_AUCTION_SYNC_ENABLED`（默认 `true`）与 `ASHARE_AUCTION_SYNC_CRON`（默认 `15 17 * * mon-fri`），同步当日全部股票。
+- 手动触发：`POST /api/sync/trigger`，传 `{"action": "auction"}`；可选 `symbols`（省略时同步全部股票）、`provider`（指定数据源）、
+  `start_date`（作为 `trade_date`，用于回填历史交易日）。
+
+| 环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `ASHARE_ELTDX_RATE_LIMIT` | `10.0` | `eltdx` 的请求速率上限（次/秒），必须大于 0 |
+
+### 监控与回滚
+
+- 监控信号：
+  - `GET /api/providers/status`：`eltdx` 的 `open_cooldown`、`consecutive_failures`、`failure_count`、`last_error`。
+    日志中出现 `Provider eltdx failed (auction)` 或 `tripped circuit breaker`，说明请求正在回退到 `eastmoney`。
+  - `GET /api/jobs`：`auction` 类型任务的状态与 `failed_items`；任务消息形如 `ticks=…, ok=…, failed=…`。
+  - `GET /api/sync/failures`：竞价同步失败的标的及其 `last_error`。
+- 降级：当日同步可在触发时传 `"provider": "eastmoney"` 指定仅用 `eastmoney`（不支持历史交易日）。
+- 回滚：没有单独的运行时开关，回退镜像即可恢复 `eastmoney` 单一数据源。已落盘的竞价数据可继续查询。
+
 ## 实时行情同步与当日日K
 
 盘中定时任务 `realtime_sync`（`*/5 9-11,13-15 * * mon-fri`）每 5 分钟拉取一次实时行情。除写入实时行情表外，**还会把有成交的标的的当日行情直接写入日K**，因此盘中即可在日K及 MA/BOLL/MACD/KDJ/RSI 中看到当天的数据。
