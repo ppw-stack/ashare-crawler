@@ -4445,8 +4445,10 @@
         cash_in: { label: '转入', cls: 'bg-primary-fixed text-primary' },
         cash_out: { label: '转出', cls: 'bg-surface-container-low text-on-surface-variant' }
       };
-      const cfg = map[tt] || { label: tt, cls: 'bg-surface-container-low text-on-surface-variant' };
-      return `<span class="inline-block px-2 py-0.5 rounded text-[11px] font-semibold ${cfg.cls}">${cfg.label}</span>`;
+      const cfg = Object.prototype.hasOwnProperty.call(map, tt)
+        ? map[tt]
+        : { label: tt, cls: 'bg-surface-container-low text-on-surface-variant' };
+      return `<span class="inline-block px-2 py-0.5 rounded text-[11px] font-semibold ${cfg.cls}">${escapeHtml(cfg.label)}</span>`;
     }
 
     function togglePortfolioPrivacy() {

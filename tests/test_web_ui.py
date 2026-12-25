@@ -975,7 +975,7 @@ if (testCase === 'sidebar_fallback') {
 } else if (testCase === 'portfolio_trade_xss') {
   const hostile = {
     id: 7,
-    trade_type: 'buy',
+    trade_type: '<svg onload=alert(4)>',
     trade_date: '2026-12-22',
     symbol: '600519.SH',
     stock_name: '<img src=x onerror=alert(1)>',
@@ -1417,9 +1417,11 @@ def test_sidebar_pct_change_header_sort():
 def test_portfolio_recent_trades_escapes_user_supplied_text():
     out = _run_ui_case("portfolio_trade_xss")
     html = out["recent"]
-    # Raw markup from note / strategy_tag / stock_name must never reach the DOM.
+    # Raw markup from trade_type / note / strategy_tag / stock_name must never reach the DOM.
+    assert "<svg" not in html
     assert "<img" not in html
     assert "<script>" not in html
+    assert "&lt;svg onload=alert(4)&gt;" in html
     assert "&lt;img src=x onerror=alert(1)&gt;" in html
     assert "&lt;script&gt;alert(2)&lt;/script&gt;" in html
     # The title attribute stays intact: its quotes are escaped rather than stripped.

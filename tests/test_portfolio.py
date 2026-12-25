@@ -395,9 +395,11 @@ def test_csv_import_with_no_valid_rows_reports_validation_only_and_skips_storage
             """Fail the test if the import reaches storage."""
 
             def transaction(self):
+                """Fail the test if a transaction is opened on an all-invalid import."""
                 raise AssertionError("an import with no valid rows must not open a transaction")
 
             def insert_portfolio_trades(self, payloads):
+                """Fail the test if rows are inserted on an all-invalid import."""
                 raise AssertionError("an import with no valid rows must not insert anything")
 
         service = container.portfolio_service
