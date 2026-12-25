@@ -196,6 +196,12 @@ def build_container(settings: Settings) -> AppContainer:
         "tencent": TencentProvider(
             client=_client_for("tencent"),
             rate_per_sec=settings.default_rate_limit,
+            intraday_client=(
+                proxy_pool
+                if proxy_mode != "disabled"
+                and ("intraday" in proxy_providers or "tencent" in proxy_providers)
+                else None
+            ),
         ),
         "xueqiu": XueqiuProvider(
             client=_client_for("xueqiu"),
@@ -206,6 +212,12 @@ def build_container(settings: Settings) -> AppContainer:
             client=_client_for("ths"),
             cookie_store=ths_cookie_store,
             rate_per_sec=min(settings.default_rate_limit, 2.0),
+            intraday_client=(
+                proxy_pool
+                if proxy_mode != "disabled"
+                and ("intraday" in proxy_providers or "ths" in proxy_providers)
+                else None
+            ),
         ),
         "baostock": BaoStockProvider(
             client=client,

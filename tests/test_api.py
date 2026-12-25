@@ -1038,6 +1038,39 @@ def test_api_proxy_auction_only_scope_routes_only_eastmoney_auction(tmp_path):
         container.duckdb_store.close()
 
 
+def test_api_proxy_intraday_scope_routes_only_intraday_clients(tmp_path):
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        duckdb_path=tmp_path / "data" / "ashare.duckdb",
+        parquet_dir=tmp_path / "data" / "parquet",
+        scheduler_enabled=False,
+        proxy_url="http://127.0.0.1:10000",
+        proxy_providers="auction,intraday",
+        _env_file=None,
+    )
+    container = build_container(settings)
+    try:
+        em = container.router.providers["eastmoney"]
+        tx = container.router.providers["tencent"]
+        ths = container.router.providers["ths"]
+        assert em.client is container.client
+        assert em._auction_client is container.proxy_pool
+        assert tx.client is container.client
+        assert tx._intraday_client is container.proxy_pool
+        assert ths.client is container.client
+        assert ths._intraday_client is container.proxy_pool
+        assert container.router.providers["xueqiu"].client is container.client
+        assert container.router.providers["exchange"].client is container.client
+
+        app = create_app(custom_container=container)
+        with TestClient(app) as client:
+            resp = client.get("/api/proxy/status")
+            assert resp.status_code == 200
+            assert resp.json()["proxy_providers"] == ["auction", "intraday"]
+    finally:
+        container.duckdb_store.close()
+
+
 def test_api_clash_mode_refresh_and_lifespan(monkeypatch, tmp_path):
     sub_token = f"tok-{uuid.uuid4().hex}"
     settings = Settings(

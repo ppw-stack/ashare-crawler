@@ -13,6 +13,7 @@ from ashare_crawler.models.market import (
 )
 from ashare_crawler.models.symbol import Symbol, is_board_code
 from ashare_crawler.providers.base import (
+    AsyncHttpClient,
     BaseProvider,
     ProviderCapabilities,
     ProviderError,
@@ -55,6 +56,15 @@ class TencentProvider(BaseProvider):
         realtime=True,
         intraday=True,
     )
+
+    def __init__(
+        self,
+        client: AsyncHttpClient,
+        rate_per_sec: float = 4.0,
+        intraday_client: AsyncHttpClient | None = None,
+    ) -> None:
+        super().__init__(client=client, rate_per_sec=rate_per_sec)
+        self._intraday_client = intraday_client
 
     async def fetch_realtime(self, symbols: list[str]) -> list[RealtimeQuote]:
         if not symbols:
@@ -212,14 +222,15 @@ class TencentProvider(BaseProvider):
 
         sym = Symbol.from_any(symbol)
         tx_sym = sym.to_tencent()
+        http_client = self._intraday_client or self.client
         await self.limiter.acquire()
-        resp = await self.client.get(
+        resp = await http_client.get(
             "https://web.ifzq.gtimg.cn/appstock/app/minute/query",
             params={"code": tx_sym},
             headers=_TX_HEADERS,
         )
-        if resp.status_code == 429:
-            raise RateLimitError("Tencent rate limited (429)")
+        if resp.status_code in (429, 501):
+            raise RateLimitError(f"Tencent intraday rate limited ({resp.status_code})")
         resp.raise_for_status()
 
         payload = resp.json()

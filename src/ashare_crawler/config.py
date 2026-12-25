@@ -15,7 +15,7 @@ ALL_PROXY_PROVIDERS: tuple[str, ...] = (
     "ths",
     "exchange",
 )
-PROXY_SCOPES: tuple[str, ...] = ("auction",)
+PROXY_SCOPES: tuple[str, ...] = ("auction", "intraday")
 _DEFAULT_CLASH_EXCLUDE_FILTER = (
     "剩余|流量|到期|过期|重置|官网|套餐|网址|通知|群|客服|订阅|邀请|返利|距离|Expire|Traffic"
 )

@@ -239,10 +239,12 @@ class THSProvider(BaseProvider):
         rate_per_sec: float = 4.0,
         max_retries: int = _DEFAULT_MAX_RETRIES,
         retry_backoff: float = _DEFAULT_RETRY_BACKOFF,
+        intraday_client: AsyncHttpClient | None = None,
     ) -> None:
         super().__init__(client=client, rate_per_sec=rate_per_sec)
         self._cookie_store = cookie_store
         self._cookie = cookie
+        self._intraday_client = intraday_client
         self.max_retries = max(0, max_retries)
         self.retry_backoff = max(0.0, retry_backoff)
         self._clid_cache: dict[str, str] = {}
@@ -301,7 +303,12 @@ class THSProvider(BaseProvider):
             headers["Cookie"] = active_cookie
         return headers
 
-    async def _get(self, url: str) -> httpx.Response:
+    async def _get(
+        self,
+        url: str,
+        *,
+        client: AsyncHttpClient | None = None,
+    ) -> httpx.Response:
         """GET a THS URL with timeout and bounded retries on transient gateway/transport errors.
 
         Retries only HTTP 502/503/504, timeouts, and transport failures (never 401/403/404).
@@ -309,11 +316,12 @@ class THSProvider(BaseProvider):
         Raises:
             ProviderError: On timeout or transport-level failure after retries are exhausted.
         """
+        http_client = client or self.client
         for attempt in range(self.max_retries + 1):
             await self.limiter.acquire()
             backoff = self.retry_backoff * (2**attempt)
             try:
-                resp = await self.client.get(url, headers=self._headers(), timeout=_HTTP_TIMEOUT)
+                resp = await http_client.get(url, headers=self._headers(), timeout=_HTTP_TIMEOUT)
             except httpx.TimeoutException as exc:
                 if attempt < self.max_retries:
                     logger.warning(
@@ -630,7 +638,7 @@ class THSProvider(BaseProvider):
             data_key = f"hs_{sym.code}"
             url = f"https://d.10jqka.com.cn/v6/time/{data_key}/last.js"
 
-        resp = await self._get(url)
+        resp = await self._get(url, client=self._intraday_client)
         if resp.status_code == 404:
             return []
         if resp.status_code in (401, 403):
