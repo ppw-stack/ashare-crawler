@@ -967,6 +967,11 @@
               <button type="button" data-window="1y" onclick="setChartWindow('1y')" class="window-pill px-2 py-1 rounded text-[11px] font-medium text-on-surface-variant hover:text-on-surface">近1年</button>
               <button type="button" data-window="all" onclick="setChartWindow('all')" class="window-pill px-2 py-1 rounded text-[11px] font-medium text-on-surface-variant hover:text-on-surface">全部</button>
             </div>
+            <button type="button" onclick="togglePctAxis()" id="btn-toggle-pct-axis" title="显示或隐藏左侧正负百分比坐标轴与 0% 基准轴"
+              class="h-7 px-2.5 rounded-lg border border-primary bg-primary-fixed/40 hover:bg-primary-fixed/60 text-[11px] font-medium text-primary flex items-center gap-1 transition">
+              <span class="font-mono text-[11px] font-semibold">±%</span>
+              <span>0轴</span>
+            </button>
             <button type="button" onclick="toggleCyqPanel()" id="btn-toggle-cyq"
               class="h-7 px-2.5 rounded-lg border border-primary bg-primary-fixed/40 hover:bg-primary-fixed/60 text-[11px] font-medium text-primary flex items-center gap-1 transition">
               <span class="material-symbols-outlined text-[14px]">bar_chart</span>
@@ -1843,6 +1848,7 @@
       klinePeriod: '1d',
       klineAdjust: 'qfq',
       chartWindow: '6m',
+      pctAxisVisible: true,
       maVisible: { 5: true, 10: true, 20: true, 60: true },
       bollVisible: false,
       subIndicators: { volume: true, macd: false, kdj: false, rsi: false },
@@ -1896,10 +1902,17 @@
     // TradingView Lightweight Charts handles
     let tvChart = null;
     let candleSeries = null;
+    let pctAxisSeries = null;
+    let pctZeroLine = null;
     let volumeSeries = null;
     let intradayPriceSeries = null;
     let intradayAvgSeries = null;
     let intradayPrevCloseLine = null;
+    let klineChartDedup = [];
+    let klineZeroBasePrice = null;
+    let klineZeroBounds = null;
+    let intradayZeroBounds = null;
+    let pctRangeRaf = null;
     const maSeriesMap = {};
     const bollSeriesMap = {};
     const subSeriesMap = {};
@@ -2699,6 +2712,11 @@
           vertLine: { color: '#94a3b8', width: 1, style: LightweightCharts.LineStyle.Dashed, labelBackgroundColor: '#1e293b' },
           horzLine: { color: '#94a3b8', width: 1, style: LightweightCharts.LineStyle.Dashed, labelBackgroundColor: '#1e293b' }
         },
+        leftPriceScale: {
+          visible: state.pctAxisVisible,
+          borderColor: '#e2e8f0',
+          scaleMargins: { top: 0.12, bottom: 0.24 }
+        },
         rightPriceScale: {
           borderColor: '#e2e8f0',
           scaleMargins: { top: 0.12, bottom: 0.24 }
@@ -2722,7 +2740,51 @@
         borderUpColor: '#dc2626',
         borderDownColor: '#16a34a',
         wickUpColor: '#dc2626',
-        wickDownColor: '#16a34a'
+        wickDownColor: '#16a34a',
+        autoscaleInfoProvider: (original) => {
+          if (state.pctAxisVisible && state.klinePeriod !== 'intraday' && klineZeroBounds) {
+            return { priceRange: { minValue: klineZeroBounds.minPrice, maxValue: klineZeroBounds.maxPrice } };
+          }
+          return original();
+        }
+      });
+
+      // Invisible left-axis percentage series driving signed ±% scale & 0.00% zero axis
+      pctAxisSeries = tvChart.addLineSeries({
+        color: 'rgba(0, 0, 0, 0)',
+        lineWidth: 1,
+        priceScaleId: 'left',
+        priceLineVisible: false,
+        lastValueVisible: true,
+        crosshairMarkerVisible: false,
+        priceFormat: {
+          type: 'custom',
+          minMove: 0.01,
+          formatter: (v) => {
+            const n = Number(v);
+            if (Number.isNaN(n)) return '0.00%';
+            if (Math.abs(n) < 0.005) return '0.00%';
+            return `${n > 0 ? '+' : ''}${n.toFixed(2)}%`;
+          }
+        },
+        autoscaleInfoProvider: (original) => {
+          if (!state.pctAxisVisible) return original();
+          if (state.klinePeriod === 'intraday' && intradayZeroBounds) {
+            return { priceRange: { minValue: intradayZeroBounds.minPct, maxValue: intradayZeroBounds.maxPct } };
+          }
+          if (state.klinePeriod !== 'intraday' && klineZeroBounds) {
+            return { priceRange: { minValue: klineZeroBounds.minPct, maxValue: klineZeroBounds.maxPct } };
+          }
+          return original();
+        }
+      });
+      pctZeroLine = pctAxisSeries.createPriceLine({
+        price: 0,
+        color: '#64748b',
+        lineWidth: 1,
+        lineStyle: LightweightCharts.LineStyle.Dashed,
+        axisLabelVisible: true,
+        title: '0%'
       });
 
       // Volume sub-chart in bottom 20%
@@ -2775,6 +2837,16 @@
         lastValueVisible: false,
         visible: false
       });
+      if (typeof subSeriesMap.macd_hist.createPriceLine === 'function') {
+        subSeriesMap.macd_hist.createPriceLine({
+          price: 0,
+          color: '#94a3b8',
+          lineWidth: 1,
+          lineStyle: LightweightCharts.LineStyle.Dashed,
+          axisLabelVisible: false,
+          title: ''
+        });
+      }
       subSeriesMap.macd_dif = tvChart.addLineSeries({
         color: '#2563eb',
         lineWidth: 1.5,
@@ -2835,7 +2907,13 @@
         topColor: 'rgba(37, 99, 235, 0.18)',
         bottomColor: 'rgba(37, 99, 235, 0.01)',
         lineWidth: 2,
-        visible: false
+        visible: false,
+        autoscaleInfoProvider: (original) => {
+          if (state.pctAxisVisible && state.klinePeriod === 'intraday' && intradayZeroBounds) {
+            return { priceRange: { minValue: intradayZeroBounds.minPrice, maxValue: intradayZeroBounds.maxPrice } };
+          }
+          return original();
+        }
       });
       intradayAvgSeries = tvChart.addLineSeries({
         color: '#f59e0b',
@@ -2888,7 +2966,12 @@
         if (state.cyqVisible && isCyqSupported()) {
           renderCyqCanvas();
         }
+        if (state.klinePeriod !== 'intraday') {
+          scheduleKlinePctAxisUpdate();
+        }
       });
+
+      syncPctAxisLayout();
 
       // Responsive ResizeObserver
       if (typeof ResizeObserver !== 'undefined') {
@@ -3643,8 +3726,13 @@
       if (labelsEl) labelsEl.innerHTML = '';
       if (typeof tvChart.priceScale === 'function') {
         tvChart.priceScale('right').applyOptions({ scaleMargins: { top: 0.12, bottom: 0.24 } });
+        tvChart.priceScale('left').applyOptions({
+          visible: state.pctAxisVisible,
+          scaleMargins: { top: 0.12, bottom: 0.24 }
+        });
         tvChart.priceScale('volume').applyOptions({ scaleMargins: { top: 0.80, bottom: 0 } });
       }
+      syncPctAxisLayout();
       resizeTVChart();
 
       intradayPriceSeries.applyOptions({ visible: true });
@@ -3707,6 +3795,8 @@
           title: '昨收'
         });
       }
+
+      updateIntradayPctAxis(dedup, refPrevClose);
 
       if (dedup.length) {
         tvChart.timeScale().fitContent();
@@ -4334,6 +4424,8 @@
       for (const b of sorted) {
         if (!dedup.length || dedup[dedup.length - 1].trade_date !== b.trade_date) dedup.push(b);
       }
+      klineChartDedup = dedup;
+      intradayZeroBounds = null;
 
       candleSeries.setData(dedup.map(b => ({
         time: b.trade_date,
@@ -4389,6 +4481,156 @@
         subSeriesMap.rsi24.setData(linePoints('rsi24'));
         applySubIndicatorVisibility();
       }
+      updateKlinePctAxis();
+    }
+
+    function syncPctAxisLayout() {
+      const legend = document.getElementById('chart-legend');
+      if (legend) {
+        legend.style.left = state.pctAxisVisible ? '68px' : '';
+        legend.style.maxWidth = state.pctAxisVisible ? 'calc(100% - 136px)' : '';
+      }
+      const btn = document.getElementById('btn-toggle-pct-axis');
+      if (btn) {
+        btn.classList.toggle('border-primary', state.pctAxisVisible);
+        btn.classList.toggle('text-primary', state.pctAxisVisible);
+        btn.classList.toggle('bg-primary-fixed/40', state.pctAxisVisible);
+        btn.classList.toggle('border-outline-variant', !state.pctAxisVisible);
+        btn.classList.toggle('text-on-surface-variant', !state.pctAxisVisible);
+        btn.classList.toggle('bg-surface-container-lowest', !state.pctAxisVisible);
+      }
+    }
+
+    function togglePctAxis() {
+      state.pctAxisVisible = !state.pctAxisVisible;
+      syncPctAxisLayout();
+      if (tvChart && typeof tvChart.priceScale === 'function') {
+        tvChart.priceScale('left').applyOptions({ visible: state.pctAxisVisible });
+      }
+      if (pctAxisSeries) {
+        pctAxisSeries.applyOptions({ visible: state.pctAxisVisible });
+      }
+      if (state.klinePeriod === 'intraday') {
+        if (state.intradayItems.length) {
+          updateIntradayChartSeries(state.intradayItems);
+        }
+      } else {
+        updateKlinePctAxis();
+        applySubIndicatorVisibility();
+      }
+    }
+
+    function updateIntradayPctAxis(dedup, refPrevClose) {
+      if (!pctAxisSeries) return;
+      klineZeroBounds = null;
+      const base = refPrevClose !== null && refPrevClose !== undefined ? Number(refPrevClose) : NaN;
+      if (!dedup || !dedup.length || Number.isNaN(base) || base <= 0) {
+        intradayZeroBounds = null;
+        pctAxisSeries.setData([]);
+        pctAxisSeries.applyOptions({ visible: false });
+        return;
+      }
+
+      let maxAbsDiff = base * 0.005;
+      const pctPoints = [];
+      for (const { ts, bar } of dedup) {
+        const p = Number(bar.price);
+        if (!Number.isNaN(p) && p > 0) {
+          maxAbsDiff = Math.max(maxAbsDiff, Math.abs(p - base));
+          pctPoints.push({ time: ts, value: ((p - base) / base) * 100 });
+        }
+        const avg = bar.avg_price != null ? Number(bar.avg_price) : NaN;
+        if (!Number.isNaN(avg) && avg > 0) {
+          maxAbsDiff = Math.max(maxAbsDiff, Math.abs(avg - base));
+        }
+      }
+      const paddedDiff = maxAbsDiff * 1.06;
+      const maxPct = (paddedDiff / base) * 100;
+      intradayZeroBounds = {
+        minPrice: base - paddedDiff,
+        maxPrice: base + paddedDiff,
+        minPct: -maxPct,
+        maxPct
+      };
+      pctAxisSeries.applyOptions({ visible: state.pctAxisVisible });
+      pctAxisSeries.setData(pctPoints);
+    }
+
+    function scheduleKlinePctAxisUpdate() {
+      if (pctRangeRaf !== null) return;
+      const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn) => setTimeout(fn, 16);
+      pctRangeRaf = raf(() => {
+        pctRangeRaf = null;
+        updateKlinePctAxis();
+      });
+    }
+
+    function updateKlinePctAxis() {
+      if (!tvChart || !pctAxisSeries || state.klinePeriod === 'intraday') return;
+      if (!klineChartDedup.length) {
+        klineZeroBasePrice = null;
+        klineZeroBounds = null;
+        pctAxisSeries.setData([]);
+        return;
+      }
+
+      const range = tvChart.timeScale().getVisibleLogicalRange();
+      let fromIdx = 0;
+      let toIdx = klineChartDedup.length - 1;
+      if (range && typeof range.from === 'number' && typeof range.to === 'number') {
+        fromIdx = Math.max(0, Math.min(klineChartDedup.length - 1, Math.ceil(range.from)));
+        toIdx = Math.max(fromIdx, Math.min(klineChartDedup.length - 1, Math.floor(range.to)));
+      }
+
+      const firstBar = klineChartDedup[fromIdx] || klineChartDedup[0];
+      const base = Number(firstBar.close);
+      if (Number.isNaN(base) || base <= 0) {
+        klineZeroBasePrice = null;
+        klineZeroBounds = null;
+        pctAxisSeries.setData([]);
+        return;
+      }
+
+      let minPrice = Infinity;
+      let maxPrice = -Infinity;
+      for (let i = fromIdx; i <= toIdx; i++) {
+        const b = klineChartDedup[i];
+        const lo = Number(b.low);
+        const hi = Number(b.high);
+        if (!Number.isNaN(lo)) minPrice = Math.min(minPrice, lo);
+        if (!Number.isNaN(hi)) maxPrice = Math.max(maxPrice, hi);
+        if (state.bollVisible) {
+          if (b.boll_lower != null && !Number.isNaN(Number(b.boll_lower))) minPrice = Math.min(minPrice, Number(b.boll_lower));
+          if (b.boll_upper != null && !Number.isNaN(Number(b.boll_upper))) maxPrice = Math.max(maxPrice, Number(b.boll_upper));
+        }
+      }
+      if (!Number.isFinite(minPrice) || !Number.isFinite(maxPrice)) {
+        klineZeroBounds = null;
+        return;
+      }
+      minPrice = Math.min(minPrice, base);
+      maxPrice = Math.max(maxPrice, base);
+      if (maxPrice - minPrice < base * 0.005) {
+        const pad = base * 0.005;
+        minPrice -= pad;
+        maxPrice += pad;
+      }
+
+      klineZeroBasePrice = base;
+      klineZeroBounds = {
+        minPrice,
+        maxPrice,
+        minPct: ((minPrice - base) / base) * 100,
+        maxPct: ((maxPrice - base) / base) * 100
+      };
+
+      pctAxisSeries.applyOptions({ visible: state.pctAxisVisible });
+      pctAxisSeries.setData(
+        klineChartDedup.map(b => ({
+          time: b.trade_date,
+          value: ((Number(b.close) - base) / base) * 100
+        }))
+      );
     }
 
     const SUB_INDICATOR_META = [
@@ -4421,14 +4663,18 @@
       if (stage && stage.style) stage.style.height = `${totalH}px`;
 
       const mainBottom = n === 0 ? 0.06 : (n * subH) / totalH + 0.025;
+      const mainMargins = { top: 0.08, bottom: Math.min(0.85, mainBottom) };
       if (typeof tvChart.priceScale === 'function') {
-        tvChart.priceScale('right').applyOptions({
-          scaleMargins: { top: 0.08, bottom: Math.min(0.85, mainBottom) }
+        tvChart.priceScale('right').applyOptions({ scaleMargins: mainMargins });
+        tvChart.priceScale('left').applyOptions({
+          visible: state.pctAxisVisible,
+          scaleMargins: mainMargins
         });
       }
 
       const labelsEl = document.getElementById('sub-pane-labels');
       const labelHtml = [];
+      const dividerLeft = state.pctAxisVisible ? 'left-[62px]' : 'left-0';
       active.forEach((meta, idx) => {
         const topPx = mainH + idx * subH;
         const paneTop = (topPx + 14) / totalH;
@@ -4442,7 +4688,7 @@
           });
         }
         labelHtml.push(
-          `<div style="top:${topPx}px" class="absolute left-0 right-[60px] border-t border-outline-variant/60">` +
+          `<div style="top:${topPx}px" class="absolute ${dividerLeft} right-[60px] border-t border-outline-variant/60">` +
             `<span class="inline-block ml-2 mt-0.5 px-1.5 py-0.2 rounded bg-surface-container-lowest/85 font-mono text-[10px] font-semibold text-on-surface-variant">${meta.label}</span>` +
           `</div>`
         );
@@ -4545,6 +4791,7 @@
           tvChart.timeScale().fitContent();
         }
       }
+      scheduleKlinePctAxisUpdate();
     }
 
     function toggleKlineTable() {

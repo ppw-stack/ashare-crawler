@@ -1673,3 +1673,15 @@ def test_market_workspace_ignores_stale_responses_and_syncs_index_sidebar_tab():
     assert out["tabs"] == {"sidebarTab": "index", "sidebarStateTab": "index"}
     assert out["afterLatest"] == "1y"
     assert out["afterStale"] == "1y"
+
+
+def test_kline_zero_axis_and_signed_pct_scale_present():
+    """K-line and intraday charts render left-side signed +/-% scale, 0% zero axis, and toggle button."""
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    assert 'id="btn-toggle-pct-axis"' in html
+    assert "onclick=\"togglePctAxis()\"" in html
+    assert "leftPriceScale:" in html
+    assert "title: '0%'" in html
+    assert "function updateKlinePctAxis()" in html
+    assert "function updateIntradayPctAxis(" in html
+    assert "function togglePctAxis()" in html
