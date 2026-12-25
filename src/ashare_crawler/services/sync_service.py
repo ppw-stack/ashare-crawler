@@ -2586,7 +2586,11 @@ class SyncService:
         incremental: bool = True,
         preferred_provider: str | None = None,
     ) -> dict[str, Any]:
-        """Sync unadjusted (`none`) daily/weekly/monthly K-lines and indicators for market indices."""
+        """Sync unadjusted (`none`) daily/weekly/monthly K-lines and indicators for market indices.
+
+        Raises:
+            ValueError: If any requested symbol is not a valid market index symbol.
+        """
         raw_targets = symbols if symbols else self._default_index_symbols()
         targets: list[str] = []
         for s in raw_targets:

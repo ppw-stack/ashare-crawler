@@ -3,6 +3,7 @@
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
+import httpx
 from loguru import logger
 
 from ashare_crawler.models.market_overview import IndexValuationDaily
@@ -31,6 +32,10 @@ _CSI_HEADERS = {
 
 _MARKET_TZ = timezone(timedelta(hours=8))
 
+# Expected upstream failures: transport/HTTP errors, provider-level errors (rate limit, unsupported),
+# and malformed payloads (JSON decode / parse errors). Programming errors are not caught.
+_FETCH_ERRORS: tuple[type[Exception], ...] = (httpx.HTTPError, ProviderError, ValueError)
+
 
 def _safe_float(val: Any) -> float | None:
     if val is None or val == "" or val == "-":
@@ -40,6 +45,12 @@ def _safe_float(val: Any) -> float | None:
     except (TypeError, ValueError):
         return None
     return out if out == out else None
+
+
+def _data_dict(payload: dict[str, Any]) -> dict[str, Any]:
+    """Return the nested ``data`` mapping of an upstream payload, or an empty dict if it is not a mapping."""
+    data = payload.get("data")
+    return data if isinstance(data, dict) else {}
 
 
 def _parse_ts_date(raw: Any) -> date | None:
@@ -78,6 +89,17 @@ class MarketValuationProvider(BaseProvider):
         super().__init__(client=client, rate_per_sec=rate_per_sec)
 
     async def _get_json(self, url: str, headers: dict[str, str], params: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Send a rate-limited GET request and return its JSON object payload.
+
+        Returns:
+            The decoded JSON response body.
+
+        Raises:
+            RateLimitError: The upstream answers with HTTP 429.
+            httpx.HTTPError: The request fails on transport or returns a non-2xx status.
+            ProviderError: The response body is not a JSON object.
+            ValueError: The response body is not valid JSON.
+        """
         await self.limiter.acquire()
         resp = await self.client.get(url, params=params, headers=headers)
         if resp.status_code == 429:
@@ -105,7 +127,7 @@ class MarketValuationProvider(BaseProvider):
                 headers=_DJ_HEADERS,
                 params={"day": "all"},
             )
-            pe_rows = (pe_payload.get("data") or {}).get("index_eva_pe_growths") or []
+            pe_rows = _data_dict(pe_payload).get("index_eva_pe_growths") or []
             for row in pe_rows:
                 if not isinstance(row, dict):
                     continue
@@ -113,7 +135,7 @@ class MarketValuationProvider(BaseProvider):
                 pe = _safe_float(row.get("pe"))
                 if dt is not None and pe is not None and pe > 0:
                     pe_map[dt] = round(pe, 4)
-        except Exception as exc:
+        except _FETCH_ERRORS as exc:
             logger.debug("Danjuan pe_history unavailable for {}: {}", sym.standard, exc)
 
         try:
@@ -122,7 +144,7 @@ class MarketValuationProvider(BaseProvider):
                 headers=_DJ_HEADERS,
                 params={"day": "all"},
             )
-            pb_rows = (pb_payload.get("data") or {}).get("index_eva_pb_growths") or []
+            pb_rows = _data_dict(pb_payload).get("index_eva_pb_growths") or []
             for row in pb_rows:
                 if not isinstance(row, dict):
                     continue
@@ -130,7 +152,7 @@ class MarketValuationProvider(BaseProvider):
                 pb = _safe_float(row.get("pb"))
                 if dt is not None and pb is not None and pb > 0:
                     pb_map[dt] = round(pb, 4)
-        except Exception as exc:
+        except _FETCH_ERRORS as exc:
             logger.debug("Danjuan pb_history unavailable for {}: {}", sym.standard, exc)
 
         # Fetch latest summary table for dividend yield (yeild) and ROE
@@ -139,7 +161,7 @@ class MarketValuationProvider(BaseProvider):
                 "https://danjuanfunds.com/djapi/index_eva/dj",
                 headers=_DJ_HEADERS,
             )
-            eva_items = (eva_payload.get("data") or {}).get("items") or []
+            eva_items = _data_dict(eva_payload).get("items") or []
             for item in eva_items:
                 if not isinstance(item, dict):
                     continue
@@ -159,7 +181,7 @@ class MarketValuationProvider(BaseProvider):
                     pb_map.setdefault(snap_dt, round(pb, 4))
                 latest_div = (snap_dt, div_pct, roe_pct)
                 break
-        except Exception as exc:
+        except _FETCH_ERRORS as exc:
             logger.debug("Danjuan summary unavailable for {}: {}", sym.standard, exc)
 
         all_dates = sorted(set(pe_map.keys()) | set(pb_map.keys()))
@@ -196,7 +218,7 @@ class MarketValuationProvider(BaseProvider):
     ) -> list[IndexValuationDaily]:
         if sym.market.value != "SH":
             return []
-        end_dt = end_date or date.today()
+        end_dt = end_date or datetime.now(tz=_MARKET_TZ).date()
         start_dt = start_date or (end_dt - timedelta(days=365 * 5))
         url = "https://www.csindex.com.cn/csindex-home/perf/index-perf"
         params = {
@@ -241,7 +263,14 @@ class MarketValuationProvider(BaseProvider):
         start_date: date | None = None,
         end_date: date | None = None,
     ) -> list[IndexValuationDaily]:
-        """Fetch multi-year daily valuation metrics for a market index."""
+        """Fetch multi-year daily valuation metrics for a market index.
+
+        Returns:
+            Valuation records sorted by trade date; empty when every source is unavailable.
+
+        Raises:
+            UnsupportedProviderError: ``symbol`` is not a market index symbol.
+        """
         if not is_index_symbol(symbol):
             raise UnsupportedProviderError(f"Index valuation only supports market indices, got: {symbol}")
         sym = Symbol.from_any(symbol)
@@ -252,6 +281,6 @@ class MarketValuationProvider(BaseProvider):
             csi_items = await self._fetch_csindex_history(sym, start_date=start_date, end_date=end_date)
             if csi_items:
                 return csi_items
-        except Exception as exc:
+        except _FETCH_ERRORS as exc:
             logger.debug("CSIndex fallback unavailable for {}: {}", sym.standard, exc)
         return []

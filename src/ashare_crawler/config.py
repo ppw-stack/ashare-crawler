@@ -168,7 +168,15 @@ class Settings(BaseSettings):
         return result or list(ALL_ADJUST_TYPES)
 
     def parsed_market_indices(self) -> list[str]:
-        """Parse configured market index symbols, falling back to DEFAULT_MARKET_INDICES."""
+        """Parse the configured market index symbols.
+
+        Returns:
+            De-duplicated index symbols in configured order, or the built-in
+            ``DEFAULT_MARKET_INDICES`` symbols when the setting is empty.
+
+        Raises:
+            ValueError: If any configured token is not a valid market index symbol.
+        """
         raw = (self.market_indices or "").strip()
         if not raw:
             return [idx.symbol for idx in DEFAULT_MARKET_INDICES]

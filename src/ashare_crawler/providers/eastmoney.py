@@ -665,7 +665,11 @@ class EastmoneyProvider(BaseProvider):
         return ticks
 
     async def fetch_intraday(self, symbol: str) -> list[IntradayBar]:
-        """Fetch 1-minute intraday bars for a stock or market index from Eastmoney trends2."""
+        """Fetch 1-minute intraday bars for a stock or market index from Eastmoney trends2.
+
+        Raises:
+            UnsupportedProviderError: ``symbol`` is a board code, which trends2 does not serve.
+        """
         if is_board_code(symbol):
             raise UnsupportedProviderError(f"Eastmoney trends2 does not support board intraday: {symbol}")
 

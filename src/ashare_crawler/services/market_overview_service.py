@@ -270,6 +270,9 @@ class MarketOverviewService:
         now = datetime.now()
         items: list[MarketBreadthDaily] = []
         for r in raw_rows:
+            trade_dt = r.get("trade_date")
+            if trade_dt is None:
+                continue
             total_count = int(r.get("total_count") or 0)
             if total_count <= 0:
                 continue
@@ -302,7 +305,7 @@ class MarketOverviewService:
             }
             items.append(
                 MarketBreadthDaily(
-                    trade_date=r["trade_date"],
+                    trade_date=trade_dt,
                     up_count=up_count,
                     down_count=down_count,
                     flat_count=flat_count,

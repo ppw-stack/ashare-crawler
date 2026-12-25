@@ -4,8 +4,20 @@
 
 ## [Unreleased]
 
+### Added
+
+- **新增大盘指标看板**：内置 10 只核心宽基指数（上证指数、深证成指、创业板指、科创50、北证50、沪深300、上证50、
+  中证500、中证1000、中证全指），提供核心指数行情、市场宽度（涨跌家数、分板块涨跌停、11 档涨跌幅分布、
+  沪深京成交额及环比、站上 MA20/MA60 占比）、主力资金流向（日度/分时）、两融余额与指数估值分位（3Y/5Y/10Y/ALL）。
+- 新增 REST 接口 `/api/market/overview`、`/api/market/indices`、`/api/market/breadth`、
+  `/api/market/capital-flow`、`/api/market/margin`、`/api/market/valuation`，以及 `/api/sync/trigger` 的大盘同步动作。
+- 新增免 Cookie 的指数估值数据源（蛋卷为主，中证指数官网回退）。
+
 ### Changed
 
+- **大盘指标默认随定时任务自动同步**（盘中每 5 分钟、盘后全量）；可通过 `ASHARE_MARKET_SYNC_ENABLED=false` 关闭，
+  追踪的指数清单可通过 `ASHARE_MARKET_INDICES` 调整。
+- 指数 K 线与分时统一按不复权处理；东方财富实时行情按市场标识区分 `000001.SH`（上证指数）与 `000001.SZ`（平安银行）。
 - **分时数据默认数据源切换为腾讯（`tencent`）**：个股 1 分钟分时改由无 cookie 的腾讯分钟接口提供，
   `FailoverRouter` 的 `intraday` 默认优先级调整为 `tencent` → `ths`，负载均衡池仅使用 `tencent`。
   同花顺（`ths`）保留为回退来源，并继续承担板块（`ths_*`）分时。

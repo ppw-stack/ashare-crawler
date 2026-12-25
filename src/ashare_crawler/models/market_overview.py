@@ -1,6 +1,8 @@
 """Domain models for broad market indices, breadth, capital flow, margin, and index valuation."""
 
+from collections.abc import Mapping
 from datetime import date, datetime
+from types import MappingProxyType
 
 from pydantic import BaseModel, Field
 
@@ -100,9 +102,9 @@ DEFAULT_MARKET_INDICES: tuple[MarketIndexInfo, ...] = (
     ),
 )
 
-DEFAULT_INDEX_BY_SYMBOL: dict[str, MarketIndexInfo] = {
-    idx.symbol: idx for idx in DEFAULT_MARKET_INDICES
-}
+DEFAULT_INDEX_BY_SYMBOL: Mapping[str, MarketIndexInfo] = MappingProxyType(
+    {idx.symbol: idx for idx in DEFAULT_MARKET_INDICES}
+)
 
 
 class MarketBreadthDaily(BaseModel):

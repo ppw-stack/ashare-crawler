@@ -24,6 +24,7 @@ from ashare_crawler.models.market_overview import (
     MarketCapitalFlowDaily,
     MarketMarginDaily,
 )
+from ashare_crawler.providers.base import UnsupportedProviderError
 from ashare_crawler.providers.eastmoney import EastmoneyProvider
 from ashare_crawler.providers.market_valuation import MarketValuationProvider
 from ashare_crawler.services.market_overview_service import MarketOverviewService
@@ -257,6 +258,26 @@ async def test_market_valuation_provider_danjuan_and_csindex_fallback():
     assert items[-1].pb == 1.35
     assert items[-1].dividend_yield == 2.95
     assert items[-1].roe == 11.2
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_market_valuation_provider_tolerates_malformed_upstream_payloads():
+    """Non-mapping ``data`` and failing upstream endpoints degrade to an empty result instead of raising."""
+    respx.get(url__startswith="https://danjuanfunds.com/djapi/index_eva/").mock(
+        return_value=httpx.Response(200, json={"data": []}),
+    )
+    respx.get("https://www.csindex.com.cn/csindex-home/perf/index-perf").mock(
+        return_value=httpx.Response(500),
+    )
+
+    async with httpx.AsyncClient() as client:
+        provider = MarketValuationProvider(client=client, rate_per_sec=100.0)
+        items = await provider.fetch_index_valuation("000300.SH")
+
+    assert items == []
+    with pytest.raises(UnsupportedProviderError):
+        await provider.fetch_index_valuation("600519.SH")
 
 
 def test_market_overview_service_breadth_and_valuation_percentiles(tmp_path):

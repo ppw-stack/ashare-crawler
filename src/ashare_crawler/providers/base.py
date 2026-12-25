@@ -197,11 +197,19 @@ class BaseProvider:
         end_date: date | None = None,
         limit: int = 120,
     ) -> list[MarketCapitalFlowDaily]:
-        """Fetch daily broad-market main & tiered capital flow records."""
+        """Fetch daily broad-market main & tiered capital flow records.
+
+        Raises:
+            NotImplementedError: The provider does not support market capital flow data.
+        """
         raise NotImplementedError(f"{self.name} does not support fetch_market_capital_flow")
 
     async def fetch_market_capital_flow_intraday(self) -> list[MarketCapitalFlowIntraday]:
-        """Fetch current trading-day 1-minute cumulative market capital flow records."""
+        """Fetch current trading-day 1-minute cumulative market capital flow records.
+
+        Raises:
+            NotImplementedError: The provider does not support intraday market capital flow data.
+        """
         raise NotImplementedError(
             f"{self.name} does not support fetch_market_capital_flow_intraday"
         )
@@ -212,7 +220,11 @@ class BaseProvider:
         end_date: date | None = None,
         limit: int = 250,
     ) -> list[MarketMarginDaily]:
-        """Fetch daily SH+SZ margin trading & securities lending summary records."""
+        """Fetch daily SH+SZ margin trading & securities lending summary records.
+
+        Raises:
+            NotImplementedError: The provider does not support margin trading data.
+        """
         raise NotImplementedError(f"{self.name} does not support fetch_market_margin")
 
     async def fetch_index_valuation(
@@ -221,7 +233,11 @@ class BaseProvider:
         start_date: date | None = None,
         end_date: date | None = None,
     ) -> list[IndexValuationDaily]:
-        """Fetch daily PE-TTM, PB, dividend yield, and ROE records for a market index."""
+        """Fetch daily PE-TTM, PB, dividend yield, and ROE records for a market index.
+
+        Raises:
+            NotImplementedError: The provider does not support index valuation data.
+        """
         raise NotImplementedError(f"{self.name} does not support fetch_index_valuation")
 
 

@@ -49,7 +49,8 @@ def test_invalid_symbol_raises():
 
 
 def test_index_symbol_helpers():
-    # SH / SZ / BJ indices are disjoint from stock symbols
+    """Verify index symbols are recognized for SH/SZ/BJ while stocks and boards are not."""
+    # SH / SZ / BJ index codes are distinguishable from individual stock codes
     assert is_index_symbol("000001.SH")
     assert is_index_symbol("1.000001")
     assert is_index_symbol("sh000300")

@@ -33,9 +33,10 @@ def is_board_code(raw: str) -> bool:
 def is_index_symbol(raw: str) -> bool:
     """Return True if raw represents an A-share market index (`000xxx.SH`, `399xxx.SZ`, `899xxx.BJ`).
 
-    A-share index code prefixes are disjoint from individual stock prefixes within each exchange:
-    SH indices use `000xxx` (stocks use `60/68/90`), SZ indices use `399xxx` (stocks use `00/20/30`),
-    and BJ indices use `899xxx` (stocks use `43/83/87/88/92`).
+    Index codes are told apart from individual stocks by their full 3-digit prefix within each exchange,
+    not by a disjoint 2-digit prefix: SH indices use `000xxx` (stocks use `60/68/90`), SZ indices use
+    `399xxx` (stocks use `00/20/30`), and BJ indices use `899xxx` (stocks use `43/83/87/88/89/92`, so
+    `89` alone is not decisive: only `899xxx` is treated as an index).
     """
     text = raw.strip()
     if not text or is_board_code(text):

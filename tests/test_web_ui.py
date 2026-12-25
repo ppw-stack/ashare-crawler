@@ -1613,6 +1613,7 @@ def test_provider_cookie_hot_reload_modal():
 
 
 def test_market_dashboard_renders_safely_and_supports_index_sidebar():
+    """Verify the market dashboard HTML-escapes index/valuation text and the sidebar lists index entries."""
     out = _run_ui_case("market_dashboard")
     # XSS escaping on index names and valuation table
     assert "<img src=x onerror=alert(1)>" not in out["indicesHtml"]

@@ -137,6 +137,7 @@ async def test_daily_sync_only_runs_daily_period() -> None:
 
 @pytest.mark.asyncio
 async def test_daily_sync_skips_market_overview_when_disabled() -> None:
+    """Verify the post-market job does not run the market overview sync when its switch is off."""
     scheduler, sync_service, _ = _make_scheduler()
     scheduler.market_sync_enabled = False
     await scheduler._run_post_market_sync()

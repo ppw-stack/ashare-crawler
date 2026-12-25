@@ -1134,6 +1134,7 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
         range: str = Query(default="3m", pattern="^(1m|3m|6m|1y|3y)$"),
         valuation_window: str = Query(default="5y", pattern="^(3y|5y|10y|all)$"),
     ) -> dict[str, Any]:
+        """Return the unified broad-market dashboard payload."""
         return await asyncio.to_thread(
             _market_overview().get_overview,
             range_key=range,
@@ -1145,6 +1146,7 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
         q: str | None = Query(default=None, description="Search by index code or name"),
         category: str | None = Query(default=None, description="Filter by category: core or broad"),
     ) -> dict[str, Any]:
+        """Return the tracked market indices, optionally filtered by search text and category."""
         items = await asyncio.to_thread(
             _c().duckdb_store.query_market_indices,
             q=q,
@@ -1158,6 +1160,7 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
         end: date | None = Query(default=None),
         limit: int = Query(default=120, ge=1, le=2000),
     ) -> dict[str, Any]:
+        """Return stored daily market breadth records."""
         items = await asyncio.to_thread(
             _c().duckdb_store.query_market_breadth,
             start_date=start,
@@ -1179,6 +1182,11 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
         limit: int = Query(default=120, ge=1, le=1000),
         provider: str | None = Query(default=None),
     ) -> dict[str, Any]:
+        """Return broad-market main capital flow, either stored daily records or live intraday records.
+
+        Raises:
+            HTTPException: 502 when the live intraday source fails.
+        """
         if mode == "intraday":
             try:
                 intraday_items = await _c().router.execute(
@@ -1215,6 +1223,7 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
         end: date | None = Query(default=None),
         limit: int = Query(default=250, ge=1, le=2000),
     ) -> dict[str, Any]:
+        """Return stored daily SH+SZ margin trading balance records."""
         items = await asyncio.to_thread(
             _c().duckdb_store.query_market_margin,
             start_date=start,
@@ -1237,6 +1246,11 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
         symbol: str | None = Query(default=None, description="Optional index symbol, e.g. 000300.SH"),
         window: str = Query(default="5y", pattern="^(3y|5y|10y|all)$"),
     ) -> dict[str, Any]:
+        """Return the valuation percentile summary for all indices, or the detail of one index.
+
+        Raises:
+            HTTPException: 400 when ``symbol`` is malformed or is not a market index symbol.
+        """
         if symbol:
             try:
                 norm_sym = Symbol.from_any(symbol).standard
