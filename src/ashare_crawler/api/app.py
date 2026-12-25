@@ -327,6 +327,11 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
                     # Unknown errors (e.g. programming mistakes) must not be swallowed as a
                     # routine shutdown warning: log the traceback and let it surface.
                     logger.exception("Unexpected error closing ELTDX client during shutdown")
+                    # Still release the HTTP client and DuckDB file lock before surfacing it.
+                    try:
+                        await container.client.aclose()
+                    finally:
+                        container.duckdb_store.close()
                     raise
             await container.client.aclose()
             container.duckdb_store.close()

@@ -1419,6 +1419,7 @@ async def test_sync_auction_pinned_same_day_provider_refuses_historical_date(tmp
         await client.aclose()
 
 
+@pytest.mark.asyncio
 async def test_sync_auction_historical_date_without_historical_provider_fails(tmp_path):
     """With no historical-capable provider, a historical trade_date fails instead of storing same-day data."""
     from ashare_crawler.models.market import AuctionTick
@@ -1450,6 +1451,7 @@ async def test_sync_auction_historical_date_without_historical_provider_fails(tm
         await client.aclose()
 
 
+@pytest.mark.asyncio
 async def test_sync_auction_forwards_trade_date_and_skips_non_historical_fallback(tmp_path):
     """Historical sync_auction forwards trade_date to eltdx and refuses to fall back to same-day-only eastmoney."""
     from ashare_crawler.models.market import AuctionTick

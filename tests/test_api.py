@@ -82,6 +82,10 @@ def test_lifespan_eltdx_close_catches_only_expected_errors(monkeypatch, tmp_path
     with pytest.raises(TypeError, match="programming error"), TestClient(create_app()) as client:
         assert client.get("/api/health").status_code == 200
 
+    eltdx_provider.close.assert_called_once_with()
+    container.client.aclose.assert_awaited_once_with()
+    container.duckdb_store.close.assert_called_once_with()
+
 
 def test_api_endpoints_and_kline_ma(tmp_path):
     settings = Settings(
