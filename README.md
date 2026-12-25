@@ -202,7 +202,7 @@
 
 ### 监控与回滚
 
-- 日志：CSV 导入完成后输出 `portfolio_trades_imported`，附带 `imported` 与 `failed` 条数；导入过程中存储层出错时输出 `portfolio_trades_import_failed` 及完整堆栈。出于隐私考虑，日志不记录 `csv_text` 原文。
+- 日志：CSV 导入完成后输出 `portfolio_trades_imported`，附带 `imported` 与 `failed` 条数；导入过程中存储层出错时输出 `portfolio_trades_import_rolled_back` 及完整堆栈。出于隐私考虑，日志不记录 `csv_text` 原文和行内取值，被拒绝的行只记录行号与异常类型，接口返回的行级错误也固定为 `line N: invalid trade row`。
 - 监控信号：`GET /api/portfolio/overview` 的 `summary.total_equity` 应等于 `market_value` 加上 `cash`（`cash` 为负时按 0 计）；`GET /api/portfolio/trades` 不带筛选条件时，`total` 应与 `portfolio_trades` 表行数一致。
-- 失败后重跑：CSV 导入逐行写入，已通过校验的行会保留。修正错误行后重新导入即可，导入不会去重，重跑前请先删除已成功导入的记录。
+- 失败后重跑：无法解析或未通过校验的行会被跳过并在返回的 `errors` 中列出，其余行在同一事务中写入；存储出错时整批回滚，不会留下部分写入的流水。修正错误行后重新导入即可，导入不会去重，重跑前请先删除已成功导入的记录。
 - 回滚：回退镜像即可移除「个人持仓」页面与接口。`portfolio_trades` 表会保留在 DuckDB 中，旧版本代码不读取该表，不影响运行。

@@ -327,16 +327,18 @@ def test_csv_import_reports_row_errors_and_logs_them(tmp_path):
             body = resp.json()
             assert body["imported"] == 1
             assert body["failed"] == 1
-            assert body["errors"] == ["line 3: 'nope' is not a valid PortfolioTradeType"]
+            assert body["errors"] == ["line 3: invalid trade row"]
             assert len(container.duckdb_store.list_portfolio_trades()) == 1
 
             # A rejected row is logged with its line number so the failure can be traced.
-            # The log must not carry row values, which are the user's trade history.
+            # Neither the log nor the response carries row values, which are the user's trade history.
             logged = [line for line in sink.getvalue().splitlines() if "portfolio_trade_csv_row_invalid" in line]
             assert len(logged) == 1
             assert "line=3" in logged[0]
-            assert "'nope' is not a valid PortfolioTradeType" in logged[0]
+            assert "error_type=ValueError" in logged[0]
+            assert "'nope'" not in sink.getvalue()
             assert "600519" not in sink.getvalue()
+            assert "nope" not in str(body)
     finally:
         logger.remove(handler_id)
         container.duckdb_store.close()
@@ -378,5 +380,35 @@ def test_csv_import_writes_nothing_when_the_storage_layer_fails(tmp_path):
                 service.duckdb_store = store
             # The rows written before the failure were rolled back with the rest of the import.
             assert [t["trade_date"] for t in store.list_portfolio_trades()] == [date(2026, 12, 22)]
+    finally:
+        container.duckdb_store.close()
+
+
+def test_csv_import_with_no_valid_rows_reports_validation_only_and_skips_storage(tmp_path):
+    """An all-invalid CSV is a validation failure: no transaction is opened and storage is never called."""
+    container = _make_portfolio_container(tmp_path)
+    app = create_app(custom_container=container)
+    try:
+        store = container.duckdb_store
+
+        class NoWriteStore:
+            """Fail the test if the import reaches storage."""
+
+            def transaction(self):
+                raise AssertionError("an import with no valid rows must not open a transaction")
+
+            def insert_portfolio_trades(self, payloads):
+                raise AssertionError("an import with no valid rows must not insert anything")
+
+        service = container.portfolio_service
+        service.duckdb_store = NoWriteStore()  # type: ignore[assignment]
+        with TestClient(app) as client:
+            resp = client.post(
+                "/api/portfolio/trades/import",
+                json={"csv_text": "trade_date,trade_type,symbol,price,quantity\n2026-12-22,nope,,1,0\n2026-12-22,buy,,10,100\n"},
+            )
+        assert resp.status_code == 200
+        assert resp.json() == {"imported": 0, "failed": 2, "errors": ["line 2: invalid trade row", "line 3: invalid trade row"]}
+        assert store.list_portfolio_trades() == []
     finally:
         container.duckdb_store.close()

@@ -723,9 +723,10 @@ class PortfolioService:
     def import_trades_csv(self, csv_text: str) -> dict[str, Any]:
         """Parse and insert trades from a CSV string.
 
-        Rows that fail validation or parsing are skipped and reported in ``errors``;
-        storage failures abort the import and roll back every valid row, so a failed
-        import never leaves a partially written ledger.
+        Rows that fail validation or parsing are skipped and reported in ``errors`` as a line
+        number plus a fixed reason, without the row's values; storage failures abort the import
+        and roll back every valid row, so a failed import never leaves a partially written ledger.
+        An import with no valid rows writes nothing and does not open a transaction.
 
         Raises:
             PortfolioImportError: The storage layer failed while writing the validated rows.
@@ -752,18 +753,21 @@ class PortfolioService:
                 )
                 pending.append(payload)
             except (ValueError, KeyError, TypeError) as exc:
+                # Validation messages echo the rejected value (e.g. an unknown trade type or symbol),
+                # which is the user's own trade history, so neither the log nor the response carries it.
                 logger.warning(
-                    "portfolio_trade_csv_row_invalid line={} trade_type={} error={}",
+                    "portfolio_trade_csv_row_invalid line={} error_type={}",
                     idx,
-                    raw_type,
-                    exc,
+                    type(exc).__name__,
                 )
-                errors.append(f"line {idx}: {exc}")
-        imported = len(pending)
-        try:
-            with self.duckdb_store.transaction():
-                self.duckdb_store.insert_portfolio_trades(pending)
-        except Exception as exc:
-            logger.exception("portfolio_trades_import_rolled_back rows={}", len(pending))
-            raise PortfolioImportError(f"failed to store {len(pending)} trades") from exc
+                errors.append(f"line {idx}: invalid trade row")
+        imported = 0
+        if pending:
+            try:
+                with self.duckdb_store.transaction():
+                    self.duckdb_store.insert_portfolio_trades(pending)
+            except Exception as exc:
+                logger.exception("portfolio_trades_import_rolled_back rows={}", len(pending))
+                raise PortfolioImportError(f"failed to store {len(pending)} trades") from exc
+            imported = len(pending)
         return {"imported": imported, "failed": len(errors), "errors": errors[:10]}

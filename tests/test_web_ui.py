@@ -1427,6 +1427,7 @@ def test_portfolio_recent_trades_escapes_user_supplied_text():
 
 
 def test_portfolio_holdings_escapes_text_and_keeps_handlers_off_the_markup():
+    """Holdings rows and mobile cards escape stock names/symbols and never build inline handlers."""
     out = _run_ui_case("portfolio_holdings_xss")
     hostile_symbol = "600519.SH' onerror='alert(1)"
 
