@@ -5,19 +5,25 @@ from __future__ import annotations
 import csv
 import io
 from collections import defaultdict
-from datetime import date, timedelta
+from collections.abc import Mapping
+from datetime import date, datetime, timedelta, timezone
+from types import MappingProxyType
 from typing import Any
+
+from loguru import logger
 
 from ashare_crawler.models.market import AdjustType, KlinePeriod
 from ashare_crawler.models.portfolio import PortfolioTradeCreate, PortfolioTradeType
 from ashare_crawler.storage.duckdb_store import DuckDBStore
 
-_BOARD_LABELS: dict[str, str] = {
+_MARKET_TZ = timezone(timedelta(hours=8))
+
+_BOARD_LABELS: Mapping[str, str] = MappingProxyType({
     "main": "主板",
     "star": "科创板",
     "chinext": "创业板",
     "bse": "北交所",
-}
+})
 
 
 def classify_board(symbol: str) -> str:
@@ -40,6 +46,10 @@ def _round2(value: float) -> float:
 
 def _round4(value: float) -> float:
     return round(float(value), 4)
+
+
+class PortfolioImportError(Exception):
+    """The storage layer rejected a CSV import; no trades from it were written."""
 
 
 class PortfolioService:
@@ -168,7 +178,9 @@ class PortfolioService:
         if not raw_trades:
             return {"range": curve_range, "points": [], "max_drawdown_pct": 0.0, "return_pct": 0.0}
 
-        today = date.today()
+        # A-share trading dates are Beijing time; a UTC date would be a day behind
+        # for the first eight hours of each trading day.
+        today = datetime.now(tz=_MARKET_TZ).date()
         range_key = (curve_range or "ytd").lower()
         if range_key == "1m":
             start_dt = today - timedelta(days=31)
@@ -594,7 +606,7 @@ class PortfolioService:
             else:
                 filtered = [t for t in filtered if t["trade_type"] == trade_type]
 
-        today = date.today()
+        today = datetime.now(tz=_MARKET_TZ).date()
         if date_range == "30d":
             cutoff = today - timedelta(days=30)
             filtered = [t for t in filtered if t["trade_date"] >= cutoff]
@@ -665,6 +677,7 @@ class PortfolioService:
         return self.duckdb_store.update_portfolio_trade(trade_id, payload)
 
     def delete_trade(self, trade_id: int) -> bool:
+        """Delete the stored trade identified by ``trade_id`` and return whether a row was removed."""
         return self.duckdb_store.delete_portfolio_trade(trade_id)
 
     def export_trades_csv(self) -> str:
@@ -711,18 +724,19 @@ class PortfolioService:
         """Parse and insert trades from a CSV string.
 
         Rows that fail validation or parsing are skipped and reported in ``errors``;
-        storage failures abort the import so partial writes are not mistaken for row errors.
+        storage failures abort the import and roll back every valid row, so a failed
+        import never leaves a partially written ledger.
 
         Raises:
-            Exception: Any error raised by the storage layer while inserting a valid row.
+            PortfolioImportError: The storage layer failed while writing the validated rows.
         """
         cleaned = csv_text.lstrip("\ufeff")
         reader = csv.DictReader(io.StringIO(cleaned))
-        imported = 0
+        pending: list[PortfolioTradeCreate] = []
         errors: list[str] = []
         for idx, row in enumerate(reader, start=2):
+            raw_type = (row.get("trade_type") or "").strip().lower()
             try:
-                raw_type = (row.get("trade_type") or "").strip().lower()
                 raw_date = (row.get("trade_date") or "").strip()
                 raw_sync = (row.get("sync_cash") or "true").strip().lower()
                 payload = PortfolioTradeCreate(
@@ -736,8 +750,20 @@ class PortfolioService:
                     strategy_tag=(row.get("strategy_tag") or "").strip() or None,
                     note=(row.get("note") or "").strip() or None,
                 )
-                self.duckdb_store.insert_portfolio_trade(payload)
-                imported += 1
+                pending.append(payload)
             except (ValueError, KeyError, TypeError) as exc:
+                logger.warning(
+                    "portfolio_trade_csv_row_invalid line={} trade_type={} error={}",
+                    idx,
+                    raw_type,
+                    exc,
+                )
                 errors.append(f"line {idx}: {exc}")
+        imported = len(pending)
+        try:
+            with self.duckdb_store.transaction():
+                self.duckdb_store.insert_portfolio_trades(pending)
+        except Exception as exc:
+            logger.exception("portfolio_trades_import_rolled_back rows={}", len(pending))
+            raise PortfolioImportError(f"failed to store {len(pending)} trades") from exc
         return {"imported": imported, "failed": len(errors), "errors": errors[:10]}

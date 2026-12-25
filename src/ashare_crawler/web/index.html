@@ -4580,16 +4580,14 @@
         tbody.innerHTML = filtered.map(h => {
           const bm = stockBoardMeta(h.symbol, '', h.board);
           const tagHtml = bm ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-semibold ${bm.cls}">${bm.shortLabel}</span>` : '';
-          const safeSym = h.symbol.replace(/'/g, "\\'");
-          const safeName = (h.name || h.symbol).replace(/'/g, "\\'");
           return `
-            <tr class="hover:bg-surface-container-low/50 transition-colors">
+            <tr class="hover:bg-surface-container-low/50 transition-colors" data-symbol="${escapeHtml(h.symbol)}" data-name="${escapeHtml(h.name || h.symbol)}">
               <td class="py-3 px-4">
                 <div class="flex items-center gap-1.5">
-                  <button type="button" onclick="jumpToStockKline('${safeSym}', '${safeName}')" class="font-semibold text-on-surface hover:text-primary text-left">${h.name || h.symbol}</button>
+                  <button type="button" data-action="kline" class="font-semibold text-on-surface hover:text-primary text-left">${escapeHtml(h.name || h.symbol)}</button>
                   ${tagHtml}
                 </div>
-                <div class="text-[11px] font-mono text-on-surface-variant tabular-nums">${h.symbol}</div>
+                <div class="text-[11px] font-mono text-on-surface-variant tabular-nums">${escapeHtml(h.symbol)}</div>
               </td>
               <td class="py-3 px-3 text-right font-mono tabular-nums">
                 <div class="font-semibold text-on-surface">${fmtInt(h.quantity)}</div>
@@ -4614,9 +4612,9 @@
               </td>
               <td class="py-3 px-4 text-right whitespace-nowrap">
                 <div class="inline-flex items-center gap-1">
-                  <button type="button" onclick="openTradeModal({trade_type:'buy', symbol:'${safeSym}'})" class="px-2 py-1 rounded bg-up-bg text-up text-[11px] font-semibold hover:opacity-85">买</button>
-                  <button type="button" onclick="openTradeModal({trade_type:'sell', symbol:'${safeSym}'})" class="px-2 py-1 rounded bg-down-bg text-down text-[11px] font-semibold hover:opacity-85">卖</button>
-                  <button type="button" onclick="jumpToStockKline('${safeSym}', '${safeName}')" class="px-2 py-1 rounded bg-primary-fixed text-primary text-[11px] font-semibold hover:opacity-85">K线</button>
+                  <button type="button" data-action="buy" class="px-2 py-1 rounded bg-up-bg text-up text-[11px] font-semibold hover:opacity-85">买</button>
+                  <button type="button" data-action="sell" class="px-2 py-1 rounded bg-down-bg text-down text-[11px] font-semibold hover:opacity-85">卖</button>
+                  <button type="button" data-action="kline" class="px-2 py-1 rounded bg-primary-fixed text-primary text-[11px] font-semibold hover:opacity-85">K线</button>
                 </div>
               </td>
             </tr>`;
@@ -4627,17 +4625,15 @@
         mobileList.innerHTML = filtered.map(h => {
           const bm = stockBoardMeta(h.symbol, '', h.board);
           const tagHtml = bm ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-semibold ${bm.cls}">${bm.shortLabel}</span>` : '';
-          const safeSym = h.symbol.replace(/'/g, "\\'");
-          const safeName = (h.name || h.symbol).replace(/'/g, "\\'");
           return `
-            <div class="pt-3 first:pt-0 space-y-2.5">
+            <div class="pt-3 first:pt-0 space-y-2.5" data-symbol="${escapeHtml(h.symbol)}" data-name="${escapeHtml(h.name || h.symbol)}">
               <div class="flex items-start justify-between gap-2">
                 <div>
                   <div class="flex items-center gap-1.5">
-                    <span class="text-[15px] font-bold text-on-surface">${h.name || h.symbol}</span>
+                    <span class="text-[15px] font-bold text-on-surface">${escapeHtml(h.name || h.symbol)}</span>
                     ${tagHtml}
                   </div>
-                  <div class="text-[11px] font-mono text-on-surface-variant">${h.symbol}</div>
+                  <div class="text-[11px] font-mono text-on-surface-variant">${escapeHtml(h.symbol)}</div>
                 </div>
                 <div class="text-right font-mono tabular-nums">
                   <div class="text-[15px] font-bold ${pnlColorCls(h.pct_change)}">${fmtNum(h.current_price)}</div>
@@ -4665,9 +4661,9 @@
                   <div class="w-16 h-1.5 rounded-full bg-surface-container-low overflow-hidden"><div class="h-full bg-primary-container" style="width:${Math.min(100, h.position_pct)}%"></div></div>
                 </div>
                 <div class="flex items-center gap-1.5">
-                  <button type="button" onclick="openTradeModal({trade_type:'buy', symbol:'${safeSym}'})" class="px-3 py-1 rounded-lg bg-up-bg text-up text-[12px] font-semibold">买</button>
-                  <button type="button" onclick="openTradeModal({trade_type:'sell', symbol:'${safeSym}'})" class="px-3 py-1 rounded-lg bg-down-bg text-down text-[12px] font-semibold">卖</button>
-                  <button type="button" onclick="jumpToStockKline('${safeSym}', '${safeName}')" class="px-3 py-1 rounded-lg bg-primary-fixed text-primary text-[12px] font-semibold">K线 ›</button>
+                  <button type="button" data-action="buy" class="px-3 py-1 rounded-lg bg-up-bg text-up text-[12px] font-semibold">买</button>
+                  <button type="button" data-action="sell" class="px-3 py-1 rounded-lg bg-down-bg text-down text-[12px] font-semibold">卖</button>
+                  <button type="button" data-action="kline" class="px-3 py-1 rounded-lg bg-primary-fixed text-primary text-[12px] font-semibold">K线 ›</button>
                 </div>
               </div>
             </div>`;
@@ -4737,7 +4733,7 @@
           <div class="flex items-center justify-between text-[12px] gap-2">
             <span class="flex items-center gap-1.5 min-w-0">
               <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${color}"></span>
-              <span class="truncate text-on-surface">${item.name}</span>
+              <span class="truncate text-on-surface">${escapeHtml(item.name)}</span>
             </span>
             <span class="font-mono font-semibold tabular-nums text-on-surface shrink-0">${Number(item.pct).toFixed(1)}%</span>
           </div>`;
@@ -4817,15 +4813,37 @@
       };
       list.innerHTML = alerts.map(a => `
         <div class="p-2.5 rounded-lg border border-outline-variant/60 border-l-4 ${borderMap[a.level] || borderMap.link}">
-          <div class="font-semibold text-on-surface">${a.title}</div>
-          <div class="text-[11px] text-on-surface-variant mt-0.5">${a.detail}</div>
+          <div class="font-semibold text-on-surface">${escapeHtml(a.title)}</div>
+          <div class="text-[11px] text-on-surface-variant mt-0.5">${escapeHtml(a.detail)}</div>
         </div>`).join('');
+    }
+
+    // Holding rows carry data-* attributes instead of inline onclick handlers, so a
+    // crafted stock name or symbol can never be parsed as markup or script.
+    function handlePortfolioHoldingsClick(event) {
+      const button = event.target.closest('button[data-action]');
+      if (!button) return;
+      const row = button.closest('[data-symbol]');
+      if (!row) return;
+      const { action } = button.dataset;
+      const symbol = row.dataset.symbol;
+      if (action === 'buy' || action === 'sell') {
+        openTradeModal({ trade_type: action, symbol });
+      } else if (action === 'kline') {
+        jumpToStockKline(symbol, row.dataset.name);
+      }
     }
 
     function jumpToStockKline(symbol, name) {
       switchPage('kline');
       selectSymbol(symbol, { symbol, name: name || symbol });
     }
+
+    // Quick actions in the holdings table and mobile cards share one delegated
+    // listener on the page, so re-rendered rows need no per-row handlers.
+    ['pf-holdings-tbody', 'pf-holdings-mobile'].forEach(id => {
+      document.getElementById(id)?.addEventListener('click', handlePortfolioHoldingsClick);
+    });
 
     // ---------- Trade Modal (+ 记一笔交易) ----------
     function openTradeModal(preset = {}) {
@@ -4956,9 +4974,9 @@
             return;
           }
           dd.innerHTML = items.map(s => `
-            <button type="button" onclick="pickTradeSymbol('${s.symbol}', '${(s.name || '').replace(/'/g, "\\'")}', ${s.latest_close || 0})"
+            <button type="button" data-symbol="${escapeHtml(s.symbol)}" data-name="${escapeHtml(s.name || '')}" data-latest-close="${Number(s.latest_close) || 0}"
               class="w-full px-3 py-2 text-left hover:bg-surface-container-low flex items-center justify-between text-[12px]">
-              <span><strong class="text-on-surface">${s.name}</strong> <span class="font-mono text-on-surface-variant ml-1">${s.symbol}</span></span>
+              <span><strong class="text-on-surface">${escapeHtml(s.name)}</strong> <span class="font-mono text-on-surface-variant ml-1">${escapeHtml(s.symbol)}</span></span>
               <span class="font-mono tabular-nums ${pnlColorCls(s.latest_pct_change)}">${s.latest_close ? fmtNum(s.latest_close) : '--'}</span>
             </button>`).join('');
           dd.classList.remove('hidden');
@@ -4974,6 +4992,10 @@
       if (latestClose > 0) state.portfolio.modalLivePrice = latestClose;
       syncTradeModalSymbolContext(symbol);
     }
+    document.getElementById('tm-symbol-dropdown')?.addEventListener('click', event => {
+      const button = event.target.closest('button[data-symbol]');
+      if (button) pickTradeSymbol(button.dataset.symbol, button.dataset.name, Number(button.dataset.latestClose));
+    });
 
     function fillTradeModalLivePrice() {
       if (state.portfolio.modalLivePrice) {

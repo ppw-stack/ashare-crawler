@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from ashare_crawler.api.app import build_container, create_app
 from ashare_crawler.config import Settings
 from ashare_crawler.models.market import AdjustType, KlineBar, KlinePeriod, StockInfo
+from ashare_crawler.services.portfolio_service import PortfolioImportError
 
 
 def _make_portfolio_container(tmp_path):
@@ -306,9 +307,16 @@ def test_trades_endpoint_rejects_unknown_trade_type(tmp_path):
         container.duckdb_store.close()
 
 
-def test_csv_import_reports_row_errors_and_lets_storage_errors_propagate(tmp_path):
+def test_csv_import_reports_row_errors_and_logs_them(tmp_path):
+    from io import StringIO
+
+    from loguru import logger
+
     container = _make_portfolio_container(tmp_path)
     app = create_app(custom_container=container)
+    sink = StringIO()
+    # The row-level warning is emitted through loguru, which caplog does not capture.
+    handler_id = logger.add(sink, format="{message}")
     try:
         with TestClient(app) as client:
             resp = client.post(
@@ -320,14 +328,55 @@ def test_csv_import_reports_row_errors_and_lets_storage_errors_propagate(tmp_pat
             assert body["imported"] == 1
             assert body["failed"] == 1
             assert body["errors"] == ["line 3: 'nope' is not a valid PortfolioTradeType"]
+            assert len(container.duckdb_store.list_portfolio_trades()) == 1
 
-            # A storage failure is not a row-level error: it must surface instead of being
-            # reported in ``errors``.
-            container.duckdb_store.close()
-            with pytest.raises(Exception, match="Connection already closed"):
-                client.post(
-                    "/api/portfolio/trades/import",
-                    json={"csv_text": "trade_date,trade_type,symbol,price,quantity\n2026-12-22,buy,600519,10,100\n"},
-                )
+            # A rejected row is logged with its line number so the failure can be traced.
+            # The log must not carry row values, which are the user's trade history.
+            logged = [line for line in sink.getvalue().splitlines() if "portfolio_trade_csv_row_invalid" in line]
+            assert len(logged) == 1
+            assert "line=3" in logged[0]
+            assert "'nope' is not a valid PortfolioTradeType" in logged[0]
+            assert "600519" not in sink.getvalue()
+    finally:
+        logger.remove(handler_id)
+        container.duckdb_store.close()
+
+
+def test_csv_import_writes_nothing_when_the_storage_layer_fails(tmp_path):
+    container = _make_portfolio_container(tmp_path)
+    app = create_app(custom_container=container)
+    try:
+        store = container.duckdb_store
+        with TestClient(app) as client:
+            first = client.post(
+                "/api/portfolio/trades/import",
+                json={"csv_text": "trade_date,trade_type,symbol,price,quantity\n2026-12-22,buy,600519,10,100\n"},
+            )
+            assert first.json()["imported"] == 1
+
+            class FailingStore:
+                """Write the first row, then fail, as a real storage error would mid-batch."""
+
+                def transaction(self):
+                    return store.transaction()
+
+                def insert_portfolio_trades(self, payloads):
+                    store.insert_portfolio_trade(payloads[0])
+                    raise RuntimeError("disk full")
+
+            # The app binds the service to its store at startup, so swap the store on that instance.
+            service = container.portfolio_service
+            service.duckdb_store = FailingStore()
+            try:
+                with pytest.raises(PortfolioImportError, match="failed to store 2 trades") as exc_info:
+                    client.post(
+                        "/api/portfolio/trades/import",
+                        json={"csv_text": "trade_date,trade_type,symbol,price,quantity\n2026-12-23,buy,600519,11,100\n2026-12-24,buy,600519,12,100\n"},
+                    )
+                assert isinstance(exc_info.value.__cause__, RuntimeError)
+            finally:
+                service.duckdb_store = store
+            # The rows written before the failure were rolled back with the rest of the import.
+            assert [t["trade_date"] for t in store.list_portfolio_trades()] == [date(2026, 12, 22)]
     finally:
         container.duckdb_store.close()

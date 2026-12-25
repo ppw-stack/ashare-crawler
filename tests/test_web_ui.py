@@ -994,6 +994,56 @@ if (testCase === 'sidebar_fallback') {
   const recent = getEl('pf-recent-trades-tbody').innerHTML;
 
   console.log(JSON.stringify({ recent }));
+} else if (testCase === 'portfolio_holdings_xss') {
+  const hostile = {
+    symbol: "600519.SH' onerror='alert(1)",
+    name: '<img src=x onerror=alert(2)>',
+    board: 'main',
+    quantity: 100,
+    available_quantity: 100,
+    current_price: 10,
+    pct_change: 1.5,
+    avg_cost: 9,
+    market_value: 1000,
+    position_pct: 12.3,
+    today_pnl: 5,
+    unrealized_pnl: 100,
+    unrealized_pnl_pct: 11.1,
+  };
+  ctx.__hostileHoldings = [hostile];
+  vm.runInContext(
+    'state.portfolio.overview = { holdings: __hostileHoldings }; state.portfolio.boardFilter = "all"; renderPortfolioHoldings()',
+    ctx,
+  );
+  const desktop = getEl('pf-holdings-tbody').innerHTML;
+  const mobile = getEl('pf-holdings-mobile').innerHTML;
+
+  // The harness has no real DOM, so read the row's data-* values back out of the rendered
+  // markup (as a browser would) and build the fake click event inside the context.
+  const decode = (s) => s
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+  const desktopHtml = getEl('pf-holdings-tbody').innerHTML;
+  const rowMatch = /<tr class="[^"]*" data-symbol="([^"]*)" data-name="([^"]*)">([\s\S]*?)<\/tr>/.exec(desktopHtml);
+  const symbol = decode(rowMatch[1]);
+  const name = decode(rowMatch[2]);
+  const actions = [...rowMatch[3].matchAll(/<button type="button" data-action="([a-z]+)"([^>]*)>/g)]
+    .map(b => ({ action: b[1], isHeader: b[2].includes('text-left') }));
+  const fired = [];
+  for (const { action } of actions) {
+    vm.runInContext(
+      'var __fired = [];'
+      + 'var openTradeModal = (preset) => __fired.push({ type: preset.trade_type, sym: preset.symbol, name: preset.name });'
+      + 'var jumpToStockKline = (sym, nm) => __fired.push({ type: "kline", sym, name: nm });'
+      + 'var __action = ' + JSON.stringify(action) + ', __symbol = ' + JSON.stringify(symbol) + ', __name = ' + JSON.stringify(name) + ';'
+      + 'var __row = { dataset: { symbol: __symbol, name: __name } };'
+      + 'var __button = { dataset: { action: __action }, closest: (sel) => (sel === "[data-symbol]" ? __row : null) };'
+      + 'handlePortfolioHoldingsClick({ target: { closest: (sel) => (sel === "button[data-action]" ? __button : null) } });',
+      ctx,
+    );
+    fired.push(vm.runInContext('__fired[0]', ctx));
+  }
+
+  console.log(JSON.stringify({ desktop, mobile, fired, buttonCount: actions.length, hasOnclick: /onclick=/.test(desktopHtml + mobile) }));
 } else {
   throw new Error('Unknown testCase: ' + testCase);
 }
@@ -1374,3 +1424,28 @@ def test_portfolio_recent_trades_escapes_user_supplied_text():
     assert "&lt;script&gt;alert(2)&lt;/script&gt;" in html
     # The title attribute stays intact: its quotes are escaped rather than stripped.
     assert 'title="&quot;&gt;&lt;img src=x onerror=alert(3)&gt;"' in html
+
+
+def test_portfolio_holdings_escapes_text_and_keeps_handlers_off_the_markup():
+    out = _run_ui_case("portfolio_holdings_xss")
+    hostile_symbol = "600519.SH' onerror='alert(1)"
+
+    for markup in (out["desktop"], out["mobile"]):
+        # Raw text is escaped wherever it is rendered, as text and as an attribute value.
+        assert "<img src=x onerror=alert(2)>" not in markup
+        assert "&lt;img src=x onerror=alert(2)&gt;" in markup
+        assert "onerror='alert(1)" not in markup
+        assert "onerror=&#39;alert(1)" in markup
+        # No row value is ever interpolated into an inline handler.
+        assert "onclick=" not in markup
+    assert out["hasOnclick"] is False
+
+    # Four buttons per desktop row (buy, sell, kline, and the name in the header cell), and
+    # each action fires with the exact values read back from data-* attributes.
+    assert out["buttonCount"] == 4
+    assert sorted(out["fired"], key=lambda f: f["type"]) == [
+        {"type": "buy", "sym": hostile_symbol},
+        {"type": "kline", "sym": hostile_symbol, "name": "<img src=x onerror=alert(2)>"},
+        {"type": "kline", "sym": hostile_symbol, "name": "<img src=x onerror=alert(2)>"},
+        {"type": "sell", "sym": hostile_symbol},
+    ]

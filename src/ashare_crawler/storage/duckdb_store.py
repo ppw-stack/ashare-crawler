@@ -1646,6 +1646,41 @@ class DuckDBStore:
             )
             return next_id
 
+    def insert_portfolio_trades(self, payloads: list[Any]) -> list[int]:
+        """Insert portfolio trade rows with sequential IDs in one batch and return the IDs."""
+        if not payloads:
+            return []
+        now = datetime.now()
+        with self._lock:
+            next_id = self._scalar_int("SELECT COALESCE(MAX(id), 0) + 1 FROM portfolio_trades")
+            ids = list(range(next_id, next_id + len(payloads)))
+            self._conn.executemany(
+                """
+                INSERT INTO portfolio_trades (
+                    id, trade_type, symbol, trade_date, price, quantity,
+                    fee, sync_cash, strategy_tag, note, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    [
+                        row_id,
+                        str(payload.trade_type.value),
+                        payload.symbol,
+                        payload.trade_date,
+                        float(payload.price),
+                        float(payload.quantity),
+                        float(payload.fee),
+                        bool(payload.sync_cash),
+                        payload.strategy_tag,
+                        payload.note,
+                        now,
+                        now,
+                    ]
+                    for row_id, payload in zip(ids, payloads, strict=True)
+                ],
+            )
+            return ids
+
     def update_portfolio_trade(self, trade_id: int, payload: Any) -> bool:
         """Update an existing portfolio trade row by ID; return True if found."""
         now = datetime.now()
