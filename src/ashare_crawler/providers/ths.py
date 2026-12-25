@@ -27,6 +27,7 @@ from ashare_crawler.providers.base import (
     ProviderError,
     UnsupportedProviderError,
 )
+from ashare_crawler.providers.cookie_store import CookieStore, extract_cookie_keys, mask_cookie
 
 _CONCEPT_BOARD_RE = re.compile(
     r'href="https?://q\.10jqka\.com\.cn/gn/detail/code/(\d+)/"[^>]*>([^<]+)</a>',
@@ -234,15 +235,54 @@ class THSProvider(BaseProvider):
         self,
         client: AsyncHttpClient,
         cookie: str | None = None,
+        cookie_store: CookieStore | None = None,
         rate_per_sec: float = 4.0,
         max_retries: int = _DEFAULT_MAX_RETRIES,
         retry_backoff: float = _DEFAULT_RETRY_BACKOFF,
     ) -> None:
         super().__init__(client=client, rate_per_sec=rate_per_sec)
-        self.cookie = cookie
+        self._cookie_store = cookie_store
+        self._cookie = cookie
         self.max_retries = max(0, max_retries)
         self.retry_backoff = max(0.0, retry_backoff)
         self._clid_cache: dict[str, str] = {}
+
+    @property
+    def cookie(self) -> str | None:
+        if self._cookie_store is not None:
+            return self._cookie_store.get_cookie()
+        return self._cookie
+
+    @cookie.setter
+    def cookie(self, value: str | None) -> None:
+        if self._cookie_store is not None:
+            if value and value.strip():
+                self._cookie_store.set_cookie(value, persist=False)
+            else:
+                self._cookie_store.clear_cookie(remove_file=False)
+        else:
+            self._cookie = value
+
+    def reload_cookie(self) -> bool:
+        if self._cookie_store is not None:
+            return self._cookie_store.reload_if_changed()
+        return False
+
+    def get_cookie_status(self) -> dict[str, Any]:
+        if self._cookie_store is not None:
+            return self._cookie_store.get_status()
+        raw = self._cookie
+        return {
+            "provider": self.name,
+            "configured": bool(raw),
+            "source": "runtime" if raw else "none",
+            "length": len(raw) if raw else 0,
+            "keys": extract_cookie_keys(raw),
+            "masked": mask_cookie(raw),
+            "updated_at": None,
+            "file_path": None,
+            "file_exists": False,
+        }
 
     def _headers(self) -> dict[str, str]:
         headers = {
@@ -252,8 +292,9 @@ class THSProvider(BaseProvider):
             ),
             "Referer": "https://q.10jqka.com.cn/",
         }
-        if self.cookie:
-            headers["Cookie"] = self.cookie
+        active_cookie = self.cookie
+        if active_cookie:
+            headers["Cookie"] = active_cookie
         return headers
 
     async def _get(self, url: str) -> httpx.Response:

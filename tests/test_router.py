@@ -324,3 +324,58 @@ async def test_router_circuit_breaker_backoff_does_not_overflow():
 
         assert router.health["eastmoney"].breaker_trips == 2001
         assert router.health["eastmoney"].is_open is True
+
+
+@pytest.mark.asyncio
+async def test_router_reset_and_cookie_file_hot_reload_revives_auth_blocked_provider(tmp_path):
+    from ashare_crawler.providers.base import AuthRequiredError
+    from ashare_crawler.providers.cookie_store import CookieStore
+
+    cookie_file = tmp_path / "ths_cookie.txt"
+    store = CookieStore("ths", env_cookie="v=expired", file_path=cookie_file)
+
+    class _CookieTHSProvider(BaseProvider):
+        name = "ths"
+        capabilities = ProviderCapabilities(boards=True)
+
+        def __init__(self, client: httpx.AsyncClient) -> None:
+            super().__init__(client=client)
+
+        def reload_cookie(self) -> bool:
+            return store.reload_if_changed()
+
+        def get_cookie_status(self):
+            return store.get_status()
+
+        async def fetch_boards(self, board_type=None):
+            if store.get_cookie() != "v=fresh":
+                raise AuthRequiredError("THS blocked request (403)")
+            return []
+
+    async with httpx.AsyncClient() as client:
+        provider = _CookieTHSProvider(client=client)
+        router = FailoverRouter(providers={"ths": provider}, priorities={"boards": ["ths"]})
+        store.set_on_change(router.reset_provider)
+
+        # First call fails with 403 -> auth_blocked & open_cooldown
+        with pytest.raises(ProviderError):
+            await router.execute("boards", lambda p: p.fetch_boards())
+
+        assert router.health["ths"].is_open is True
+        assert router.health["ths"].auth_blocked is True
+        status_before = router.get_status()[0]
+        assert status_before["auth_blocked"] is True
+        assert status_before["cookie"]["configured"] is True
+
+        # Writing a fresh cookie file immediately revives the provider on get_status / execute
+        cookie_file.write_text("v=fresh\n", encoding="utf-8")
+        status_after = router.get_status()[0]
+        assert status_after["state"] == "healthy"
+        assert status_after["auth_blocked"] is False
+        assert status_after["cookie"]["source"] == "file"
+
+        res = await router.execute("boards", lambda p: p.fetch_boards())
+        assert res == []
+        assert router.health["ths"].is_open is False
+        assert router.health["ths"].auth_blocked is False
+

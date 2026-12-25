@@ -11,6 +11,12 @@ from ashare_crawler.providers.base import (
     TokenBucketRateLimiter,
     UnsupportedProviderError,
 )
+from ashare_crawler.providers.cookie_store import (
+    CookieStore,
+    extract_cookie_keys,
+    mask_cookie,
+    normalize_cookie,
+)
 from ashare_crawler.providers.eastmoney import EastmoneyProvider
 from ashare_crawler.providers.exchange import ExchangeProvider
 from ashare_crawler.providers.proxy_pool import (
@@ -30,6 +36,7 @@ __all__ = [
     "BaoStockProvider",
     "BaseProvider",
     "ClashSubscriptionManager",
+    "CookieStore",
     "EastmoneyProvider",
     "ExchangeProvider",
     "FailoverRouter",
@@ -43,5 +50,8 @@ __all__ = [
     "TokenBucketRateLimiter",
     "UnsupportedProviderError",
     "XueqiuProvider",
+    "extract_cookie_keys",
+    "mask_cookie",
     "mask_proxy_url",
+    "normalize_cookie",
 ]

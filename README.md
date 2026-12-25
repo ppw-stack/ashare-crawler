@@ -206,3 +206,22 @@
 - 监控信号：`GET /api/portfolio/overview` 的 `summary.total_equity` 应等于 `market_value` 加上 `cash`（`cash` 为负时按 0 计）；`GET /api/portfolio/trades` 不带筛选条件时，`total` 应与 `portfolio_trades` 表行数一致。
 - 失败后重跑：无法解析或未通过校验的行会被跳过并在返回的 `errors` 中列出，其余行在同一事务中写入；存储出错时整批回滚，不会留下部分写入的流水。修正错误行后重新导入即可，导入不会去重，重跑前请先删除已成功导入的记录。
 - 回滚：回退镜像即可移除「个人持仓」页面与接口。`portfolio_trades` 表会保留在 DuckDB 中，旧版本代码不读取该表，不影响运行。
+
+## 数据源 Cookie 热更新（同花顺 / 雪球）
+
+支持在不重启服务的情况下热更新 `ths`（同花顺）与 `xueqiu`（雪球）的 Cookie，并自动解除对应数据源的熔断冷却状态。
+
+### 更新方式
+
+1. **Web 控制台**：在「数据源健康与主备熔断状态」卡片中点击同花顺或雪球行的 **「更新 Cookie」**，粘贴浏览器请求头中的 Cookie（支持自动去除 `Cookie:` 前缀），提交后立即生效并默认持久化到磁盘。
+2. **HTTP 接口**：
+   - `GET /api/providers/{provider}/cookie`：查询脱敏后的 Cookie 状态（来源、键名、长度、更新时间、热加载文件路径）与数据源熔断状态，不返回 Cookie 明文。
+   - `POST /api/providers/{provider}/cookie`：提交 `{"cookie": "v=...", "persist": true, "reset_breaker": true}` 热更新 Cookie（`provider` 支持 `ths`、`xueqiu`）。
+   - `DELETE /api/providers/{provider}/cookie`：清除内存与磁盘中的 Cookie（可选 `?remove_file=false` 仅清除内存）。
+3. **本地文件热加载**：直接更新持久化文件（默认 `${ASHARE_DATA_DIR}/ths_cookie.txt` / `${ASHARE_DATA_DIR}/xueqiu_cookie.txt`，可通过 `ASHARE_THS_COOKIE_FILE` / `ASHARE_XUEQIU_COOKIE_FILE` 覆盖），服务会在下一次请求或状态查询时自动感知文件变更、热加载新 Cookie 并重置熔断冷却。
+
+### 优先级与安全
+
+- 加载优先级：运行时更新 / 持久化文件 > 环境变量（`ASHARE_THS_COOKIE` / `ASHARE_XUEQIU_COOKIE`）。
+- 磁盘文件以原子替换方式写入并设置权限为 `0600`；接口返回值与日志仅输出脱敏键名与长度，不打印 Cookie 明文。
+

@@ -64,7 +64,9 @@ class Settings(BaseSettings):
     clash_health_check_url: str = "https://www.gstatic.com/generate_204"
 
     xueqiu_cookie: str | None = None
+    xueqiu_cookie_file: Path | None = None
     ths_cookie: str | None = None
+    ths_cookie_file: Path | None = None
 
     scheduler_enabled: bool = True
     post_market_intraday_enabled: bool = True

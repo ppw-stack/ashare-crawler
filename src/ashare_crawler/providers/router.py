@@ -51,6 +51,7 @@ class ProviderHealth:
         return {
             "name": self.name,
             "state": "open_cooldown" if self.is_open else "healthy",
+            "auth_blocked": self.auth_blocked,
             "cooldown_remaining_sec": round(remaining, 1),
             "total_requests": self.total_requests,
             "success_count": self.success_count,
@@ -104,10 +105,25 @@ class FailoverRouter:
             name: ProviderHealth(name=name) for name in providers
         }
 
+    def reset_provider(self, name: str) -> bool:
+        """Clear cooldown and auth-block state for a provider (e.g. after cookie hot-reload)."""
+        stat = self.health.get(name)
+        if stat is None:
+            return False
+        stat.cooldown_until = 0.0
+        stat.auth_blocked = False
+        stat.consecutive_failures = 0
+        stat.breaker_trips = 0
+        stat.last_error = None
+        logger.info(f"Reset circuit breaker health for provider {name}")
+        return True
+
     def get_status(self) -> list[dict[str, Any]]:
         """Return health status of all registered providers."""
-        return [
-            {
+        items: list[dict[str, Any]] = []
+        for name, p in self.providers.items():
+            p.reload_cookie()
+            entry: dict[str, Any] = {
                 **self.health[name].to_dict(),
                 "capabilities": {
                     "stock_list": p.capabilities.stock_list,
@@ -121,8 +137,11 @@ class FailoverRouter:
                     "auction": p.capabilities.auction,
                 },
             }
-            for name, p in self.providers.items()
-        ]
+            cookie_status = p.get_cookie_status()
+            if cookie_status is not None:
+                entry["cookie"] = cookie_status
+            items.append(entry)
+        return items
 
     async def execute(
         self,
@@ -161,6 +180,10 @@ class FailoverRouter:
         ]
         if not candidates:
             raise ProviderError(f"No provider registered for capability: {capability}")
+
+        # Reload cookie files before checking cooldown so a fresh file immediately revives a provider.
+        for name in candidates:
+            self.providers[name].reload_cookie()
 
         # Prefer healthy providers first; fall back to cooling-down ones if all healthy fail
         healthy = [name for name in candidates if not self.health[name].is_open]

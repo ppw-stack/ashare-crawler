@@ -3,7 +3,7 @@
 import asyncio
 import math
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -24,6 +24,7 @@ from ashare_crawler.providers import (
     AsyncHttpClient,
     BaoStockProvider,
     ClashSubscriptionManager,
+    CookieStore,
     EastmoneyProvider,
     ExchangeProvider,
     FailoverRouter,
@@ -67,6 +68,13 @@ class AppContainer:
     sync_service: SyncService
     scheduler: SyncScheduler
     portfolio_service: PortfolioService | None = None
+    cookie_stores: dict[str, CookieStore] = field(default_factory=dict)
+
+
+class ProviderCookieUpdateRequest(BaseModel):
+    cookie: str = Field(..., min_length=1, description="Cookie header value (optional 'Cookie:' prefix accepted)")
+    persist: bool = Field(default=True, description="Persist cookie to disk so it survives restarts")
+    reset_breaker: bool = Field(default=True, description="Reset provider circuit-breaker cooldown immediately")
 
 
 class PortfolioCsvImportRequest(BaseModel):
@@ -155,6 +163,21 @@ def build_container(settings: Settings) -> AppContainer:
             return proxy_pool
         return client
 
+    ths_cookie_store = CookieStore(
+        "ths",
+        env_cookie=settings.ths_cookie,
+        file_path=settings.ths_cookie_file or (settings.data_dir / "ths_cookie.txt"),
+    )
+    xueqiu_cookie_store = CookieStore(
+        "xueqiu",
+        env_cookie=settings.xueqiu_cookie,
+        file_path=settings.xueqiu_cookie_file or (settings.data_dir / "xueqiu_cookie.txt"),
+    )
+    cookie_stores = {
+        "ths": ths_cookie_store,
+        "xueqiu": xueqiu_cookie_store,
+    }
+
     providers = {
         "eastmoney": EastmoneyProvider(
             client=_client_for("eastmoney"),
@@ -174,12 +197,12 @@ def build_container(settings: Settings) -> AppContainer:
         ),
         "xueqiu": XueqiuProvider(
             client=_client_for("xueqiu"),
-            cookie=settings.xueqiu_cookie,
+            cookie_store=xueqiu_cookie_store,
             rate_per_sec=min(settings.default_rate_limit, 2.0),
         ),
         "ths": THSProvider(
             client=_client_for("ths"),
-            cookie=settings.ths_cookie,
+            cookie_store=ths_cookie_store,
             rate_per_sec=min(settings.default_rate_limit, 2.0),
         ),
         "baostock": BaoStockProvider(
@@ -196,6 +219,8 @@ def build_container(settings: Settings) -> AppContainer:
         providers=providers,
         load_balance_enabled=settings.load_balance_enabled,
     )
+    for store in cookie_stores.values():
+        store.set_on_change(router.reset_provider)
     parquet_store = ParquetStore(settings.parquet_dir)
     duckdb_store = DuckDBStore(settings.duckdb_path, parquet_store)
     sync_service = SyncService(
@@ -235,6 +260,7 @@ def build_container(settings: Settings) -> AppContainer:
         sync_service=sync_service,
         scheduler=scheduler,
         portfolio_service=portfolio_service,
+        cookie_stores=cookie_stores,
     )
 
 
@@ -300,6 +326,64 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
     @api.get("/api/providers/status")
     def providers_status() -> dict[str, Any]:
         return {"providers": _c().router.get_status()}
+
+    def _get_cookie_store(provider: str) -> CookieStore:
+        key = provider.strip().lower()
+        store = _c().cookie_stores.get(key)
+        if store is None:
+            supported = ", ".join(sorted(_c().cookie_stores.keys())) or "none"
+            raise HTTPException(
+                status_code=404,
+                detail=f"Provider {provider!r} does not support cookie hot-reload (supported: {supported})",
+            )
+        return store
+
+    @api.get("/api/providers/{provider}/cookie")
+    def get_provider_cookie_status(provider: str) -> dict[str, Any]:
+        key = provider.strip().lower()
+        store = _get_cookie_store(key)
+        cookie_status = store.get_status()
+        health = _c().router.health.get(key)
+        return {
+            "cookie": cookie_status,
+            "provider_health": health.to_dict() if health is not None else None,
+        }
+
+    @api.post("/api/providers/{provider}/cookie")
+    def update_provider_cookie(provider: str, req: ProviderCookieUpdateRequest) -> dict[str, Any]:
+        key = provider.strip().lower()
+        store = _get_cookie_store(key)
+        try:
+            cookie_status = store.set_cookie(
+                req.cookie,
+                persist=req.persist,
+                notify=req.reset_breaker,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"Failed to persist cookie: {exc}") from exc
+        health = _c().router.health.get(key)
+        return {
+            "status": "updated",
+            "cookie": cookie_status,
+            "provider_health": health.to_dict() if health is not None else None,
+        }
+
+    @api.delete("/api/providers/{provider}/cookie")
+    def clear_provider_cookie(
+        provider: str,
+        remove_file: bool = Query(default=True, description="Also delete the persisted cookie file"),
+    ) -> dict[str, Any]:
+        key = provider.strip().lower()
+        store = _get_cookie_store(key)
+        cookie_status = store.clear_cookie(remove_file=remove_file)
+        health = _c().router.health.get(key)
+        return {
+            "status": "cleared",
+            "cookie": cookie_status,
+            "provider_health": health.to_dict() if health is not None else None,
+        }
 
     @api.get("/api/proxy/status")
     def proxy_status() -> dict[str, Any]:
