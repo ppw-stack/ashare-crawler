@@ -1,5 +1,6 @@
 import asyncio
 import io
+import json
 import zipfile
 from datetime import date, timedelta
 from unittest.mock import patch
@@ -1839,3 +1840,48 @@ async def test_eastmoney_and_exchange_fetch_stock_list_filters_delisted():
             ex = ExchangeProvider(client=client, rate_per_sec=100.0)
             ex_stocks = await ex.fetch_stock_list()
             assert [s.symbol for s in ex_stocks] == ["600000.SH", "600053.SH", "000001.SZ"]
+
+
+async def test_ths_clid_cache_write_is_coalesced(tmp_path, monkeypatch):
+    """A burst of concept resolutions shares one cache write instead of one write each."""
+    cache_path = tmp_path / "ths_clid_cache.json"
+    calls = 0
+    real_save = THSProvider._save_clid_cache
+
+    def counting_save(self):
+        nonlocal calls
+        calls += 1
+        real_save(self)
+
+    monkeypatch.setattr(THSProvider, "_save_clid_cache", counting_save)
+    with respx.mock(assert_all_called=True) as mock:
+        for code in ("309121", "309122", "309123"):
+            mock.get(f"https://q.10jqka.com.cn/gn/detail/code/{code}/").mock(
+                return_value=httpx.Response(200, content=b'<input type="hidden" id="clid" value="886071">')
+            )
+        async with httpx.AsyncClient() as client:
+            ths = THSProvider(
+                client=client,
+                rate_per_sec=100.0,
+                retry_backoff=0.0,
+                clid_cache_path=cache_path,
+                clid_cache_flush_interval=60.0,
+            )
+            clids = [await ths._resolve_ths_clid(code) for code in ("309121", "309122", "309123")]
+
+    assert clids == ["886071", "886071", "886071"]
+    # First resolution writes immediately; the next two are merged into the trailing write.
+    assert calls == 2
+    ths.flush_clid_cache()
+    assert calls == 3
+    assert json.loads(cache_path.read_text(encoding="utf-8")) == {c: "886071" for c in ("309121", "309122", "309123")}
+
+
+async def test_ths_clid_cache_not_configured_never_writes(tmp_path, monkeypatch):
+    """Without a cache path the scheduler must not create timers or write anything."""
+    monkeypatch.setattr(
+        THSProvider, "_save_clid_cache", lambda self: pytest.fail("cache write without a cache path")
+    )
+    async with httpx.AsyncClient() as client:
+        ths = THSProvider(client=client)
+        assert await ths._resolve_ths_clid("886071") == "886071"

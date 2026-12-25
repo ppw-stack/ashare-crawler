@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch
 import duckdb
 import httpx
 import pytest
+from loguru import logger
 
 from ashare_crawler.models.market import (
     AdjustType,
@@ -698,7 +699,7 @@ async def test_sync_board_klines_fails_when_no_ths_boards_can_be_loaded(tmp_path
 async def test_sync_board_klines_skips_up_to_date_incremental(tmp_path):
     """Incremental board K-line sync skips boards already checkpointed through end_date."""
     pq_store = ParquetStore(tmp_path / "parquet")
-    db_store = DuckDBStore(tmp_path / "ashare.duckdb", pq_store)
+    db_store = DuckDBStore(tmp_path / "ths_board.duckdb", pq_store)
     try:
         async with httpx.AsyncClient() as client:
             provider = _FakeBoardKlineProvider(client, boards_fail=False)
@@ -716,12 +717,23 @@ async def test_sync_board_klines_skips_up_to_date_incremental(tmp_path):
 
             # Second incremental run for the same closed end_date skips the network request.
             provider.kline_calls.clear()
-            second = await service.sync_board_klines(end_date=target_day, incremental=True)
+            db_store.record_sync_failure("board_kline", "ths_881155", "boom", period="1d")
+            messages: list[str] = []
+            sink_id = logger.add(messages.append, format="{message}")
+            try:
+                second = await service.sync_board_klines(end_date=target_day, incremental=True)
+            finally:
+                logger.remove(sink_id)
             assert second["status"] == "completed"
             assert second["completed"] == 1
             assert second["skipped"] == 1
             assert second["bars_written"] == 0
             assert provider.kline_calls == []
+            # Clearing the stale failure record is auditable through a structured log record.
+            assert db_store.query_sync_failures() == []
+            assert [m.rstrip("\n") for m in messages] == [
+                "board_kline_skipped_up_to_date board_code=ths_881155 period=1d end_date=2025-01-02"
+            ]
 
             # Non-incremental run still forces a fresh fetch.
             forced = await service.sync_board_klines(end_date=target_day, incremental=False)

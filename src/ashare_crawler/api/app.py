@@ -312,6 +312,12 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
                     baostock_provider.close()
                 except Exception as exc:
                     logger.warning(f"BaoStock logout failed during shutdown: {exc}")
+            ths_provider = container.router.providers.get("ths")
+            if isinstance(ths_provider, THSProvider):
+                try:
+                    ths_provider.flush_clid_cache()
+                except Exception as exc:
+                    logger.warning(f"THS clid cache flush failed during shutdown: {exc}")
             await container.client.aclose()
             container.duckdb_store.close()
 
