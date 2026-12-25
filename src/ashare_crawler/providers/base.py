@@ -116,6 +116,14 @@ class BaseProvider:
         self.client = client
         self.limiter = TokenBucketRateLimiter(rate_per_sec=rate_per_sec)
 
+    def reload_cookie(self) -> bool:
+        """Check for an updated cookie source (e.g. file hot-reload). No-op by default."""
+        return False
+
+    def get_cookie_status(self) -> dict[str, Any] | None:
+        """Return non-sensitive cookie metadata for cookie-based providers, else None."""
+        return None
+
     async def fetch_stock_list(self) -> list[StockInfo]:
         raise NotImplementedError(f"{self.name} does not support fetch_stock_list")
 

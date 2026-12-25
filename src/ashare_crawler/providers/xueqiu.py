@@ -12,6 +12,7 @@ from ashare_crawler.providers.base import (
     ProviderCapabilities,
     RateLimitError,
 )
+from ashare_crawler.providers.cookie_store import CookieStore, extract_cookie_keys, mask_cookie
 
 
 class XueqiuProvider(BaseProvider):
@@ -26,13 +27,57 @@ class XueqiuProvider(BaseProvider):
         self,
         client: AsyncHttpClient,
         cookie: str | None = None,
+        cookie_store: CookieStore | None = None,
         rate_per_sec: float = 2.0,
     ) -> None:
         super().__init__(client=client, rate_per_sec=rate_per_sec)
-        self.cookie = cookie
+        self._cookie_store = cookie_store
+        self._cookie = cookie
+
+    @property
+    def cookie(self) -> str | None:
+        """Return the active cookie, hot-reloading it from disk first when a store is attached."""
+        if self._cookie_store is not None:
+            return self._cookie_store.get_cookie()
+        return self._cookie
+
+    @cookie.setter
+    def cookie(self, value: str | None) -> None:
+        """Set the runtime-only cookie (never written to disk); an empty value clears it."""
+        if self._cookie_store is not None:
+            if value and value.strip():
+                self._cookie_store.set_cookie(value, persist=False)
+            else:
+                self._cookie_store.clear_cookie(remove_file=False)
+        else:
+            self._cookie = value
+
+    def reload_cookie(self) -> bool:
+        """Reload the cookie from disk if the file changed; return True when it was applied."""
+        if self._cookie_store is not None:
+            return self._cookie_store.reload_if_changed()
+        return False
+
+    def get_cookie_status(self) -> dict[str, Any]:
+        """Return non-sensitive metadata (source, length, masked value) for the active cookie."""
+        if self._cookie_store is not None:
+            return self._cookie_store.get_status()
+        raw = self._cookie
+        return {
+            "provider": self.name,
+            "configured": bool(raw),
+            "source": "runtime" if raw else "none",
+            "length": len(raw) if raw else 0,
+            "keys": extract_cookie_keys(raw),
+            "masked": mask_cookie(raw),
+            "updated_at": None,
+            "file_path": None,
+            "file_exists": False,
+        }
 
     def _headers(self) -> dict[str, str]:
-        if not self.cookie:
+        active_cookie = self.cookie
+        if not active_cookie:
             raise AuthRequiredError("ASHARE_XUEQIU_COOKIE is not configured")
         return {
             "User-Agent": (
@@ -40,7 +85,7 @@ class XueqiuProvider(BaseProvider):
                 "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
             ),
             "Referer": "https://xueqiu.com/",
-            "Cookie": self.cookie,
+            "Cookie": active_cookie,
         }
 
     async def _get_json(self, url: str, params: dict[str, Any]) -> dict[str, Any]:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import secrets
 import shutil
 import subprocess
 from pathlib import Path
@@ -10,6 +11,8 @@ import pytest
 
 INDEX_HTML = Path(__file__).resolve().parents[1] / "src" / "ashare_crawler" / "web" / "index.html"
 INIT_MARKER = "// ==================== SEARCH DEBOUNCE & INIT ===================="
+# Throwaway cookie value generated per test run and injected into the UI fixture.
+TEST_COOKIE_VALUE = secrets.token_hex(5)
 
 NODE_RUNNER = r"""
 const fs = require('fs');
@@ -24,6 +27,8 @@ if (scripts.length < 2) {
 }
 const rawScript = scripts[scripts.length - 1][1];
 const markerIdx = rawScript.indexOf(process.argv[3]);
+// Per-run throwaway cookie value injected by the test; no cookie literal lives in the repo.
+const testCookieValue = process.argv[4];
 if (markerIdx === -1) {
   throw new Error('Could not locate INIT marker in index.html script');
 }
@@ -1044,18 +1049,76 @@ if (testCase === 'sidebar_fallback') {
   }
 
   console.log(JSON.stringify({ desktop, mobile, fired, buttonCount: actions.length, hasOnclick: /onclick=/.test(desktopHtml + mobile) }));
+} else if (testCase === 'provider_cookie_modal') {
+  const requests = [];
+  sandbox.fetch = async (url, opts = {}) => {
+    requests.push({ url: String(url), method: opts.method || 'GET', body: opts.body || null });
+    if (String(url) === '/api/providers/ths/cookie' && (!opts.method || opts.method === 'GET')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          cookie: { provider: 'ths', configured: false, source: 'none', length: 0, keys: [], masked: null, updated_at: null, file_path: '/app/data/ths_cookie.txt', file_exists: false },
+          provider_health: { name: 'ths', state: 'open_cooldown', auth_blocked: true },
+        }),
+      };
+    }
+    if (String(url) === '/api/providers/ths/cookie' && opts.method === 'POST') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          status: 'updated',
+          cookie: { provider: 'ths', configured: true, source: 'file', length: 12, keys: ['v'], masked: 'v=***', updated_at: '2026-12-25T19:10:00+08:00', file_path: '/app/data/ths_cookie.txt', file_exists: true },
+          provider_health: { name: 'ths', state: 'healthy', auth_blocked: false },
+        }),
+      };
+    }
+    if (String(url) === '/api/providers/status') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          providers: [
+            { name: 'ths', state: 'healthy', auth_blocked: false, total_requests: 1, success_count: 1, failure_count: 0, capabilities: { boards: true }, cookie: { provider: 'ths', configured: true, source: 'file', length: 12, keys: ['v'], masked: 'v=***' } },
+          ],
+        }),
+      };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  (async () => {
+    vm.runInContext(`
+      tableCache.providers = [
+        { name: 'ths', state: 'open_cooldown', auth_blocked: true, cooldown_remaining_sec: 300, total_requests: 2, success_count: 0, failure_count: 2, last_error: '403', capabilities: { boards: true }, cookie: { provider: 'ths', configured: false, source: 'none', length: 0, keys: [], masked: null } },
+        { name: 'eastmoney', state: 'healthy', auth_blocked: false, total_requests: 5, success_count: 5, failure_count: 0, capabilities: { kline: true } },
+      ];
+      renderProvidersTable();
+    `, ctx);
+    const beforeDesktop = getEl('providers-tbody').innerHTML;
+    const beforeMobile = getEl('providers-list').innerHTML;
+    await vm.runInContext(`openCookieModal('ths')`, ctx);
+    const modalOpen = !getEl('cookie-modal').classList.contains('hidden');
+    const statusBefore = getEl('cm-status-box').innerHTML;
+    getEl('cm-cookie-input').value = 'Cookie: v=' + testCookieValue;
+    await vm.runInContext(`submitCookieForm({ preventDefault() {} })`, ctx);
+    const inputCleared = getEl('cm-cookie-input').value === '';
+    const msgText = getEl('cm-msg').textContent;
+    const afterDesktop = getEl('providers-tbody').innerHTML;
+    console.log(JSON.stringify({ beforeDesktop, beforeMobile, modalOpen, statusBefore, inputCleared, msgText, afterDesktop, requests }));
+  })();
 } else {
   throw new Error('Unknown testCase: ' + testCase);
 }
 """
 
 
-def _run_ui_case(case_name: str) -> dict:
+def _run_ui_case(case_name: str, *script_args: str) -> dict:
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not available in PATH")
     proc = subprocess.run(
-        [node, "-e", NODE_RUNNER, str(INDEX_HTML), case_name, INIT_MARKER],
+        [node, "-e", NODE_RUNNER, str(INDEX_HTML), case_name, INIT_MARKER, *script_args],
         capture_output=True,
         text=True,
         check=True,
@@ -1452,3 +1515,25 @@ def test_portfolio_holdings_escapes_text_and_keeps_handlers_off_the_markup():
         {"type": "kline", "sym": hostile_symbol, "name": "<img src=x onerror=alert(2)>"},
         {"type": "sell", "sym": hostile_symbol},
     ]
+
+
+def test_provider_cookie_hot_reload_modal():
+    """数据源表格展示 Cookie 状态与更新按钮，弹窗提交可调用热更新接口并清空输入框。"""
+    out = _run_ui_case("provider_cookie_modal", TEST_COOKIE_VALUE)
+    assert "需更新 Cookie" in out["beforeDesktop"]
+    assert 'data-cookie-provider="ths"' in out["beforeDesktop"]
+    assert 'data-cookie-provider="eastmoney"' not in out["beforeDesktop"]
+    assert 'data-cookie-provider="ths"' in out["beforeMobile"]
+    assert out["modalOpen"] is True
+    assert "鉴权拦截" in out["statusBefore"]
+    assert out["inputCleared"] is True
+    assert "热更新并生效" in out["msgText"]
+    assert "Cookie:file" in out["afterDesktop"]
+
+    post_req = next(r for r in out["requests"] if r["method"] == "POST")
+    assert post_req["url"] == "/api/providers/ths/cookie"
+    assert json.loads(post_req["body"]) == {
+        "cookie": f"Cookie: v={TEST_COOKIE_VALUE}",
+        "persist": True,
+        "reset_breaker": True,
+    }

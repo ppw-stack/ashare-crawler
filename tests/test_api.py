@@ -1136,3 +1136,135 @@ def test_stocks_api_hides_delisted_and_sync_reconciles(tmp_path):
     finally:
         container.duckdb_store.close()
 
+
+def test_provider_cookie_hot_reload_endpoints_and_persistence(tmp_path):
+    """验证 /api/providers/{provider}/cookie 热更新、熔断重置、脱敏输出、磁盘持久化与文件热加载。"""
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        duckdb_path=tmp_path / "data" / "ashare.duckdb",
+        parquet_dir=tmp_path / "data" / "parquet",
+        ths_cookie="v=env_secret_000",
+        scheduler_enabled=False,
+    )
+    container = build_container(settings)
+    app = create_app(custom_container=container)
+    try:
+        with TestClient(app) as client:
+            # 1. GET returns masked metadata only (never raw secret)
+            r_get = client.get("/api/providers/ths/cookie")
+            assert r_get.status_code == 200
+            body = r_get.json()
+            assert body["cookie"]["configured"] is True
+            assert body["cookie"]["source"] == "env"
+            assert body["cookie"]["keys"] == ["v"]
+            assert "env_secret_000" not in str(body)
+
+            # Unsupported provider returns 404
+            assert client.get("/api/providers/eastmoney/cookie").status_code == 404
+            assert (
+                client.post("/api/providers/eastmoney/cookie", json={"cookie": "a=1"}).status_code
+                == 404
+            )
+
+            # Invalid cookie (header injection / whitespace) returns 400
+            assert (
+                client.post(
+                    "/api/providers/ths/cookie",
+                    json={"cookie": "v=abc\r\nX-Evil: 1"},
+                ).status_code
+                == 400
+            )
+            assert (
+                client.post(
+                    "/api/providers/ths/cookie",
+                    json={"cookie": "   "},
+                ).status_code
+                == 400
+            )
+
+            # 2. Simulate THS auth block cooldown, then hot-update cookie via API
+            ths_health = container.router.health["ths"]
+            ths_health.auth_blocked = True
+            ths_health.cooldown_until = 1e18
+            ths_health.consecutive_failures = 3
+            ths_health.last_error = "THS blocked request (403)"
+
+            r_post = client.post(
+                "/api/providers/ths/cookie",
+                json={"cookie": "Cookie: v=fresh_secret_999; ta_random_userid=u42", "persist": True},
+            )
+            assert r_post.status_code == 200
+            post_body = r_post.json()
+            assert post_body["status"] == "updated"
+            assert post_body["cookie"]["source"] == "file"
+            assert post_body["cookie"]["keys"] == ["v", "ta_random_userid"]
+            assert "fresh_secret_999" not in str(post_body)
+            assert "u42" not in str(post_body)
+            # Circuit breaker was cleared
+            assert post_body["provider_health"]["state"] == "healthy"
+            assert post_body["provider_health"]["auth_blocked"] is False
+            assert container.router.providers["ths"].cookie == "v=fresh_secret_999; ta_random_userid=u42"
+
+            # /api/providers/status also exposes safe cookie metadata without secret leak
+            prov_status = client.get("/api/providers/status").json()["providers"]
+            ths_entry = next(p for p in prov_status if p["name"] == "ths")
+            assert ths_entry["cookie"]["configured"] is True
+            assert ths_entry["cookie"]["source"] == "file"
+            assert "fresh_secret_999" not in str(ths_entry)
+
+            # 3. reset_breaker=False preserves cooldown state when requested
+            ths_health.auth_blocked = True
+            ths_health.cooldown_until = 1e18
+            r_no_reset = client.post(
+                "/api/providers/ths/cookie",
+                json={"cookie": "v=keep_cooldown_secret", "persist": True, "reset_breaker": False},
+            )
+            assert r_no_reset.status_code == 200
+            assert r_no_reset.json()["provider_health"]["state"] == "open_cooldown"
+            assert r_no_reset.json()["provider_health"]["auth_blocked"] is True
+
+            # 4. Restarting container picks up persisted cookie file over env
+            restarted = build_container(settings)
+            try:
+                assert restarted.router.providers["ths"].cookie == "v=keep_cooldown_secret"
+                assert restarted.cookie_stores["ths"].get_status()["source"] == "file"
+            finally:
+                restarted.duckdb_store.close()
+
+            # 5. DELETE clears active cookie and removes persisted file
+            r_del = client.delete("/api/providers/ths/cookie")
+            assert r_del.status_code == 200
+            assert r_del.json()["status"] == "cleared"
+            assert r_del.json()["cookie"]["configured"] is False
+            assert container.router.providers["ths"].cookie is None
+            assert not (tmp_path / "data" / "ths_cookie.txt").exists()
+    finally:
+        container.duckdb_store.close()
+
+
+
+
+def test_provider_cookie_clear_reports_file_deletion_failure(tmp_path):
+    """DELETE /api/providers/{provider}/cookie 删除持久化文件失败时返回带明确信息的 500，而不是未处理异常。"""
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        duckdb_path=tmp_path / "data" / "ashare.duckdb",
+        parquet_dir=tmp_path / "data" / "parquet",
+        ths_cookie="v=env_secret_000",
+        scheduler_enabled=False,
+    )
+    container = build_container(settings)
+    app = create_app(custom_container=container)
+    try:
+        with patch.object(
+            container.cookie_stores["ths"],
+            "clear_cookie",
+            side_effect=OSError("Read-only file system"),
+        ):
+            with TestClient(app, raise_server_exceptions=False) as client:
+                r_del = client.delete("/api/providers/ths/cookie")
+        assert r_del.status_code == 500
+        assert "Read-only file system" in r_del.json()["detail"]
+        assert r_del.json()["detail"].startswith("Failed to clear cookie file")
+    finally:
+        container.duckdb_store.close()

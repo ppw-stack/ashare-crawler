@@ -1165,6 +1165,60 @@
     </div>
   </div>
 
+  <!-- ==================== MODAL: PROVIDER COOKIE HOT-RELOAD ==================== -->
+  <div id="cookie-modal" class="hidden fixed inset-0 z-[80] flex items-center justify-center p-4 bg-slate-900/45 backdrop-blur-[2px]">
+    <div class="bg-surface-container-lowest w-full max-w-[540px] rounded-2xl border border-outline-variant shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
+      <div class="px-5 py-4 border-b border-outline-variant/80 flex items-start justify-between gap-3">
+        <div>
+          <h3 id="cm-title" class="text-[17px] font-bold text-on-surface">更新数据源 Cookie</h3>
+          <p id="cm-subtitle" class="text-[12px] text-on-surface-variant mt-0.5">热更新后立即生效并解除熔断，无需重启服务</p>
+        </div>
+        <button type="button" onclick="closeCookieModal()" class="p-1.5 rounded-lg text-on-surface-variant hover:bg-surface-container-low">
+          <span class="material-symbols-outlined text-[20px]">close</span>
+        </button>
+      </div>
+
+      <form id="cookie-form" onsubmit="submitCookieForm(event)" class="p-5 space-y-4 overflow-y-auto">
+        <input type="hidden" id="cm-provider" value="" />
+
+        <div id="cm-status-box" class="rounded-xl bg-surface-container-low border border-outline-variant p-3 text-[12px] space-y-1">
+          <div class="text-on-surface-variant">正在读取当前 Cookie 状态...</div>
+        </div>
+
+        <div class="space-y-1.5">
+          <label for="cm-cookie-input" class="block text-[12px] font-semibold text-on-surface">新的 Cookie 值</label>
+          <textarea id="cm-cookie-input" rows="4" required placeholder="粘贴浏览器 Request Headers 中的 Cookie（支持自动去除 Cookie: 前缀）"
+            class="w-full rounded-xl border border-outline-variant bg-surface-container-lowest px-3 py-2 text-[12px] font-mono text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary resize-y"></textarea>
+          <p class="text-[11px] text-on-surface-variant">仅在服务端内存和本地受保护文件中保存，状态接口与日志不会明文输出 Cookie。</p>
+        </div>
+
+        <div class="flex flex-col sm:flex-row sm:items-center gap-2.5 text-[12px] text-on-surface-variant">
+          <label class="inline-flex items-center gap-2 cursor-pointer select-none">
+            <input id="cm-persist" type="checkbox" checked class="rounded border-outline-variant text-primary focus:ring-primary/30" />
+            <span>持久化到磁盘文件（重启保留）</span>
+          </label>
+          <label class="inline-flex items-center gap-2 cursor-pointer select-none">
+            <input id="cm-reset-breaker" type="checkbox" checked class="rounded border-outline-variant text-primary focus:ring-primary/30" />
+            <span>立即重置熔断冷却</span>
+          </label>
+        </div>
+
+        <div id="cm-msg" class="hidden rounded-lg px-3 py-2 text-[12px] font-medium"></div>
+
+        <div class="flex items-center justify-between gap-2 pt-2 border-t border-outline-variant/80">
+          <button type="button" id="cm-clear-btn" onclick="clearProviderCookie()"
+            class="h-9 px-3 rounded-xl border border-up/30 text-[12px] font-medium text-up hover:bg-up-bg transition-colors">清除 Cookie</button>
+          <div class="flex items-center gap-2">
+            <button type="button" onclick="closeCookieModal()"
+              class="h-9 px-4 rounded-xl border border-outline-variant text-[13px] font-medium text-on-surface-variant hover:bg-surface-container-low">取消</button>
+            <button type="submit" id="cm-submit-btn"
+              class="h-9 px-4 rounded-xl bg-primary-container text-on-primary text-[13px] font-semibold hover:bg-primary transition-colors">保存并热更新</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- ==================== MODAL: RECORD TRADE (+ 记一笔交易) ==================== -->
   <div id="trade-modal" class="hidden fixed inset-0 z-[80] flex items-center justify-center p-4 bg-slate-900/45 backdrop-blur-[2px]">
     <div class="bg-surface-container-lowest w-full max-w-[580px] rounded-2xl border border-outline-variant shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
@@ -1800,11 +1854,29 @@
           .map(([k]) => `<span class="px-1.5 py-0.5 rounded bg-surface-container-low text-on-surface-variant text-[10px]">${CAP_LABELS[k] || k}</span>`)
           .join('');
 
+        const cookieInfo = p.cookie;
+        let cookieHtml = '';
+        if (cookieInfo) {
+          const cookieTag = p.auth_blocked
+            ? `<span class="px-1.5 py-0.5 rounded bg-up-bg text-up text-[10px] font-medium">需更新 Cookie</span>`
+            : cookieInfo.configured
+              ? `<span class="px-1.5 py-0.5 rounded bg-surface-container-low text-on-surface-variant text-[10px] font-mono">Cookie:${escapeHtml(cookieInfo.source || 'set')}</span>`
+              : `<span class="px-1.5 py-0.5 rounded bg-surface-container-low text-outline text-[10px]">未配置 Cookie</span>`;
+          cookieHtml = `
+            <div class="mt-1 flex items-center gap-1.5 flex-wrap">
+              ${cookieTag}
+              <button type="button" data-cookie-provider="${escapeHtml(p.name)}" onclick="openCookieModal(this.dataset.cookieProvider)"
+                class="px-1.5 py-0.5 rounded border border-outline-variant text-[10px] font-medium text-primary hover:bg-primary-fixed/40 transition-colors">更新 Cookie</button>
+            </div>
+          `;
+        }
+
         return `
           <tr class="hover:bg-surface-container-low/50 transition-colors">
             <td class="py-2.5 px-4">
               <div class="font-medium text-on-surface">${PROVIDER_LABELS[p.name] || p.name}</div>
               <div class="font-mono text-[11px] text-on-surface-variant">${escapeHtml(p.name)}</div>
+              ${cookieHtml}
             </td>
             <td class="py-2.5 px-3">${badge}</td>
             <td class="py-2.5 px-3"><div class="flex flex-wrap gap-1">${caps || '-'}</div></td>
@@ -1837,6 +1909,9 @@
           const subLine = p.last_error
             ? `<div class="text-[11px] font-mono text-up truncate mt-0.5">${escapeHtml(p.last_error)}</div>`
             : `<div class="text-[11px] font-mono text-on-surface-variant mt-0.5">${escapeHtml(p.name)} · ${capCount} 项能力</div>`;
+          const mobileCookieBtn = p.cookie
+            ? `<button type="button" data-cookie-provider="${escapeHtml(p.name)}" onclick="openCookieModal(this.dataset.cookieProvider)" class="px-2 py-0.5 rounded-md border border-outline-variant text-[11px] font-medium text-primary hover:bg-primary-fixed/40 whitespace-nowrap">Cookie</button>`
+            : '';
           return `
             <div class="px-4 py-3 flex items-center justify-between gap-3">
               <div class="flex items-start gap-2.5 min-w-0">
@@ -1848,6 +1923,7 @@
               </div>
               <div class="flex items-center gap-2 shrink-0">
                 <span class="font-mono text-[11px] tabular-nums text-on-surface-variant">${fmtInt(total)}<span class="mx-0.5">/</span><span class="${fail > 0 ? 'text-up font-semibold' : ''}">${fmtInt(fail)}</span></span>
+                ${mobileCookieBtn}
                 ${pillHtml}
               </div>
             </div>
@@ -1869,6 +1945,139 @@
         document.getElementById('providers-tbody').innerHTML = `<tr><td colspan="5" class="py-6 text-center text-up text-xs">加载失败: ${escapeHtml(err.message)}</td></tr>`;
         const mobileList = document.getElementById('providers-list');
         if (mobileList) mobileList.innerHTML = `<div class="py-6 text-center text-up text-xs">加载失败: ${escapeHtml(err.message)}</div>`;
+      }
+    }
+
+    function showCookieModalMsg(text, kind = 'info') {
+      const el = document.getElementById('cm-msg');
+      if (!el) return;
+      const clsMap = {
+        info: 'rounded-lg px-3 py-2 text-[12px] font-medium bg-surface-container-low text-on-surface-variant border border-outline-variant',
+        success: 'rounded-lg px-3 py-2 text-[12px] font-medium bg-secondary-container text-on-secondary-container',
+        error: 'rounded-lg px-3 py-2 text-[12px] font-medium bg-up-bg text-up',
+      };
+      el.className = clsMap[kind] || clsMap.info;
+      el.textContent = text;
+    }
+
+    function renderCookieStatusBox(cookieInfo, health) {
+      const box = document.getElementById('cm-status-box');
+      if (!box) return;
+      if (!cookieInfo) {
+        box.innerHTML = '<div class="text-on-surface-variant">暂无 Cookie 状态信息</div>';
+        return;
+      }
+      const statusBadge = health && health.auth_blocked
+        ? '<span class="px-1.5 py-0.5 rounded bg-up-bg text-up text-[11px] font-semibold">鉴权拦截 · 需更新</span>'
+        : cookieInfo.configured
+          ? '<span class="px-1.5 py-0.5 rounded bg-secondary-container text-on-secondary-container text-[11px] font-semibold">已配置</span>'
+          : '<span class="px-1.5 py-0.5 rounded bg-surface-container text-on-surface-variant text-[11px] font-medium">未配置</span>';
+      const updatedText = cookieInfo.updated_at ? escapeHtml(cookieInfo.updated_at) : '-';
+      const maskedText = cookieInfo.masked ? escapeHtml(cookieInfo.masked) : '-';
+      const fileText = cookieInfo.file_path ? escapeHtml(cookieInfo.file_path) : '-';
+      box.innerHTML = `
+        <div class="flex items-center justify-between gap-2">
+          <span class="font-semibold text-on-surface">当前状态</span>
+          ${statusBadge}
+        </div>
+        <div class="font-mono text-[11px] text-on-surface-variant">来源: ${escapeHtml(cookieInfo.source || 'none')} · 长度: ${fmtInt(cookieInfo.length || 0)} · 字段: ${maskedText}</div>
+        <div class="font-mono text-[11px] text-on-surface-variant truncate" title="${fileText}">热加载文件: ${fileText}</div>
+        <div class="font-mono text-[11px] text-on-surface-variant">更新时间: ${updatedText}</div>
+      `;
+    }
+
+    async function openCookieModal(providerName) {
+      const modal = document.getElementById('cookie-modal');
+      if (!modal) return;
+      const label = PROVIDER_LABELS[providerName] || providerName;
+      document.getElementById('cm-provider').value = providerName;
+      document.getElementById('cm-title').textContent = `更新 ${label} Cookie`;
+      document.getElementById('cm-cookie-input').value = '';
+      document.getElementById('cm-persist').checked = true;
+      document.getElementById('cm-reset-breaker').checked = true;
+      const msgEl = document.getElementById('cm-msg');
+      if (msgEl) msgEl.className = 'hidden';
+
+      const cached = (tableCache.providers || []).find(p => p.name === providerName);
+      renderCookieStatusBox(cached ? cached.cookie : null, cached || null);
+      modal.classList.remove('hidden');
+
+      try {
+        const res = await fetch(`/api/providers/${encodeURIComponent(providerName)}/cookie`);
+        if (res.ok) {
+          const data = await res.json();
+          renderCookieStatusBox(data.cookie, data.provider_health);
+        }
+      } catch (err) {
+        showCookieModalMsg(`读取状态失败: ${err.message}`, 'error');
+      }
+    }
+
+    function closeCookieModal() {
+      const modal = document.getElementById('cookie-modal');
+      if (modal) modal.classList.add('hidden');
+    }
+
+    async function submitCookieForm(event) {
+      event.preventDefault();
+      const provider = document.getElementById('cm-provider').value;
+      const cookie = document.getElementById('cm-cookie-input').value;
+      const persist = document.getElementById('cm-persist').checked;
+      const resetBreaker = document.getElementById('cm-reset-breaker').checked;
+      const btn = document.getElementById('cm-submit-btn');
+
+      if (!cookie.trim()) {
+        showCookieModalMsg('请输入有效的 Cookie 内容', 'error');
+        return;
+      }
+
+      btn.disabled = true;
+      btn.classList.add('opacity-70');
+      try {
+        const res = await fetch(`/api/providers/${encodeURIComponent(provider)}/cookie`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ cookie, persist, reset_breaker: resetBreaker }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showCookieModalMsg(data.detail || `更新失败 (${res.status})`, 'error');
+          return;
+        }
+        document.getElementById('cm-cookie-input').value = '';
+        renderCookieStatusBox(data.cookie, data.provider_health);
+        showCookieModalMsg('Cookie 已热更新并生效', 'success');
+        await loadProviders();
+      } catch (err) {
+        showCookieModalMsg(`请求失败: ${err.message}`, 'error');
+      } finally {
+        btn.disabled = false;
+        btn.classList.remove('opacity-70');
+      }
+    }
+
+    async function clearProviderCookie() {
+      const provider = document.getElementById('cm-provider').value;
+      if (!provider) return;
+      const btn = document.getElementById('cm-clear-btn');
+      btn.disabled = true;
+      try {
+        const res = await fetch(`/api/providers/${encodeURIComponent(provider)}/cookie?remove_file=true`, {
+          method: 'DELETE',
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showCookieModalMsg(data.detail || `清除失败 (${res.status})`, 'error');
+          return;
+        }
+        document.getElementById('cm-cookie-input').value = '';
+        renderCookieStatusBox(data.cookie, data.provider_health);
+        showCookieModalMsg('已清除 Cookie 与磁盘持久化文件', 'info');
+        await loadProviders();
+      } catch (err) {
+        showCookieModalMsg(`请求失败: ${err.message}`, 'error');
+      } finally {
+        btn.disabled = false;
       }
     }
 
@@ -5371,6 +5580,7 @@
         closeStockSheet();
         closeTradeModal();
         closeTradeDrawer();
+        closeCookieModal();
       }
     });
 
