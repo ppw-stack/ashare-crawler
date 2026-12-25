@@ -1565,6 +1565,79 @@ async def test_eastmoney_fetch_auction_502_retries_then_raises_unsupported_witho
 
 
 @pytest.mark.asyncio
+async def test_tencent_fetch_intraday_main_star_and_board_rejection():
+    """Tencent fetch_intraday converts cumulative lots/shares into per-minute bars and rejects board codes."""
+    url = "https://web.ifzq.gtimg.cn/appstock/app/minute/query"
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get(url, params={"code": "sh600519"}).mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "sh600519": {
+                            "data": {
+                                "date": "20261225",
+                                "data": [
+                                    "0930 1500.00 100 15000000.00",
+                                    "0931 1515.00 150 22575000.00",
+                                    "1505 1515.00 150 22575000.00",
+                                ],
+                            },
+                            "qt": {"sh600519": ["1", "贵州茅台", "600519", "1515.00", "1500.00"]},
+                        }
+                    },
+                },
+            )
+        )
+        mock.get(url, params={"code": "sh688981"}).mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "sh688981": {
+                            "data": {
+                                "date": "20261225",
+                                "data": [
+                                    "0930 100.00 10000 1000000.00",
+                                    "0931 102.00 15000 1510000.00",
+                                ],
+                            },
+                            "qt": {"sh688981": ["1", "中芯国际", "688981", "102.00", "100.00"]},
+                        }
+                    },
+                },
+            )
+        )
+        async with httpx.AsyncClient() as client:
+            tx = TencentProvider(client=client, rate_per_sec=100.0)
+
+            # Main board: cumulative lots -> per-minute shares (x100), post-market 15:05 excluded
+            main_bars = await tx.fetch_intraday("600519.SH")
+            assert [b.trade_time for b in main_bars] == ["09:30", "09:31"]
+            assert main_bars[0].trade_date == date(2026, 12, 25)
+            assert main_bars[0].volume == 10000.0
+            assert main_bars[0].amount == 15000000.0
+            assert main_bars[1].volume == 5000.0
+            assert main_bars[1].amount == 7575000.0
+            assert main_bars[1].pct_change == 1.0
+            assert main_bars[1].avg_price == 1505.0
+            assert main_bars[1].source == "tencent"
+
+            # STAR board: cumulative shares (x1) auto-detected
+            star_bars = await tx.fetch_intraday("688981.SH")
+            assert [b.trade_time for b in star_bars] == ["09:30", "09:31"]
+            assert star_bars[0].volume == 10000.0
+            assert star_bars[1].volume == 5000.0
+            assert star_bars[1].amount == 510000.0
+
+            # Board codes rejected with UnsupportedProviderError so router falls back to THS
+            with pytest.raises(UnsupportedProviderError):
+                await tx.fetch_intraday("ths_881155")
+
+
+@pytest.mark.asyncio
 async def test_eastmoney_and_exchange_fetch_stock_list_filters_delisted():
     """Eastmoney and SSE stock list endpoints must skip delisted stocks while keeping active ST stocks."""
     szse_xlsx = _build_minimal_xlsx(

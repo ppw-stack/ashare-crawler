@@ -6,16 +6,18 @@ from typing import Any
 
 from ashare_crawler.models.market import (
     AdjustType,
+    IntradayBar,
     KlineBar,
     KlinePeriod,
     RealtimeQuote,
 )
-from ashare_crawler.models.symbol import Symbol
+from ashare_crawler.models.symbol import Symbol, is_board_code
 from ashare_crawler.providers.base import (
     BaseProvider,
     ProviderCapabilities,
     ProviderError,
     RateLimitError,
+    UnsupportedProviderError,
 )
 
 _TX_HEADERS = {
@@ -51,6 +53,7 @@ class TencentProvider(BaseProvider):
     capabilities = ProviderCapabilities(
         kline=True,
         realtime=True,
+        intraday=True,
     )
 
     async def fetch_realtime(self, symbols: list[str]) -> list[RealtimeQuote]:
@@ -190,3 +193,123 @@ class TencentProvider(BaseProvider):
             cur_end = earliest_dt - timedelta(days=1)
 
         return [by_date[d] for d in sorted(by_date)]
+
+    async def fetch_intraday(self, symbol: str) -> list[IntradayBar]:
+        """Fetch latest trading-day 1-minute intraday bars from Tencent Finance (no cookie).
+
+        Tencent returns cumulative volume and turnover per minute (09:30–15:30).
+        Main/ChiNext boards report cumulative volume in lots (100 shares) while STAR
+        (688/689) reports in shares; the multiplier is inferred from ``amount / volume``
+        against the bar price and converted into per-minute deltas in shares.
+        """
+        if is_board_code(symbol):
+            raise UnsupportedProviderError(f"Tencent does not support board intraday: {symbol}")
+
+        sym = Symbol.from_any(symbol)
+        tx_sym = sym.to_tencent()
+        await self.limiter.acquire()
+        resp = await self.client.get(
+            "https://web.ifzq.gtimg.cn/appstock/app/minute/query",
+            params={"code": tx_sym},
+            headers=_TX_HEADERS,
+        )
+        if resp.status_code == 429:
+            raise RateLimitError("Tencent rate limited (429)")
+        resp.raise_for_status()
+
+        payload = resp.json()
+        if not isinstance(payload, dict):
+            raise ProviderError("Unexpected non-dict JSON from Tencent intraday")
+
+        stock_block = (payload.get("data") or {}).get(tx_sym)
+        if not isinstance(stock_block, dict):
+            return []
+
+        mdata = stock_block.get("data") or {}
+        raw_date = str(mdata.get("date") or "").strip()
+        if len(raw_date) != 8 or not raw_date.isdigit():
+            return []
+        try:
+            trade_dt = datetime.strptime(raw_date, "%Y%m%d").date()
+        except ValueError as exc:
+            raise ProviderError(f"Tencent intraday invalid date {raw_date!r} for {sym.standard}") from exc
+
+        qt_fields = (stock_block.get("qt") or {}).get(tx_sym)
+        prev_close: float | None = None
+        if isinstance(qt_fields, list) and len(qt_fields) > 4:
+            prev_close = _opt_float(str(qt_fields[4]))
+
+        raw_lines = mdata.get("data") or []
+        if not isinstance(raw_lines, list) or not raw_lines:
+            return []
+
+        # Parse valid 09:30..15:00 lines first to infer lot-vs-share unit accurately
+        parsed_rows: list[tuple[str, float, float, float | None]] = []
+        for entry in raw_lines:
+            if not isinstance(entry, str):
+                continue
+            parts = entry.split()
+            if len(parts) < 3:
+                continue
+            hhmm = parts[0].strip()
+            if len(hhmm) != 4 or not hhmm.isdigit():
+                continue
+            if not ("0930" <= hhmm <= "1500"):
+                continue
+            price = _opt_float(parts[1])
+            cum_vol = _opt_float(parts[2])
+            cum_amt = _opt_float(parts[3]) if len(parts) >= 4 else None
+            if price is None or price <= 0 or cum_vol is None or cum_vol < 0:
+                continue
+            parsed_rows.append((f"{hhmm[:2]}:{hhmm[2:]}", price, cum_vol, cum_amt))
+
+        if not parsed_rows:
+            return []
+
+        # Infer whether cumulative volume is reported in shares (1) or lots (100)
+        shares_per_unit = 1.0 if sym.code.startswith(("688", "689")) else 100.0
+        for _, p, cv, ca in reversed(parsed_rows):
+            if cv > 0 and ca is not None and ca > 0 and p > 0:
+                ratio_1 = abs((ca / cv) / p - 1.0)
+                ratio_100 = abs((ca / (cv * 100.0)) / p - 1.0)
+                shares_per_unit = 1.0 if ratio_1 < ratio_100 else 100.0
+                break
+
+        bars_by_time: dict[str, IntradayBar] = {}
+        prev_cum_shares = 0.0
+        prev_cum_amt = 0.0
+        for trade_time, price, cum_vol_raw, cum_amt_raw in parsed_rows:
+            cum_shares = cum_vol_raw * shares_per_unit
+            delta_shares = max(0.0, cum_shares - prev_cum_shares)
+            if cum_amt_raw is not None and cum_amt_raw >= 0:
+                cum_amt = cum_amt_raw
+                delta_amt = max(0.0, cum_amt - prev_cum_amt)
+            else:
+                delta_amt = delta_shares * price
+                cum_amt = prev_cum_amt + delta_amt
+
+            avg_price: float | None = (
+                round(cum_amt / cum_shares, 4) if cum_shares > 0 and cum_amt > 0 else price
+            )
+            pct_change: float | None = (
+                round((price - prev_close) / prev_close * 100.0, 2)
+                if prev_close is not None and prev_close > 0
+                else None
+            )
+
+            bars_by_time[trade_time] = IntradayBar(
+                symbol=sym.standard,
+                trade_date=trade_dt,
+                trade_time=trade_time,
+                price=price,
+                avg_price=avg_price,
+                prev_close=prev_close,
+                volume=round(delta_shares, 2),
+                amount=round(delta_amt, 2),
+                pct_change=pct_change,
+                source=self.name,
+            )
+            prev_cum_shares = max(prev_cum_shares, cum_shares)
+            prev_cum_amt = max(prev_cum_amt, cum_amt)
+
+        return [bars_by_time[t] for t in sorted(bars_by_time.keys())]

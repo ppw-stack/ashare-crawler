@@ -23,6 +23,7 @@ T = TypeVar("T")
 _LOAD_BALANCE_EXCLUSIONS: dict[str, frozenset[str]] = {
     "kline": frozenset({"baostock", "eastmoney"}),
     "realtime": frozenset({"exchange"}),
+    "intraday": frozenset({"ths"}),
 }
 
 
@@ -71,7 +72,7 @@ class FailoverRouter:
         "boards": ["ths"],
         "board_members": ["ths"],
         "board_kline": ["ths"],
-        "intraday": ["ths"],
+        "intraday": ["tencent", "ths"],
         "auction": ["eastmoney"],
     }
 
