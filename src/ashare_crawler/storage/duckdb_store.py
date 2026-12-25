@@ -180,6 +180,22 @@ class DuckDBStore:
                     latest_pct_change DOUBLE,
                     updated_at TIMESTAMP NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS portfolio_trades (
+                    id BIGINT PRIMARY KEY,
+                    trade_type VARCHAR NOT NULL,
+                    symbol VARCHAR,
+                    trade_date DATE NOT NULL,
+                    price DOUBLE NOT NULL DEFAULT 0.0,
+                    quantity DOUBLE NOT NULL DEFAULT 0.0,
+                    fee DOUBLE NOT NULL DEFAULT 0.0,
+                    sync_cash BOOLEAN NOT NULL DEFAULT TRUE,
+                    strategy_tag VARCHAR,
+                    note VARCHAR,
+                    created_at TIMESTAMP NOT NULL,
+                    updated_at TIMESTAMP NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_portfolio_trades_date ON portfolio_trades(trade_date, id);
                 """
             )
             self.refresh_views()
@@ -1578,6 +1594,202 @@ class DuckDBStore:
             )
             for row in rows
         ]
+
+    # ---------- Personal Portfolio Ledger ----------
+
+    @staticmethod
+    def _fetchall_dicts(cur: duckdb.DuckDBPyConnection) -> list[dict[str, Any]]:
+        desc = cur.description or ()
+        cols = [str(col[0]) for col in desc]
+        return [dict(zip(cols, row, strict=False)) for row in cur.fetchall()]
+
+    def list_portfolio_trades(self) -> list[dict[str, Any]]:
+        """Return all portfolio trades ordered chronologically by ``trade_date, id``."""
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                SELECT
+                    id, trade_type, symbol, trade_date, price, quantity,
+                    fee, sync_cash, strategy_tag, note, created_at, updated_at
+                FROM portfolio_trades
+                ORDER BY trade_date ASC, id ASC
+                """
+            )
+            return self._fetchall_dicts(cur)
+
+    def insert_portfolio_trade(self, payload: Any) -> int:
+        """Insert a new portfolio trade row and return its generated integer ID."""
+        now = datetime.now()
+        with self._lock:
+            next_id = self._scalar_int("SELECT COALESCE(MAX(id), 0) + 1 FROM portfolio_trades")
+            self._conn.execute(
+                """
+                INSERT INTO portfolio_trades (
+                    id, trade_type, symbol, trade_date, price, quantity,
+                    fee, sync_cash, strategy_tag, note, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    next_id,
+                    str(payload.trade_type.value),
+                    payload.symbol,
+                    payload.trade_date,
+                    float(payload.price),
+                    float(payload.quantity),
+                    float(payload.fee),
+                    bool(payload.sync_cash),
+                    payload.strategy_tag,
+                    payload.note,
+                    now,
+                    now,
+                ],
+            )
+            return next_id
+
+    def update_portfolio_trade(self, trade_id: int, payload: Any) -> bool:
+        """Update an existing portfolio trade row by ID; return True if found."""
+        now = datetime.now()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) FROM portfolio_trades WHERE id = ?", [trade_id]
+            ).fetchone()
+            if not row or not int(row[0]):
+                return False
+            self._conn.execute(
+                """
+                UPDATE portfolio_trades
+                SET trade_type = ?, symbol = ?, trade_date = ?, price = ?, quantity = ?,
+                    fee = ?, sync_cash = ?, strategy_tag = ?, note = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                [
+                    str(payload.trade_type.value),
+                    payload.symbol,
+                    payload.trade_date,
+                    float(payload.price),
+                    float(payload.quantity),
+                    float(payload.fee),
+                    bool(payload.sync_cash),
+                    payload.strategy_tag,
+                    payload.note,
+                    now,
+                    trade_id,
+                ],
+            )
+            return True
+
+    def delete_portfolio_trade(self, trade_id: int) -> bool:
+        """Delete a portfolio trade row by ID; return True if found and deleted."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) FROM portfolio_trades WHERE id = ?", [trade_id]
+            ).fetchone()
+            if not row or not int(row[0]):
+                return False
+            self._conn.execute("DELETE FROM portfolio_trades WHERE id = ?", [trade_id])
+            return True
+
+    def get_stock_metadata_bulk(self, symbols: list[str]) -> dict[str, dict[str, Any]]:
+        """Look up stock name, market, and industry for a list of standard symbols."""
+        if not symbols:
+            return {}
+        placeholders = ", ".join("?" for _ in symbols)
+        with self._lock:
+            cur = self._conn.execute(
+                f"""
+                SELECT symbol, code, name, market, industry
+                FROM stock_universe
+                WHERE symbol IN ({placeholders})
+                """,
+                list(symbols),
+            )
+            rows = self._fetchall_dicts(cur)
+        return {str(r["symbol"]): r for r in rows}
+
+    def get_latest_prices_bulk(self, symbols: list[str]) -> dict[str, dict[str, Any]]:
+        """Return latest unadjusted price, prev_close, pct_change, and date for symbols.
+
+        Prefers the latest unadjusted (``none``) daily K-line bar (or ``qfq`` fallback),
+        falling back to ``stock_latest_kline`` and ``realtime_snapshots`` when present.
+        """
+        if not symbols:
+            return {}
+        result: dict[str, dict[str, Any]] = {}
+        placeholders = ", ".join("?" for _ in symbols)
+        with self._lock:
+            # 1. Cached stock_latest_kline (fast path)
+            cur = self._conn.execute(
+                f"""
+                SELECT symbol, latest_trade_date, latest_close, latest_pct_change
+                FROM stock_latest_kline
+                WHERE symbol IN ({placeholders})
+                """,
+                list(symbols),
+            )
+            for r in self._fetchall_dicts(cur):
+                result[str(r["symbol"])] = {
+                    "price": float(r["latest_close"]),
+                    "pct_change": (
+                        float(r["latest_pct_change"])
+                        if r.get("latest_pct_change") is not None
+                        else None
+                    ),
+                    "prev_close": None,
+                    "trade_date": r["latest_trade_date"],
+                }
+
+            # 2. Override with latest realtime_snapshots if fresher or missing
+            cur = self._conn.execute(
+                f"""
+                SELECT symbol, price, prev_close, pct_change, quote_time
+                FROM (
+                    SELECT
+                        symbol, price, prev_close, pct_change, quote_time,
+                        ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY quote_time DESC) AS rn
+                    FROM realtime_snapshots
+                    WHERE symbol IN ({placeholders}) AND price > 0
+                )
+                WHERE rn = 1
+                """,
+                list(symbols),
+            )
+            for r in self._fetchall_dicts(cur):
+                sym = str(r["symbol"])
+                snap_dt = r["quote_time"].date() if hasattr(r["quote_time"], "date") else None
+                existing = result.get(sym)
+                existing_dt = existing.get("trade_date") if existing else None
+                if existing is None or (snap_dt is not None and (existing_dt is None or snap_dt >= existing_dt)):
+                    result[sym] = {
+                        "price": float(r["price"]),
+                        "pct_change": (
+                            float(r["pct_change"]) if r.get("pct_change") is not None else None
+                        ),
+                        "prev_close": (
+                            float(r["prev_close"]) if r.get("prev_close") is not None else None
+                        ),
+                        "trade_date": snap_dt or existing_dt,
+                    }
+
+        # 3. For any symbol still missing (e.g., fresh DB without stock_latest_kline), query Parquet directly
+        missing = [s for s in symbols if s not in result]
+        for sym in missing:
+            bars = self.query_klines_with_ma(
+                symbol=sym, period=KlinePeriod.DAILY, adjust=AdjustType.NONE, ma_periods=[], limit=2
+            )
+            if not bars:
+                bars = self.query_klines_with_ma(
+                    symbol=sym, period=KlinePeriod.DAILY, adjust=AdjustType.QFQ, ma_periods=[], limit=2
+                )
+            if bars:
+                last = bars[-1]
+                prev_c = bars[-2].close if len(bars) >= 2 else None
+                result[sym] = {
+                    "price": float(last.close),
+                    "pct_change": last.pct_change,
+                    "prev_close": float(prev_c) if prev_c is not None else None,
+                    "trade_date": last.trade_date,
+                }
+        return result
 
     def get_storage_stats(self) -> dict[str, Any]:
         """Return summary counts for UI dashboard."""
