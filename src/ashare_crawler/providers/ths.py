@@ -2,8 +2,12 @@
 
 import asyncio
 import json
+import os
 import re
+import threading
+import time
 from datetime import date, datetime
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -240,6 +244,8 @@ class THSProvider(BaseProvider):
         max_retries: int = _DEFAULT_MAX_RETRIES,
         retry_backoff: float = _DEFAULT_RETRY_BACKOFF,
         intraday_client: AsyncHttpClient | None = None,
+        clid_cache_path: Path | None = None,
+        clid_cache_flush_interval: float = 5.0,
     ) -> None:
         super().__init__(client=client, rate_per_sec=rate_per_sec)
         self._cookie_store = cookie_store
@@ -247,7 +253,85 @@ class THSProvider(BaseProvider):
         self._intraday_client = intraday_client
         self.max_retries = max(0, max_retries)
         self.retry_backoff = max(0.0, retry_backoff)
-        self._clid_cache: dict[str, str] = {}
+        self._clid_cache_path = clid_cache_path
+        self._clid_cache_lock = threading.Lock()
+        self._clid_cache: dict[str, str] = self._load_clid_cache()
+        self._clid_cache_flush_interval = max(0.0, clid_cache_flush_interval)
+        self._clid_cache_saved_at = float("-inf")
+        self._clid_cache_flush_timer: threading.Timer | None = None
+
+    def _load_clid_cache(self) -> dict[str, str]:
+        """Load persisted concept-code -> 88xxxx clid mappings from disk if available."""
+        path = self._clid_cache_path
+        if path is None or not path.exists():
+            return {}
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            logger.warning("Failed to load THS clid cache from {}: {}", path, exc)
+            return {}
+        if not isinstance(raw, dict):
+            return {}
+        loaded = {
+            str(k).strip(): str(v).strip()
+            for k, v in raw.items()
+            if isinstance(k, str) and isinstance(v, str) and k.strip() and v.strip()
+        }
+        if loaded:
+            logger.info("Loaded {} THS concept clid mappings from {}", len(loaded), path)
+        return loaded
+
+    def _save_clid_cache(self) -> None:
+        """Atomically persist the in-memory clid cache to disk when a cache path is configured."""
+        path = self._clid_cache_path
+        if path is None:
+            return
+        with self._clid_cache_lock:
+            snapshot = dict(self._clid_cache)
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                tmp_path = path.with_suffix(f"{path.suffix}.tmp")
+                tmp_path.write_text(
+                    json.dumps(snapshot, ensure_ascii=False, sort_keys=True),
+                    encoding="utf-8",
+                )
+                os.replace(tmp_path, path)
+            except OSError as exc:
+                logger.warning("Failed to persist THS clid cache to {}: {}", path, exc)
+
+    def _schedule_clid_cache_save(self) -> None:
+        """Queue a clid cache write, coalescing a burst of resolutions into one write.
+
+        A mapping resolved after a quiet period is written immediately. Resolutions that
+        follow within ``clid_cache_flush_interval`` of a write share one trailing write,
+        so resolving N new concepts no longer rewrites the whole file N times. While that
+        trailing write is pending nothing is written to disk.
+        """
+        if self._clid_cache_path is None:
+            return
+        with self._clid_cache_lock:
+            if self._clid_cache_flush_timer is not None:
+                return
+            wait = self._clid_cache_flush_interval - (time.monotonic() - self._clid_cache_saved_at)
+            if wait <= 0:
+                self._clid_cache_saved_at = time.monotonic()
+                write_now = True
+            else:
+                timer = threading.Timer(wait, self._flush_clid_cache)
+                timer.daemon = True
+                self._clid_cache_flush_timer = timer
+                write_now = False
+        if write_now:
+            self._save_clid_cache()
+        else:
+            timer.start()
+
+    def _flush_clid_cache(self) -> None:
+        """Write mappings resolved since the last cache write (trailing timer callback)."""
+        with self._clid_cache_lock:
+            self._clid_cache_flush_timer = None
+            self._clid_cache_saved_at = time.monotonic()
+        self._save_clid_cache()
 
     @property
     def cookie(self) -> str | None:
@@ -418,6 +502,16 @@ class THSProvider(BaseProvider):
             raise ProviderError("THS returned no parsable boards (possible anti-bot page)")
         return boards
 
+    def flush_clid_cache(self) -> None:
+        """Persist any pending clid cache write now (e.g. on application shutdown)."""
+        timer: threading.Timer | None = None
+        with self._clid_cache_lock:
+            timer, self._clid_cache_flush_timer = self._clid_cache_flush_timer, None
+            self._clid_cache_saved_at = time.monotonic()
+        if timer is not None:
+            timer.cancel()
+        self._save_clid_cache()
+
     async def fetch_board_members(
         self,
         board_code: str,
@@ -513,6 +607,7 @@ class THSProvider(BaseProvider):
             raise ProviderError(f"Could not resolve THS index code (clid) for concept {raw_code}")
         clid = match.group(1)
         self._clid_cache[raw_code] = clid
+        self._schedule_clid_cache_save()
         return clid
 
     async def _fetch_kline_js(self, clid: str, period_code: str, suffix: str) -> dict[str, Any] | None:

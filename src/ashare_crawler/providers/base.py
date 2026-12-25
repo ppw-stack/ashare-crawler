@@ -116,6 +116,7 @@ class BaseProvider:
 
     name: str = "base"
     capabilities: ProviderCapabilities = ProviderCapabilities()
+    supports_historical_auction: bool = False
 
     def __init__(
         self,

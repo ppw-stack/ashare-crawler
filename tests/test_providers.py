@@ -1,7 +1,8 @@
 import asyncio
 import io
+import json
 import zipfile
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from unittest.mock import patch
 
 import httpx
@@ -1571,6 +1572,58 @@ async def test_eastmoney_auction_handles_missing_or_unusable_source_data():
                 await ths.fetch_board_members("BK0475", BoardType.INDUSTRY)
 
 
+@pytest.mark.asyncio
+async def test_ths_clid_cache_persists_across_instances(tmp_path):
+    """Resolved concept clid mappings persist to disk and avoid repeat detail page fetches."""
+    cache_path = tmp_path / "ths_clid_cache.json"
+    with respx.mock(assert_all_called=True) as mock:
+        detail_route = mock.get("https://q.10jqka.com.cn/gn/detail/code/309121/").mock(
+            return_value=httpx.Response(
+                200,
+                content=b'<input type="hidden" id="clid" value="886071">',
+            )
+        )
+        blockrank_route = mock.get("https://d.10jqka.com.cn/v2/blockrank/886071/199112/d2000.js").mock(
+            return_value=httpx.Response(
+                200,
+                text=(
+                    'quotebridge_v2_blockrank_886071_199112_d2000({"block":{"name":"AI PC"},'
+                    '"items":[{"5":"600536","55":"中国软件"}]})'
+                ),
+            )
+        )
+        async with httpx.AsyncClient() as client:
+            ths1 = THSProvider(
+                client=client,
+                rate_per_sec=100.0,
+                retry_backoff=0.0,
+                clid_cache_path=cache_path,
+            )
+            members1 = await ths1.fetch_board_members("ths_309121", BoardType.CONCEPT)
+            assert len(members1) == 1
+            assert detail_route.call_count == 1
+            assert cache_path.exists()
+
+            # A fresh provider instance loads the cache from disk and skips the detail HTML request.
+            ths2 = THSProvider(
+                client=client,
+                rate_per_sec=100.0,
+                retry_backoff=0.0,
+                clid_cache_path=cache_path,
+            )
+            members2 = await ths2.fetch_board_members("ths_309121", BoardType.CONCEPT)
+            assert len(members2) == 1
+            assert detail_route.call_count == 1
+            assert blockrank_route.call_count == 2
+
+    # Corrupted cache file falls back cleanly without crashing initialization.
+    corrupt_path = tmp_path / "corrupt_clid.json"
+    corrupt_path.write_text("{not-json", encoding="utf-8")
+    async with httpx.AsyncClient() as client:
+        ths3 = THSProvider(client=client, clid_cache_path=corrupt_path)
+        assert ths3._clid_cache == {}
+
+
 def test_eastmoney_provider_rejects_non_positive_auction_rate():
     """A zero or negative auction rate must fail fast instead of misbehaving at request time."""
     client = httpx.AsyncClient()
@@ -1787,3 +1840,307 @@ async def test_eastmoney_and_exchange_fetch_stock_list_filters_delisted():
             ex = ExchangeProvider(client=client, rate_per_sec=100.0)
             ex_stocks = await ex.fetch_stock_list()
             assert [s.symbol for s in ex_stocks] == ["600000.SH", "600053.SH", "000001.SZ"]
+
+
+async def test_ths_clid_cache_write_is_coalesced(tmp_path, monkeypatch):
+    """A burst of concept resolutions shares one cache write instead of one write each."""
+    cache_path = tmp_path / "ths_clid_cache.json"
+    calls = 0
+    real_save = THSProvider._save_clid_cache
+
+    def counting_save(self):
+        nonlocal calls
+        calls += 1
+        real_save(self)
+
+    monkeypatch.setattr(THSProvider, "_save_clid_cache", counting_save)
+    with respx.mock(assert_all_called=True) as mock:
+        for code in ("309121", "309122", "309123", "309124"):
+            mock.get(f"https://q.10jqka.com.cn/gn/detail/code/{code}/").mock(
+                return_value=httpx.Response(200, content=b'<input type="hidden" id="clid" value="886071">')
+            )
+        async with httpx.AsyncClient() as client:
+            ths = THSProvider(
+                client=client,
+                rate_per_sec=100.0,
+                retry_backoff=0.0,
+                clid_cache_path=cache_path,
+                clid_cache_flush_interval=60.0,
+            )
+            codes = ("309121", "309122", "309123", "309124")
+            clids = [await ths._resolve_ths_clid(code) for code in codes]
+
+    assert clids == ["886071"] * 4
+    # First resolution writes immediately; every later one joins the single trailing write.
+    assert calls == 1
+    assert ths._clid_cache_flush_timer is not None
+    ths.flush_clid_cache()
+    assert calls == 2
+    try:
+        cached_clids = json.loads(cache_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        pytest.fail(f"cannot read or parse clid cache: {exc}")
+    assert cached_clids == {c: "886071" for c in codes}
+
+
+async def test_ths_clid_cache_not_configured_never_writes(tmp_path, monkeypatch):
+    """Without a cache path the scheduler must not create timers or write anything."""
+    monkeypatch.setattr(
+        THSProvider, "_save_clid_cache", lambda self: pytest.fail("cache write without a cache path")
+    )
+    async with httpx.AsyncClient() as client:
+        ths = THSProvider(client=client)
+        assert await ths._resolve_ths_clid("886071") == "886071"
+
+
+@pytest.mark.asyncio
+async def test_eltdx_fetch_auction_same_day_series_and_snapshot():
+    """EltdxProvider parses 09:15-09:29 virtual ticks, drops tail auction, and adds 09:25 open match."""
+    from types import SimpleNamespace
+
+    from ashare_crawler.providers.eltdx import EltdxProvider
+
+    series_calls: list[tuple[str, date | None]] = []
+
+    class _FakeAuctions:
+        def series(self, code: str, date: date | None = None):
+            series_calls.append((code, date))
+            return SimpleNamespace(
+                points=[
+                    SimpleNamespace(
+                        time_label="09:15:02",
+                        price=1526.7501,
+                        price_milli=1526750,
+                        matched_volume=221,
+                        unmatched_direction_raw=1,
+                        unmatched_signed_raw=10,
+                    ),
+                    SimpleNamespace(
+                        time_label="09:24:59",
+                        price=1515.3001,
+                        price_milli=1515300,
+                        matched_volume=403,
+                        unmatched_direction_raw=-1,
+                        unmatched_signed_raw=-5,
+                    ),
+                    # Tail auction must be excluded from pre-market call-auction ticks.
+                    SimpleNamespace(
+                        time_label="14:59:59",
+                        price=1531.49,
+                        price_milli=1531490,
+                        matched_volume=178,
+                        unmatched_direction_raw=-1,
+                        unmatched_signed_raw=-44,
+                    ),
+                ]
+            )
+
+    class _FakeQuotes:
+        def get_snapshots(self, codes: list[str]):
+            assert codes == ["sh600519"]
+            return [
+                SimpleNamespace(
+                    pre_close_price=1526.75,
+                    open_price=1518.75,
+                    open_amount_yuan=61205600.0,
+                )
+            ]
+
+    fake_tdx = SimpleNamespace(auctions=_FakeAuctions(), quotes=_FakeQuotes())
+
+    async with httpx.AsyncClient() as client:
+        provider = EltdxProvider(client=client, rate_per_sec=100.0, tdx_client=fake_tdx)
+        ticks = await provider.fetch_auction("600519.SH")
+
+    assert len(series_calls) == 1
+    assert series_calls[0][0] == "sh600519"
+    assert [t.trade_time for t in ticks] == ["09:15:02", "09:24:59", "09:25:00"]
+    assert ticks[0].price == 1526.75
+    assert ticks[0].volume == 221.0
+    assert ticks[0].bs_flag == "B"
+    assert ticks[0].prev_close == 1526.75
+    assert ticks[0].pct_change == 0.0
+    assert ticks[0].source == "eltdx"
+
+    assert ticks[1].price == 1515.3
+    assert ticks[1].bs_flag == "S"
+
+    # Official 09:25:00 match synthesized from snapshot open_price + open_amount_yuan.
+    assert ticks[2].price == 1518.75
+    assert ticks[2].volume == 403.0
+    assert ticks[2].amount == 61205600.0
+    assert ticks[2].bs_flag == "N"
+    assert ticks[2].pct_change == round((1518.75 - 1526.75) / 1526.75 * 100.0, 2)
+
+
+@pytest.mark.asyncio
+async def test_eltdx_fetch_auction_explicit_today_still_falls_back_to_live_session(monkeypatch):
+    """An explicit today trade_date keeps the live-session fallback when today is not yet indexed."""
+    from types import SimpleNamespace
+
+    from ashare_crawler.providers import eltdx as eltdx_module
+    from ashare_crawler.providers.eltdx import EltdxProvider
+
+    today = date(2026, 12, 25)  # Friday
+    fixed_now = datetime(2026, 12, 25, 9, 40, tzinfo=eltdx_module._SHANGHAI_TZ)
+
+    class _FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed_now
+
+    monkeypatch.setattr(eltdx_module, "datetime", _FixedDatetime)
+
+    series_calls: list[date | None] = []
+
+    class _FakeAuctions:
+        def series(self, code: str, date: date | None = None):
+            series_calls.append(date)
+            # Today is not indexed under YYYYMMDD yet; only the live session has points.
+            points = (
+                []
+                if date is not None
+                else [SimpleNamespace(time_label="09:20:00", price_milli=1520000, matched_volume=5)]
+            )
+            return SimpleNamespace(points=points)
+
+    class _FakeQuotes:
+        def get_snapshots(self, codes: list[str]):
+            return [SimpleNamespace(pre_close_price=1520.0, open_price=1520.0, open_amount_yuan=1000.0)]
+
+    async with httpx.AsyncClient() as client:
+        provider = EltdxProvider(
+            client=client,
+            rate_per_sec=100.0,
+            tdx_client=SimpleNamespace(auctions=_FakeAuctions(), quotes=_FakeQuotes()),
+        )
+        ticks = await provider.fetch_auction("600519.SH", trade_date=today)
+
+    assert series_calls == [today, None]
+    assert [t.trade_time for t in ticks] == ["09:20:00", "09:25:00"]
+    assert all(t.trade_date == today for t in ticks)
+
+
+@pytest.mark.asyncio
+async def test_eltdx_fetch_auction_historical_uses_auction_data_helper():
+    """Historical trade_date uses eltdx helpers.auction_data and replaces virtual 09:25 with official match."""
+    from types import SimpleNamespace
+
+    from ashare_crawler.providers.eltdx import EltdxProvider
+
+    helper_calls: list[tuple[str, date | None]] = []
+
+    class _FakeHelpers:
+        def auction_data(self, code: str, date: date | None = None):
+            helper_calls.append((code, date))
+            return SimpleNamespace(
+                pre_close_price=12.10,
+                series=SimpleNamespace(
+                    points=[
+                        SimpleNamespace(
+                            time_label="09:15:00",
+                            price=12.08,
+                            price_milli=12080,
+                            matched_volume=100,
+                            unmatched_direction_raw=0,
+                            unmatched_signed_raw=0,
+                        ),
+                        SimpleNamespace(
+                            time_label="09:25:00",
+                            price=12.07,
+                            price_milli=12070,
+                            matched_volume=999,
+                            unmatched_direction_raw=-1,
+                            unmatched_signed_raw=-10,
+                        ),
+                    ]
+                ),
+                snapshot_0925=SimpleNamespace(
+                    price=12.05,
+                    price_milli=12050,
+                    volume=1729,
+                    trade_amount_yuan=2083445.0,
+                    order_count=127,
+                    side="buy",
+                ),
+            )
+
+    fake_tdx = SimpleNamespace(helpers=_FakeHelpers())
+    target_date = date(2025, 12, 1)
+
+    async with httpx.AsyncClient() as client:
+        provider = EltdxProvider(client=client, rate_per_sec=100.0, tdx_client=fake_tdx)
+        ticks = await provider.fetch_auction("000001.SZ", trade_date=target_date)
+
+    assert helper_calls == [("sz000001", target_date)]
+    assert [t.trade_time for t in ticks] == ["09:15:00", "09:25:00"]
+    assert all(t.trade_date == target_date and t.prev_close == 12.10 for t in ticks)
+    assert ticks[1].price == 12.05
+    assert ticks[1].volume == 1729.0
+    assert ticks[1].amount == 2083445.0
+    assert ticks[1].deal_count == 127
+    assert ticks[1].bs_flag == "B"
+
+
+@pytest.mark.asyncio
+async def test_eltdx_fetch_auction_rejects_boards_handles_empty_and_closes():
+    """EltdxProvider rejects boards, returns [] on non-trading/tail-only days, wraps errors, and closes owned client."""
+    from types import SimpleNamespace
+
+    from ashare_crawler.providers.base import UnsupportedProviderError
+    from ashare_crawler.providers.eltdx import EltdxProvider
+
+    closed = False
+
+    class _FakeAuctions:
+        def __init__(self, fail: bool = False):
+            self.fail = fail
+
+        def series(self, code: str, date: date | None = None):
+            if self.fail:
+                raise RuntimeError("TDX connection reset")
+            return SimpleNamespace(
+                points=[
+                    SimpleNamespace(
+                        time_label="14:57:14",
+                        price=8.7,
+                        price_milli=8700,
+                        matched_volume=100,
+                        unmatched_direction_raw=0,
+                    )
+                ]
+            )
+
+    class _FakeQuotes:
+        def get_snapshots(self, codes: list[str]):
+            raise AssertionError("get_snapshots should not be called when morning points are empty")
+
+    def _close():
+        nonlocal closed
+        closed = True
+
+    async with httpx.AsyncClient() as client:
+        provider = EltdxProvider(
+            client=client,
+            rate_per_sec=100.0,
+            tdx_client_factory=lambda: SimpleNamespace(
+                auctions=_FakeAuctions(),
+                quotes=_FakeQuotes(),
+                close=_close,
+            ),
+        )
+        with pytest.raises(UnsupportedProviderError):
+            await provider.fetch_auction("ths_881155")
+
+        # Afternoon-only points (e.g. BJ or non-trading day) return [] without calling snapshots.
+        assert await provider.fetch_auction("920001.BJ") == []
+        provider.close()
+        assert closed is True
+
+        failing = EltdxProvider(
+            client=client,
+            rate_per_sec=100.0,
+            tdx_client=SimpleNamespace(auctions=_FakeAuctions(fail=True), quotes=_FakeQuotes()),
+        )
+        with pytest.raises(ProviderError, match="TDX connection reset"):
+            await failing.fetch_auction("600519.SH")

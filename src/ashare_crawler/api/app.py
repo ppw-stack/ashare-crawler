@@ -31,6 +31,7 @@ from ashare_crawler.providers import (
     ClashSubscriptionManager,
     CookieStore,
     EastmoneyProvider,
+    EltdxProvider,
     ExchangeProvider,
     FailoverRouter,
     MarketValuationProvider,
@@ -226,10 +227,16 @@ def build_container(settings: Settings) -> AppContainer:
                 and ("intraday" in proxy_providers or "ths" in proxy_providers)
                 else None
             ),
+            clid_cache_path=settings.data_dir / "ths_clid_cache.json",
         ),
         "baostock": BaoStockProvider(
             client=client,
             rate_per_sec=settings.default_rate_limit,
+            timeout=settings.request_timeout,
+        ),
+        "eltdx": EltdxProvider(
+            client=client,
+            rate_per_sec=settings.eltdx_rate_limit,
             timeout=settings.request_timeout,
         ),
         "exchange": ExchangeProvider(
@@ -326,6 +333,28 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
                     baostock_provider.close()
                 except Exception as exc:
                     logger.warning(f"BaoStock logout failed during shutdown: {exc}")
+            ths_provider = container.router.providers.get("ths")
+            if isinstance(ths_provider, THSProvider):
+                try:
+                    ths_provider.flush_clid_cache()
+                except Exception as exc:
+                    logger.warning(f"THS clid cache flush failed during shutdown: {exc}")
+            eltdx_provider = container.router.providers.get("eltdx")
+            if isinstance(eltdx_provider, EltdxProvider):
+                try:
+                    eltdx_provider.close()
+                except (OSError, RuntimeError, ProviderError) as exc:
+                    logger.warning(f"ELTDX client close failed during shutdown: {exc}")
+                except Exception:
+                    # Unknown errors (e.g. programming mistakes) must not be swallowed as a
+                    # routine shutdown warning: log the traceback and let it surface.
+                    logger.exception("Unexpected error closing ELTDX client during shutdown")
+                    # Still release the HTTP client and DuckDB file lock before surfacing it.
+                    try:
+                        await container.client.aclose()
+                    finally:
+                        container.duckdb_store.close()
+                    raise
             await container.client.aclose()
             container.duckdb_store.close()
 
@@ -751,7 +780,7 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
         symbol: str = Query(..., description="Stock symbol (600519.SH or 000001)"),
         trade_date: date | None = Query(default=None, description="Optional date filter (YYYY-MM-DD)"),
         limit: int = Query(default=200, ge=1, le=2000),
-        refresh: bool = Query(default=False, description="Fetch latest same-day auction ticks from Eastmoney"),
+        refresh: bool = Query(default=False, description="Fetch latest auction ticks from upstream (eltdx/eastmoney)"),
     ) -> dict[str, Any]:
         try:
             norm_symbol = normalize_kline_symbol(symbol)
@@ -762,7 +791,7 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
 
         if refresh:
             try:
-                await _c().sync_service.sync_auction(symbols=[norm_symbol])
+                await _c().sync_service.sync_auction(symbols=[norm_symbol], trade_date=trade_date)
             except (ProviderError, TimeoutError, OSError, ValueError) as exc:
                 # Expected upstream/storage failure of this request: log the context and
                 # traceback, then map to 502. Unexpected errors keep propagating.
@@ -1010,6 +1039,7 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
                 return await svc.sync_auction(
                     symbols=symbols_arg,
                     preferred_provider=req.provider,
+                    trade_date=req.start_date,
                 )
             if req.action == "realtime":
                 res = await svc.sync_realtime(req.symbols, preferred_provider=req.provider)

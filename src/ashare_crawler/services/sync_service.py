@@ -36,7 +36,7 @@ from ashare_crawler.models.symbol import (
     normalize_board_code,
     normalize_kline_symbol,
 )
-from ashare_crawler.providers.base import BaseProvider, ProviderError
+from ashare_crawler.providers.base import BaseProvider, ProviderError, UnsupportedProviderError
 from ashare_crawler.providers.router import FailoverRouter
 from ashare_crawler.services.cyq import (
     DEFAULT_CYQ_BINS,
@@ -1663,16 +1663,42 @@ class SyncService:
         sem = asyncio.Semaphore(self.max_concurrency)
         completed = 0
         failed = 0
+        skipped_up_to_date = 0
         bars_written = 0
         errors: list[str] = []
+        now_sh = datetime.now(timezone(timedelta(hours=8)))
+        market_closed_for_end = end_dt < now_sh.date() or (
+            end_dt == now_sh.date() and (now_sh.weekday() >= 5 or now_sh.hour >= 15)
+        )
 
         async def _sync_one(code: str, period: KlinePeriod) -> None:
-            nonlocal completed, failed, bars_written
+            nonlocal completed, failed, skipped_up_to_date, bars_written
             async with sem:
                 eff_start = default_start
                 if incremental and start_date is None:
                     ckpt = self.duckdb_store.get_checkpoint(code, period, AdjustType.NONE)
                     if ckpt is not None:
+                        if ckpt >= end_dt and market_closed_for_end:
+                            self.duckdb_store.clear_sync_failure("board_kline", code, period=period.value)
+                            logger.bind(board_code=code, period=period.value, end_date=end_dt).info(
+                                "board_kline_skipped_up_to_date board_code={} period={} end_date={}",
+                                code,
+                                period.value,
+                                end_dt,
+                            )
+                            skipped_up_to_date += 1
+                            completed += 1
+                            if (completed + failed) % 30 == 0:
+                                self.duckdb_store.update_job(
+                                    job_id,
+                                    completed_items=completed,
+                                    failed_items=failed,
+                                    message=(
+                                        f"progress: bars={bars_written}, ok={completed}, "
+                                        f"skipped={skipped_up_to_date}, failed={failed}"
+                                    ),
+                                )
+                            return
                         overlap_days = 7 if period == KlinePeriod.DAILY else 35
                         eff_start = max(default_start, ckpt - timedelta(days=overlap_days))
 
@@ -1702,14 +1728,18 @@ class SyncService:
                         job_id,
                         completed_items=completed,
                         failed_items=failed,
-                        message=f"progress: bars={bars_written}, ok={completed}, failed={failed}",
+                        message=(
+                            f"progress: bars={bars_written}, ok={completed}, "
+                            f"skipped={skipped_up_to_date}, failed={failed}"
+                        ),
                     )
 
         await asyncio.gather(*(_sync_one(code, period) for code, period in tasks_spec))
-        self.duckdb_store.refresh_views()
+        if bars_written > 0:
+            self.duckdb_store.refresh_views()
 
         status = "completed" if failed == 0 else ("partial" if completed > 0 else "failed")
-        msg = f"bars={bars_written}, ok={completed}, failed={failed}"
+        msg = f"bars={bars_written}, ok={completed}, skipped={skipped_up_to_date}, failed={failed}"
         if errors:
             msg += f" | {'; '.join(errors[:3])}"
         self.duckdb_store.update_job(
@@ -1726,6 +1756,7 @@ class SyncService:
             "boards_processed": len(targets),
             "bars_written": bars_written,
             "completed": completed,
+            "skipped": skipped_up_to_date,
             "failed": failed,
         }
 
@@ -2271,7 +2302,9 @@ class SyncService:
             ]
 
         should_skip_existing = (symbols is None) if skip_existing is None else skip_existing
-        eff_date = trade_date or datetime.now(tz=timezone(timedelta(hours=8))).date()
+        today_sh = datetime.now(tz=timezone(timedelta(hours=8))).date()
+        eff_date = trade_date or today_sh
+        is_historical_auction = trade_date is not None and trade_date != today_sh
         already_synced = 0
         if should_skip_existing and target_symbols and hasattr(self.parquet_store, "auction_symbols_for_date"):
             try:
@@ -2335,13 +2368,36 @@ class SyncService:
         cooldown_waits = 0
         max_cooldown_waits = 2
 
+        all_auction_candidates = [
+            name
+            for name in self.router.priorities.get("auction", [])
+            if name in self.router.providers
+            and getattr(self.router.providers[name].capabilities, "auction", False)
+        ]
+        has_historical_auction_provider = any(
+            getattr(self.router.providers[name], "supports_historical_auction", False)
+            for name in all_auction_candidates
+        )
+        restrict_to_historical = (
+            is_historical_auction
+            and preferred_provider is None
+            and has_historical_auction_provider
+        )
+
         def _auction_candidates() -> list[str]:
-            return [
+            candidates = [
                 name
                 for name in self.router.priorities.get("auction", [])
                 if name in self.router.providers
                 and getattr(self.router.providers[name].capabilities, "auction", False)
             ]
+            if restrict_to_historical:
+                return [
+                    name
+                    for name in candidates
+                    if getattr(self.router.providers[name], "supports_historical_auction", False)
+                ]
+            return candidates
 
         def _all_cooling(candidates: list[str]) -> bool:
             return bool(candidates) and all(self.router.health[name].is_open for name in candidates)
@@ -2478,7 +2534,16 @@ class SyncService:
                     continue
 
                 async def _fetch_auction(provider: BaseProvider, target_sym: str = sym) -> list[AuctionTick]:
-                    return await provider.fetch_auction(target_sym)
+                    # Historical backfill must never be served by a same-day-only provider,
+                    # even when the caller pinned one via ``preferred_provider``.
+                    if (
+                        is_historical_auction
+                        and not getattr(provider, "supports_historical_auction", False)
+                    ):
+                        raise UnsupportedProviderError(
+                            f"{provider.name} does not support historical auction date {eff_date}"
+                        )
+                    return await provider.fetch_auction(target_sym, trade_date=trade_date)
 
                 try:
                     ticks = await self.router.execute(
