@@ -201,6 +201,11 @@ class TencentProvider(BaseProvider):
         Main/ChiNext boards report cumulative volume in lots (100 shares) while STAR
         (688/689) reports in shares; the multiplier is inferred from ``amount / volume``
         against the bar price and converted into per-minute deltas in shares.
+
+        Raises:
+            UnsupportedProviderError: If the symbol is a board code (ths_*).
+            RateLimitError: If Tencent returns HTTP 429.
+            ProviderError: If the payload is malformed or the trade date is invalid.
         """
         if is_board_code(symbol):
             raise UnsupportedProviderError(f"Tencent does not support board intraday: {symbol}")
