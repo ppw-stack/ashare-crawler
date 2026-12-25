@@ -46,6 +46,7 @@ class SyncScheduler:
         monthly_cron_expr: str = "0 4 1 * *",
         enabled: bool = True,
         post_market_intraday_enabled: bool = True,
+        market_sync_enabled: bool = True,
     ) -> None:
         self.sync_service = sync_service
         self.duckdb_store = duckdb_store
@@ -62,6 +63,7 @@ class SyncScheduler:
         self.monthly_cron_expr = monthly_cron_expr
         self.enabled = enabled
         self.post_market_intraday_enabled = post_market_intraday_enabled
+        self.market_sync_enabled = market_sync_enabled
         self._scheduler = AsyncIOScheduler()
 
     def start(self) -> None:
@@ -185,6 +187,15 @@ class SyncScheduler:
             except (httpx.HTTPError, TimeoutError, OSError, ValueError) as exc:
                 logger.warning(f"Post-market intraday sync failed: {exc}")
 
+        # 7. Sync broad market indices, breadth, capital flow, margin, and index valuations
+        if self.market_sync_enabled:
+            try:
+                await self.sync_service.sync_market_overview(
+                    include_intraday=self.post_market_intraday_enabled,
+                )
+            except (ProviderError, httpx.HTTPError, TimeoutError, OSError, ValueError) as exc:
+                logger.exception(f"Post-market market_overview sync failed: {exc}")
+
     async def _sync_periodic_klines(self, period: KlinePeriod, label: str) -> None:
         stocks = self.duckdb_store.query_stocks(limit=10000)
         symbols = [s["symbol"] for s in stocks]
@@ -207,6 +218,15 @@ class SyncScheduler:
         except (httpx.HTTPError, TimeoutError, OSError, ValueError) as exc:
             logger.warning(f"Scheduled {label} board kline incremental sync failed: {exc}")
 
+        if self.market_sync_enabled:
+            try:
+                await self.sync_service.sync_market_indices_kline(
+                    periods=[period],
+                    incremental=True,
+                )
+            except (ProviderError, httpx.HTTPError, TimeoutError, OSError, ValueError) as exc:
+                logger.exception(f"Scheduled {label} market index kline sync failed: {exc}")
+
     async def _run_realtime_sync(
         self,
         *,
@@ -219,12 +239,22 @@ class SyncScheduler:
             return
         stocks = self.duckdb_store.query_stocks(limit=10000, include_latest=False)
         symbols = [s["symbol"] for s in stocks]
-        if not symbols:
-            return
-        try:
-            await self.sync_service.sync_realtime(symbols=symbols)
-        except (ProviderError, httpx.HTTPError, TimeoutError, OSError, ValueError):
-            logger.exception("Scheduled realtime sync failed")
+        if symbols:
+            try:
+                await self.sync_service.sync_realtime(symbols=symbols)
+            except (ProviderError, httpx.HTTPError, TimeoutError, OSError, ValueError):
+                logger.exception("Scheduled realtime sync failed")
+
+        if self.market_sync_enabled:
+            try:
+                await self.sync_service.sync_market_indices_realtime()
+            except (ProviderError, httpx.HTTPError, TimeoutError, OSError, ValueError):
+                logger.exception("Scheduled market index realtime sync failed")
+            if symbols:
+                try:
+                    await self.sync_service.sync_market_breadth(mode="realtime")
+                except (ProviderError, httpx.HTTPError, TimeoutError, OSError, ValueError):
+                    logger.exception("Scheduled realtime market breadth sync failed")
 
     async def _run_intraday_sync(self) -> None:
         try:
@@ -234,6 +264,11 @@ class SyncScheduler:
             )
         except (httpx.HTTPError, TimeoutError, OSError, ValueError):
             logger.exception("Scheduled intraday sync failed")
+        if self.market_sync_enabled:
+            try:
+                await self.sync_service.sync_market_indices_intraday()
+            except (ProviderError, httpx.HTTPError, TimeoutError, OSError, ValueError):
+                logger.exception("Scheduled market index intraday sync failed")
 
     async def _run_auction_sync(self) -> None:
         try:

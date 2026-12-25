@@ -4,6 +4,7 @@ from ashare_crawler.models.symbol import (
     Market,
     Symbol,
     is_board_code,
+    is_index_symbol,
     normalize_board_code,
     normalize_kline_symbol,
 )
@@ -45,3 +46,29 @@ def test_board_code_helpers():
 def test_invalid_symbol_raises():
     with pytest.raises(ValueError):
         Symbol.from_any("AAPL")
+
+
+def test_index_symbol_helpers():
+    """Verify index symbols are recognized for SH/SZ/BJ while stocks and boards are not."""
+    # SH / SZ / BJ index codes are distinguishable from individual stock codes
+    assert is_index_symbol("000001.SH")
+    assert is_index_symbol("1.000001")
+    assert is_index_symbol("sh000300")
+    assert is_index_symbol("399001.SZ")
+    assert is_index_symbol("399006")
+    assert is_index_symbol("899050.BJ")
+    assert is_index_symbol("0.899050")
+
+    # Individual stocks & boards must never match as market indices
+    assert not is_index_symbol("000001.SZ")
+    assert not is_index_symbol("000001")  # bare 000001 defaults to SZ stock (平安银行)
+    assert not is_index_symbol("600519.SH")
+    assert not is_index_symbol("300750.SZ")
+    assert not is_index_symbol("830799.BJ")
+    assert not is_index_symbol("BK0477")
+    assert not is_index_symbol("ths_881155")
+
+    assert Symbol.from_any("399001").standard == "399001.SZ"
+    assert Symbol.from_any("899050").standard == "899050.BJ"
+    assert Symbol.from_any("0.899050").standard == "899050.BJ"
+    assert normalize_kline_symbol("000001.SH") == "000001.SH"

@@ -3,6 +3,7 @@ from pydantic import ValidationError
 
 from ashare_crawler.config import ALL_PROXY_PROVIDERS, Settings
 from ashare_crawler.models.market import ALL_ADJUST_TYPES, AdjustType
+from ashare_crawler.models.market_overview import DEFAULT_MARKET_INDICES
 
 
 def test_parsed_default_adjusts_parses_valid_values():
@@ -47,6 +48,11 @@ def test_parsed_default_adjusts_rejects_invalid_token():
     settings = Settings(default_adjusts="qfq,qf", _env_file=None)
     with pytest.raises(ValueError, match="invalid adjust type in default_adjusts: 'qf'"):
         settings.parsed_default_adjusts()
+
+
+def test_parsed_market_indices_falls_back_to_defaults_when_setting_has_no_tokens():
+    settings = Settings(market_indices=" , \n ,", _env_file=None)
+    assert settings.parsed_market_indices() == [idx.symbol for idx in DEFAULT_MARKET_INDICES]
 
 
 def test_parsed_proxy_urls_deduplicates_and_strips():

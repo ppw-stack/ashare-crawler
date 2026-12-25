@@ -2,6 +2,7 @@
 
 import asyncio
 import random
+from collections.abc import Awaitable
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
@@ -15,12 +16,23 @@ from ashare_crawler.models.market import (
     BoardMember,
     BoardType,
     ConceptBoard,
+    IntradayBar,
     KlineBar,
     KlinePeriod,
     RealtimeQuote,
     StockInfo,
 )
-from ashare_crawler.models.symbol import Symbol, is_board_code, normalize_board_code
+from ashare_crawler.models.market_overview import (
+    MarketCapitalFlowDaily,
+    MarketCapitalFlowIntraday,
+    MarketMarginDaily,
+)
+from ashare_crawler.models.symbol import (
+    Symbol,
+    is_board_code,
+    is_index_symbol,
+    normalize_board_code,
+)
 from ashare_crawler.providers.base import (
     AsyncHttpClient,
     BaseProvider,
@@ -50,6 +62,14 @@ _ADJUST_MAP = {
     AdjustType.QFQ: "1",
     AdjustType.HFQ: "2",
 }
+
+# Upper bound for ``fetch_market_margin(limit=...)`` trading days; larger values only add
+# meaningless pages (the upstream returns at most 200 rows per page).
+MARKET_MARGIN_MAX_LIMIT = 5000
+
+# Upstream failures expected from one SH/SZ capital-flow leg. Anything else is a programming
+# error and propagates unwrapped.
+_MARKET_FLOW_ERRORS = (httpx.HTTPError, ProviderError, ValueError, asyncio.TimeoutError)
 
 
 def _safe_float(val: Any, default: float | None = None) -> float | None:
@@ -87,7 +107,10 @@ class EastmoneyProvider(BaseProvider):
         boards=True,
         board_members=True,
         board_kline=True,
+        intraday=True,
         auction=True,
+        market_capital_flow=True,
+        market_margin=True,
     )
 
     def __init__(
@@ -272,17 +295,18 @@ class EastmoneyProvider(BaseProvider):
         end_date: date,
         adjust: AdjustType = AdjustType.QFQ,
     ) -> list[KlineBar]:
-        """Fetch K-line bars for a stock symbol or board code."""
+        """Fetch K-line bars for a stock symbol, market index, or board code."""
         if is_board_code(symbol):
             return await self.fetch_board_kline(symbol, period, start_date, end_date)
         sym = Symbol.from_any(symbol)
+        eff_adjust = AdjustType.NONE if is_index_symbol(sym.standard) else adjust
         return await self._fetch_kline_by_secid(
             secid=sym.to_eastmoney(),
             symbol=sym.standard,
             period=period,
             start_date=start_date,
             end_date=end_date,
-            adjust=adjust,
+            adjust=eff_adjust,
         )
 
     async def fetch_board_kline(
@@ -323,7 +347,7 @@ class EastmoneyProvider(BaseProvider):
             params = {
                 "fltt": 2,
                 "invt": 2,
-                "fields": "f2,f3,f5,f6,f8,f9,f12,f14,f15,f16,f17,f18,f20,f23",
+                "fields": "f2,f3,f5,f6,f8,f9,f12,f13,f14,f15,f16,f17,f18,f20,f23",
                 "secids": ",".join(s.to_eastmoney() for s in batch),
             }
             payload = await self._get_json(url, params)
@@ -333,7 +357,9 @@ class EastmoneyProvider(BaseProvider):
                 price = _safe_float(item.get("f2"))
                 if not code or price is None:
                     continue
-                sym = Symbol.from_any(code)
+                market_flag = item.get("f13")
+                raw_sym = f"{market_flag}.{code}" if market_flag in (0, 1, "0", "1") else code
+                sym = Symbol.from_any(raw_sym)
                 quotes.append(
                     RealtimeQuote(
                         symbol=sym.standard,
@@ -646,3 +672,372 @@ class EastmoneyProvider(BaseProvider):
                 )
             )
         return ticks
+
+    async def fetch_intraday(self, symbol: str) -> list[IntradayBar]:
+        """Fetch 1-minute intraday bars for a stock or market index from Eastmoney trends2.
+
+        Raises:
+            UnsupportedProviderError: ``symbol`` is a board code, which trends2 does not serve.
+        """
+        if is_board_code(symbol):
+            raise UnsupportedProviderError(f"Eastmoney trends2 does not support board intraday: {symbol}")
+
+        sym = Symbol.from_any(symbol)
+        url = "https://push2his.eastmoney.com/api/qt/stock/trends2/get"
+        params = {
+            "secid": sym.to_eastmoney(),
+            "fields1": "f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13",
+            "fields2": "f51,f52,f53,f54,f55,f56,f57,f58",
+            "ndays": "1",
+            "iscr": "0",
+        }
+        payload = await self._get_json(url, params)
+        data = payload.get("data") or {}
+        trends = data.get("trends") or []
+        if not isinstance(trends, list) or not trends:
+            return []
+
+        prev_close = _safe_float(data.get("preClose"))
+        index_mode = is_index_symbol(sym.standard)
+        bars_by_time: dict[str, IntradayBar] = {}
+        price_sum = 0.0
+        price_cnt = 0
+
+        for entry in trends:
+            if not isinstance(entry, str):
+                continue
+            parts = entry.split(",")
+            if len(parts) < 8:
+                continue
+            dt_parts = parts[0].strip().split()
+            if len(dt_parts) != 2:
+                continue
+            try:
+                trade_dt = date.fromisoformat(dt_parts[0])
+            except ValueError:
+                continue
+            trade_time = dt_parts[1][:5]
+            if not ("09:30" <= trade_time <= "15:00"):
+                continue
+            price = _safe_float(parts[2])
+            if price is None or price <= 0:
+                continue
+            vol_lots = _safe_float(parts[5], 0.0) or 0.0
+            amount = _safe_float(parts[6], 0.0) or 0.0
+            raw_avg = _safe_float(parts[7])
+            price_sum += price
+            price_cnt += 1
+            if index_mode:
+                avg_price = raw_avg if (raw_avg is not None and raw_avg > 0) else round(price_sum / price_cnt, 4)
+            else:
+                avg_price = raw_avg if (raw_avg is not None and raw_avg > 0) else price
+            pct_change = (
+                round((price - prev_close) / prev_close * 100.0, 2)
+                if prev_close is not None and prev_close > 0
+                else None
+            )
+            bars_by_time[trade_time] = IntradayBar(
+                symbol=sym.standard,
+                trade_date=trade_dt,
+                trade_time=trade_time,
+                price=price,
+                avg_price=avg_price,
+                prev_close=prev_close,
+                volume=round(vol_lots * 100.0, 2),
+                amount=round(amount, 2),
+                pct_change=pct_change,
+                source=self.name,
+            )
+
+        return [bars_by_time[t] for t in sorted(bars_by_time.keys())]
+
+    async def _gather_market_flow_parts(
+        self,
+        what: str,
+        sh_coro: Awaitable[Any],
+        sz_coro: Awaitable[Any],
+    ) -> tuple[Any, Any]:
+        """Run the SH and SZ legs of a market capital-flow request and map failures to a domain error.
+
+        Both legs always run to completion, so a slow leg is never left running detached
+        after the other one fails. Per-request timeouts come from the shared HTTP client.
+
+        Raises:
+            ProviderError: Either leg fails with an expected upstream error (transport/HTTP
+                failure, timeout, rate limit, invalid payload). The message names the failing
+                market(s) and the first cause is chained.
+        """
+        results = await asyncio.gather(sh_coro, sz_coro, return_exceptions=True)
+        errors: list[str] = []
+        first_exc: Exception | None = None
+        for market, res in zip(("SH", "SZ"), results, strict=True):
+            if not isinstance(res, BaseException):
+                continue
+            if not isinstance(res, _MARKET_FLOW_ERRORS):
+                raise res
+            logger.warning("Eastmoney {} failed for {}: {!r}", what, market, res)
+            errors.append(f"{market}: {res}")
+            if first_exc is None:
+                first_exc = res
+        if errors:
+            raise ProviderError(f"Eastmoney {what} failed ({'; '.join(errors)})") from first_exc
+        return results[0], results[1]
+
+    async def _fetch_single_market_fflow_daily(
+        self,
+        secid: str,
+        limit: int,
+    ) -> dict[date, tuple[float, float, float, float, float, float | None]]:
+        """Fetch one market's daily capital-flow klines.
+
+        Raises:
+            RateLimitError: The server responded with HTTP 429.
+            ProviderError: The response body is not a JSON object.
+            httpx.HTTPError: The request failed (including timeout) or returned a non-2xx status.
+            ValueError: The response body is not valid JSON.
+        """
+        url = "https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get"
+        params = {
+            "lmt": max(1, min(limit, 500)),
+            "klt": "101",
+            "secid": secid,
+            "fields1": "f1,f2,f3,f7",
+            "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61,f62,f63",
+        }
+        payload = await self._get_json(url, params)
+        klines = (payload.get("data") or {}).get("klines") or []
+        out: dict[date, tuple[float, float, float, float, float, float | None]] = {}
+        for row in klines:
+            if not isinstance(row, str):
+                continue
+            parts = row.split(",")
+            if len(parts) < 6:
+                continue
+            try:
+                dt = date.fromisoformat(parts[0].strip()[:10])
+            except ValueError:
+                continue
+            main_net = _safe_float(parts[1], 0.0) or 0.0
+            small_net = _safe_float(parts[2], 0.0) or 0.0
+            medium_net = _safe_float(parts[3], 0.0) or 0.0
+            large_net = _safe_float(parts[4], 0.0) or 0.0
+            super_large_net = _safe_float(parts[5], 0.0) or 0.0
+            main_ratio = _safe_float(parts[6]) if len(parts) > 6 else None
+            out[dt] = (main_net, super_large_net, large_net, medium_net, small_net, main_ratio)
+        return out
+
+    async def fetch_market_capital_flow(
+        self,
+        start_date: date | None = None,
+        end_date: date | None = None,
+        limit: int = 120,
+    ) -> list[MarketCapitalFlowDaily]:
+        """Fetch combined SH + SZ daily market capital flow from Eastmoney.
+
+        Raises:
+            ProviderError: The SH or SZ leg fails; the message names the failing market(s).
+        """
+        sh_map, sz_map = await self._gather_market_flow_parts(
+            "daily market capital flow",
+            self._fetch_single_market_fflow_daily("1.000001", limit),
+            self._fetch_single_market_fflow_daily("0.399001", limit),
+        )
+        all_dates = sorted(set(sh_map.keys()) | set(sz_map.keys()))
+        if start_date is not None:
+            all_dates = [d for d in all_dates if d >= start_date]
+        if end_date is not None:
+            all_dates = [d for d in all_dates if d <= end_date]
+
+        items: list[MarketCapitalFlowDaily] = []
+        for dt in all_dates:
+            sh = sh_map.get(dt)
+            sz = sz_map.get(dt)
+            main_net = (sh[0] if sh else 0.0) + (sz[0] if sz else 0.0)
+            super_net = (sh[1] if sh else 0.0) + (sz[1] if sz else 0.0)
+            large_net = (sh[2] if sh else 0.0) + (sz[2] if sz else 0.0)
+            medium_net = (sh[3] if sh else 0.0) + (sz[3] if sz else 0.0)
+            small_net = (sh[4] if sh else 0.0) + (sz[4] if sz else 0.0)
+            ratios = [v[5] for v in (sh, sz) if v is not None and v[5] is not None]
+            main_ratio = round(sum(ratios) / len(ratios), 2) if ratios else None
+            items.append(
+                MarketCapitalFlowDaily(
+                    trade_date=dt,
+                    main_net=round(main_net, 2),
+                    super_large_net=round(super_net, 2),
+                    large_net=round(large_net, 2),
+                    medium_net=round(medium_net, 2),
+                    small_net=round(small_net, 2),
+                    main_ratio=main_ratio,
+                    sh_main_net=round(sh[0], 2) if sh else None,
+                    sz_main_net=round(sz[0], 2) if sz else None,
+                    source=self.name,
+                )
+            )
+        return items
+
+    async def _fetch_single_market_fflow_intraday(
+        self,
+        secid: str,
+    ) -> dict[tuple[date, str], tuple[float, float, float, float, float]]:
+        """Fetch one market's 1-minute cumulative capital-flow klines.
+
+        Raises:
+            RateLimitError: The server responded with HTTP 429.
+            ProviderError: The response body is not a JSON object.
+            httpx.HTTPError: The request failed (including timeout) or returned a non-2xx status.
+            ValueError: The response body is not valid JSON.
+        """
+        url = "https://push2.eastmoney.com/api/qt/stock/fflow/kline/get"
+        params = {
+            "lmt": "0",
+            "klt": "1",
+            "secid": secid,
+            "fields1": "f1,f2,f3,f7",
+            "fields2": "f51,f52,f53,f54,f55,f56",
+        }
+        payload = await self._get_json(url, params)
+        klines = (payload.get("data") or {}).get("klines") or []
+        out: dict[tuple[date, str], tuple[float, float, float, float, float]] = {}
+        for row in klines:
+            if not isinstance(row, str):
+                continue
+            parts = row.split(",")
+            if len(parts) < 6:
+                continue
+            dt_parts = parts[0].strip().split()
+            if len(dt_parts) != 2:
+                continue
+            try:
+                dt = date.fromisoformat(dt_parts[0])
+            except ValueError:
+                continue
+            t_str = dt_parts[1][:5]
+            out[(dt, t_str)] = (
+                _safe_float(parts[1], 0.0) or 0.0,
+                _safe_float(parts[5], 0.0) or 0.0,
+                _safe_float(parts[4], 0.0) or 0.0,
+                _safe_float(parts[3], 0.0) or 0.0,
+                _safe_float(parts[2], 0.0) or 0.0,
+            )
+        return out
+
+    async def fetch_market_capital_flow_intraday(self) -> list[MarketCapitalFlowIntraday]:
+        """Fetch current trading-day 1-minute cumulative SH + SZ market capital flows.
+
+        Raises:
+            ProviderError: The SH or SZ leg fails; the message names the failing market(s).
+        """
+        sh_map, sz_map = await self._gather_market_flow_parts(
+            "intraday market capital flow",
+            self._fetch_single_market_fflow_intraday("1.000001"),
+            self._fetch_single_market_fflow_intraday("0.399001"),
+        )
+        all_keys = sorted(set(sh_map.keys()) | set(sz_map.keys()))
+        items: list[MarketCapitalFlowIntraday] = []
+        for dt, t_str in all_keys:
+            sh = sh_map.get((dt, t_str))
+            sz = sz_map.get((dt, t_str))
+            items.append(
+                MarketCapitalFlowIntraday(
+                    trade_date=dt,
+                    trade_time=t_str,
+                    main_net=round((sh[0] if sh else 0.0) + (sz[0] if sz else 0.0), 2),
+                    super_large_net=round((sh[1] if sh else 0.0) + (sz[1] if sz else 0.0), 2),
+                    large_net=round((sh[2] if sh else 0.0) + (sz[2] if sz else 0.0), 2),
+                    medium_net=round((sh[3] if sh else 0.0) + (sz[3] if sz else 0.0), 2),
+                    small_net=round((sh[4] if sh else 0.0) + (sz[4] if sz else 0.0), 2),
+                    source=self.name,
+                )
+            )
+        return items
+
+    async def fetch_market_margin(
+        self,
+        start_date: date | None = None,
+        end_date: date | None = None,
+        limit: int = 250,
+    ) -> list[MarketMarginDaily]:
+        """Fetch daily SH + SZ margin trading & securities lending summary from Eastmoney Datacenter.
+
+        Raises:
+            ValueError: ``limit`` is outside ``[1, MARKET_MARGIN_MAX_LIMIT]``.
+            RateLimitError: The server responded with HTTP 429.
+            ProviderError: The response body is not a JSON object.
+            httpx.HTTPError: The request failed (including timeout) or returned a non-2xx status.
+        """
+        if not 1 <= limit <= MARKET_MARGIN_MAX_LIMIT:
+            raise ValueError(f"limit must be between 1 and {MARKET_MARGIN_MAX_LIMIT}, got {limit}")
+        url = "https://datacenter-web.eastmoney.com/api/data/v1/get"
+        page = 1
+        page_size = min(max(limit, 50), 200)
+        by_date: dict[date, MarketMarginDaily] = {}
+
+        while len(by_date) < limit:
+            params = {
+                "reportName": "RPTA_RZRQ_LSHJ",
+                "columns": "ALL",
+                "source": "WEB",
+                "pageNumber": page,
+                "pageSize": page_size,
+                "sortColumns": "DIM_DATE",
+                "sortTypes": "-1",
+            }
+            payload = await self._get_json(url, params)
+            result = payload.get("result") or {}
+            rows = result.get("data") or []
+            if not isinstance(rows, list) or not rows:
+                break
+
+            reached_start = False
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                raw_dt = str(row.get("DIM_DATE") or "").strip()
+                if len(raw_dt) < 10:
+                    continue
+                try:
+                    dt = date.fromisoformat(raw_dt[:10])
+                except ValueError:
+                    continue
+                if end_date is not None and dt > end_date:
+                    continue
+                if start_date is not None and dt < start_date:
+                    reached_start = True
+                    continue
+
+                rz_balance = _safe_float(row.get("RZYE"), 0.0) or 0.0
+                rz_buy = _safe_float(row.get("RZMRE"), 0.0) or 0.0
+                rz_repay = _safe_float(row.get("RZCHE"), 0.0) or 0.0
+                rz_net_buy = _safe_float(row.get("RZJME"))
+                if rz_net_buy is None:
+                    rz_net_buy = rz_buy - rz_repay
+                rq_balance = _safe_float(row.get("RQYE"), 0.0) or 0.0
+                total_balance = _safe_float(row.get("RZRQYE"))
+                if total_balance is None:
+                    total_balance = rz_balance + rq_balance
+
+                by_date[dt] = MarketMarginDaily(
+                    trade_date=dt,
+                    rz_balance=round(rz_balance, 2),
+                    rz_buy=round(rz_buy, 2),
+                    rz_repay=round(rz_repay, 2),
+                    rz_net_buy=round(rz_net_buy, 2),
+                    rq_balance=round(rq_balance, 2),
+                    total_balance=round(total_balance, 2),
+                    balance_delta=None,
+                    source=self.name,
+                )
+
+            total_pages = int(result.get("pages") or 1)
+            if reached_start or page >= total_pages or len(rows) < page_size:
+                break
+            page += 1
+
+        ordered = [by_date[d] for d in sorted(by_date.keys())]
+        for idx in range(1, len(ordered)):
+            ordered[idx].balance_delta = round(
+                ordered[idx].total_balance - ordered[idx - 1].total_balance, 2
+            )
+        if len(ordered) > limit:
+            ordered = ordered[-limit:]
+        return ordered

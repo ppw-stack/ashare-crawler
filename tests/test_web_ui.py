@@ -1107,6 +1107,112 @@ if (testCase === 'sidebar_fallback') {
     const afterDesktop = getEl('providers-tbody').innerHTML;
     console.log(JSON.stringify({ beforeDesktop, beforeMobile, modalOpen, statusBefore, inputCleared, msgText, afterDesktop, requests }));
   })();
+} else if (testCase === 'market_dashboard') {
+  const results = {};
+  vm.runInContext(`
+    results = {};
+  `, ctx);
+  vm.runInContext(`
+    renderMarketIndicesGrid([
+      {
+        symbol: '000001.SH',
+        name: '上证指数<img src=x onerror=alert(1)>',
+        market: 'SH',
+        price: 3355.25,
+        pct_change: 1.05,
+        change_amount: 34.8,
+        amount: 520000000000,
+        sparkline: [{ trade_date: '2026-12-24', close: 3320 }, { trade_date: '2026-12-25', close: 3355.25 }]
+      }
+    ]);
+    renderMarketBreadth(
+      {
+        trade_date: '2026-12-25',
+        up_count: 3500,
+        down_count: 1400,
+        flat_count: 100,
+        total_count: 5000,
+        advance_ratio: 70.0,
+        limit_up_count: 88,
+        limit_down_count: 6,
+        up_over_5_count: 260,
+        down_over_5_count: 42,
+        median_pct_change: 0.95,
+        total_amount: 1650000000000,
+        sh_amount: 720000000000,
+        sz_amount: 910000000000,
+        bj_amount: 20000000000,
+        amount_delta: 120000000000,
+        amount_delta_pct: 7.84,
+        above_ma20_ratio: 62.5,
+        above_ma60_ratio: 54.0,
+        distribution: { '0~3%': 2100, '-3~0%': 900, '>9%': 88 },
+        source: 'realtime'
+      },
+      []
+    );
+    renderMarketValuations([
+      {
+        symbol: '000300.SH',
+        name: '沪深300<script>bad()</script>',
+        pe_ttm: 12.1,
+        pb: 1.35,
+        dividend_yield: 2.95,
+        roe: 11.2,
+        active_pe_percentile: 18.2,
+        active_pb_percentile: 14.5,
+        valuation_zone: 'undervalued',
+        trade_date: '2026-12-25',
+        source: 'danjuan'
+      }
+    ]);
+    renderIndexSidebar([
+      { symbol: '000001.SH', name: '上证指数', market: 'SH', price: 3355.25, pct_change: 1.05 }
+    ]);
+  `, ctx);
+  results.indicesHtml = getEl('market-indices-grid').innerHTML;
+  results.distHtml = getEl('market-dist-chart').innerHTML;
+  results.totalAmount = getEl('mb-total-amount').textContent;
+  results.limitUp = getEl('mb-limit-up').textContent;
+  results.valHtml = getEl('market-valuation-tbody').innerHTML;
+  results.sidebarHtml = getEl('stock-list').innerHTML;
+  results.isIdxSh = vm.runInContext("isIndexSymbol('000001.SH')", ctx);
+  results.isIdxSzStock = vm.runInContext("isIndexSymbol('000001.SZ')", ctx);
+  results.isIdxBj = vm.runInContext("isIndexSymbol('899050.BJ')", ctx);
+  console.log(JSON.stringify(results));
+} else if (testCase === 'market_request_guards') {
+  const pending = [];
+  sandbox.URLSearchParams = URLSearchParams;
+  sandbox.fetch = (url) => new Promise((resolve) => {
+    const range = new URL('http://localhost' + url).searchParams.get('range');
+    pending.push(() => resolve({ ok: true, status: 200, json: async () => ({ range, indices: [] }) }));
+  });
+  sandbox.settleMarketRequest = (index) => pending[index]();
+
+  (async () => {
+    const outcome = await vm.runInContext(`
+      (async () => {
+        switchPage = () => {};
+        openIndexInKline('000001.SH', '上证指数', 'SH');
+        const tabs = { sidebarTab: state.sidebarTab, sidebarStateTab: state.sidebarState.tab };
+        // Range 3m request in flight; the user switches to 1y before it answers.
+        const stale = loadMarketWorkspace();
+        state.market.range = '1y';
+        const latest = loadMarketWorkspace();
+        // The newer request answers first, then the stale one arrives late.
+        settleMarketRequest(1);
+        await latest;
+        const afterLatest = state.market.overview.range;
+        settleMarketRequest(0);
+        await stale;
+        return { tabs, afterLatest, afterStale: state.market.overview.range };
+      })()
+    `, ctx);
+    console.log(JSON.stringify(outcome));
+  })().catch(err => {
+    console.error(err);
+    process.exit(1);
+  });
 } else {
   throw new Error('Unknown testCase: ' + testCase);
 }
@@ -1537,3 +1643,33 @@ def test_provider_cookie_hot_reload_modal():
         "persist": True,
         "reset_breaker": True,
     }
+
+
+def test_market_dashboard_renders_safely_and_supports_index_sidebar():
+    """Verify the market dashboard HTML-escapes index/valuation text and the sidebar lists index entries."""
+    out = _run_ui_case("market_dashboard")
+    # XSS escaping on index names and valuation table
+    assert "<img src=x onerror=alert(1)>" not in out["indicesHtml"]
+    assert "&lt;img src=x onerror=alert(1)&gt;" in out["indicesHtml"]
+    assert "<script>bad()</script>" not in out["valHtml"]
+    assert "&lt;script&gt;bad()&lt;/script&gt;" in out["valHtml"]
+    # Core metrics & sparkline & valuation badge rendered
+    assert "3,355.25" in out["indicesHtml"]
+    assert "<polyline" in out["indicesHtml"]
+    assert out["totalAmount"] == "1.65万亿"
+    assert out["limitUp"] == "88"
+    assert "2100" in out["distHtml"]
+    assert "低估" in out["valHtml"]
+    assert "000001.SH" in out["sidebarHtml"]
+    assert out["isIdxSh"] is True
+    assert out["isIdxSzStock"] is False
+    assert out["isIdxBj"] is True
+
+
+def test_market_workspace_ignores_stale_responses_and_syncs_index_sidebar_tab():
+    """A late response for an old range must not overwrite the newest one, and opening an index
+    from the dashboard must switch the sidebar list state to the index tab."""
+    out = _run_ui_case("market_request_guards")
+    assert out["tabs"] == {"sidebarTab": "index", "sidebarStateTab": "index"}
+    assert out["afterLatest"] == "1y"
+    assert out["afterStale"] == "1y"

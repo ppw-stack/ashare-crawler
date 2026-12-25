@@ -266,3 +266,30 @@
 - 加载优先级：运行时更新 / 持久化文件 > 环境变量（`ASHARE_THS_COOKIE` / `ASHARE_XUEQIU_COOKIE`）。
 - 磁盘文件以原子替换方式写入并设置权限为 `0600`；接口返回值与日志仅输出脱敏键名与长度，不打印 Cookie 明文。
 
+## 大盘指标（宽基指数、市场宽度、资金流向、两融与估值）
+
+新增独立「大盘指标」标签页，并在「K线与行情分析」侧边栏加入「大盘指数」分类（支持查看完整分时/日/周/月 K 线、MA 及 MACD/KDJ/RSI/BOLL，不复权展示）。
+
+- **核心指数**：默认内置 10 只核心宽基指数（`000001.SH` 上证指数、`399001.SZ` 深证成指、`399006.SZ` 创业板指、`000688.SH` 科创50、`899050.BJ` 北证50、`000300.SH` 沪深300、`000016.SH` 上证50、`000905.SH` 中证500、`000852.SH` 中证1000、`000985.SH` 中证全指），独立存于 `market_indices` 表，不污染个股股票池。
+- **市场宽度与成交额**：盘中基于本地全市场 `realtime_snapshots` 实时聚合，盘后及历史基于本地日 K Parquet 批量计算（含分板块涨跌停阈值、11 档涨跌幅分布、中位数涨跌幅、沪深京成交额及环比、站上 MA20/MA60 个股占比），持久化至 `market_breadth_daily`。
+- **主力资金与两融**：大盘主力/超大单/大单/中单/小单净流入由东方财富沪深接口汇总（支持日度与当日分时），落盘 `market_capital_flow_daily`；沪深两融余额与融资净买入（T+1 披露）落盘 `market_margin_daily`。
+- **指数估值分位**：拉取核心指数 PE-TTM / PB / 股息率 / ROE 历史落盘 `index_valuation_daily`，本地统一计算近 3 年 / 5 年 / 10 年 / 全部历史分位及低估/适中/偏高区间；外部不可用时回退本地全市场 PE/PB 中位数估算。
+
+### 接口
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/api/market/overview` | 大盘看板聚合数据（`range=1m\|3m\|6m\|1y\|3y`，`valuation_window=3y\|5y\|10y\|all`） |
+| `GET` | `/api/market/indices` | Tracked 宽基指数列表与最新点位/涨跌幅（支持 `q`、`category`） |
+| `GET` | `/api/market/breadth` | 市场宽度与两市成交额历史序列及最新单日分布 |
+| `GET` | `/api/market/capital-flow` | 大盘主力资金流向（`mode=daily\|intraday`） |
+| `GET` | `/api/market/margin` | 沪深两融余额与融资净买入（标注 `is_t_plus_1`） |
+| `GET` | `/api/market/valuation` | 指数估值汇总；传 `symbol`（如 `000300.SH`）时返回历史曲线与 20%/50%/80% 分位线 |
+| `POST` | `/api/sync/trigger` | 新增 `action`：`market_overview`（一键全量）、`index_kline`、`market_breadth`、`market_capital_flow`、`market_margin`、`index_valuation` |
+
+### 调度、监控与回滚
+
+- **自动调度**：盘中每 5 分钟同步指数实时行情/当日日 K 及当日市场宽度；午盘/收盘同步指数分时；盘后（16:15）执行全量大盘同步；周末/月初同步指数周线与月线。
+- **开关与自定义**：`ASHARE_MARKET_SYNC_ENABLED`（默认 `true`）控制大盘定时同步；`ASHARE_MARKET_INDICES` 可选覆盖跟踪指数列表。
+- **监控与回滚**：`GET /api/health` 返回 `market_index_count`、`market_breadth_days`、`market_capital_flow_days`、`market_margin_days`、`index_valuation_rows`；将 `ASHARE_MARKET_SYNC_ENABLED=false` 重启即可关闭大盘定时同步，新增 DuckDB 表不影响旧版运行。
+

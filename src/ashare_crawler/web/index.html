@@ -72,6 +72,7 @@
       body { padding-bottom: calc(64px + env(safe-area-inset-bottom)); }
       body[data-page="kline"] .hide-on-kline-mobile { display: none !important; }
       body[data-page="scraping"] .show-on-kline-mobile,
+      body[data-page="market"] .show-on-kline-mobile,
       body[data-page="portfolio"] .show-on-kline-mobile { display: none !important; }
       body.sheet-open { overflow: hidden; }
     }
@@ -114,6 +115,11 @@
           class="px-3 py-1 rounded-md text-[13px] font-semibold transition-all flex items-center gap-1.5 bg-surface-container-lowest text-primary shadow-sm">
           <span class="material-symbols-outlined text-[16px]">cloud_sync</span>
           <span>数据抓取与调度</span>
+        </button>
+        <button id="nav-market" onclick="switchPage('market')" type="button"
+          class="px-3 py-1 rounded-md text-[13px] font-medium transition-all flex items-center gap-1.5 text-on-surface-variant hover:text-on-surface">
+          <span class="material-symbols-outlined text-[16px]">insights</span>
+          <span>大盘指标</span>
         </button>
         <button id="nav-kline" onclick="switchPage('kline')" type="button"
           class="px-3 py-1 rounded-md text-[13px] font-medium transition-all flex items-center gap-1.5 text-on-surface-variant hover:text-on-surface">
@@ -158,10 +164,14 @@
 
   <!-- Mobile Bottom Navigation -->
   <nav aria-label="页面切换" class="lg:hidden fixed bottom-0 inset-x-0 z-50 bg-surface-container-lowest/95 backdrop-blur border-t border-outline-variant pb-safe">
-    <div class="grid grid-cols-3 h-16 px-3 gap-2">
+    <div class="grid grid-cols-4 h-16 px-2 gap-1.5">
       <button type="button" id="mnav-scraping" onclick="switchPage('scraping')" class="mnav-btn my-2 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors bg-primary-fixed text-primary">
         <span class="material-symbols-outlined text-[22px]">cloud_sync</span>
         <span>数据抓取</span>
+      </button>
+      <button type="button" id="mnav-market" onclick="switchPage('market')" class="mnav-btn my-2 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors text-on-surface-variant">
+        <span class="material-symbols-outlined text-[22px]">insights</span>
+        <span>大盘指标</span>
       </button>
       <button type="button" id="mnav-kline" onclick="switchPage('kline')" class="mnav-btn my-2 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors text-on-surface-variant">
         <span class="material-symbols-outlined text-[22px]">monitoring</span>
@@ -275,11 +285,15 @@
         <!-- Action Pills -->
         <div>
           <label class="block text-[11px] font-semibold text-on-surface-variant mb-1.5">任务类型</label>
-          <div class="grid grid-cols-3 gap-1.5 bg-surface-container-low p-1 rounded-lg border border-outline-variant" id="sync-action-group">
+          <div class="grid grid-cols-4 gap-1.5 bg-surface-container-low p-1 rounded-lg border border-outline-variant" id="sync-action-group">
             <button type="button" data-action="kline" onclick="selectSyncAction('kline')"
               class="sync-action-btn py-1.5 px-2 rounded-md text-[12px] font-semibold bg-surface-container-lowest text-primary shadow-sm transition-all">K线数据</button>
             <button type="button" data-action="intraday" onclick="selectSyncAction('intraday')"
               class="sync-action-btn py-1.5 px-2 rounded-md text-[12px] font-medium text-on-surface-variant hover:text-on-surface transition-all">分时数据</button>
+            <button type="button" data-action="market_overview" onclick="selectSyncAction('market_overview')"
+              class="sync-action-btn py-1.5 px-2 rounded-md text-[12px] font-medium text-on-surface-variant hover:text-on-surface transition-all">大盘全量</button>
+            <button type="button" data-action="index_kline" onclick="selectSyncAction('index_kline')"
+              class="sync-action-btn py-1.5 px-2 rounded-md text-[12px] font-medium text-on-surface-variant hover:text-on-surface transition-all">指数K线</button>
             <button type="button" data-action="board_kline" onclick="selectSyncAction('board_kline')"
               class="sync-action-btn py-1.5 px-2 rounded-md text-[12px] font-medium text-on-surface-variant hover:text-on-surface transition-all">板块K线</button>
             <button type="button" data-action="stock_list" onclick="selectSyncAction('stock_list')"
@@ -379,6 +393,7 @@
               <option value="baostock">证券宝 (baostock)</option>
               <option value="eltdx">通达信 (eltdx)</option>
               <option value="exchange">沪深交易所 (exchange)</option>
+              <option value="market_valuation">指数估值 (market_valuation)</option>
             </select>
           </div>
           <div class="flex flex-wrap items-center gap-x-4 sm:gap-x-3 gap-y-2 sm:gap-y-1.5 text-[13px] sm:text-[12px] text-on-surface-variant pb-1.5">
@@ -456,6 +471,296 @@
     </section>
   </main>
 
+  <!-- ==================== VIEW 1.5: 大盘指标 ==================== -->
+  <main id="view-market" class="hidden flex-1 w-full max-w-[1760px] mx-auto px-4 sm:px-6 py-4 sm:py-5 space-y-4 sm:space-y-5">
+
+    <!-- Market Header & Controls -->
+    <section class="flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <div class="w-9 h-9 rounded-xl bg-primary-fixed/80 text-primary flex items-center justify-center shrink-0">
+          <span class="material-symbols-outlined text-[20px]">insights</span>
+        </div>
+        <div class="min-w-0">
+          <h1 class="text-[18px] sm:text-[20px] font-bold tracking-tight text-on-surface">A 股大盘全景指标</h1>
+          <p class="text-[11px] sm:text-[12px] text-on-surface-variant font-mono tabular-nums" id="market-updated-at">等待加载大盘数据...</p>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2">
+        <div class="inline-flex items-center bg-surface-container-lowest p-0.5 rounded-lg border border-outline-variant shadow-sm" aria-label="趋势时间区间">
+          <button type="button" data-mrange="1m" onclick="setMarketRange('1m')" class="mrange-pill px-2.5 py-1 rounded text-[11px] font-medium text-on-surface-variant hover:text-on-surface">近1月</button>
+          <button type="button" data-mrange="3m" onclick="setMarketRange('3m')" class="mrange-pill px-2.5 py-1 rounded text-[11px] font-semibold bg-primary-fixed text-primary">近3月</button>
+          <button type="button" data-mrange="6m" onclick="setMarketRange('6m')" class="mrange-pill px-2.5 py-1 rounded text-[11px] font-medium text-on-surface-variant hover:text-on-surface">近6月</button>
+          <button type="button" data-mrange="1y" onclick="setMarketRange('1y')" class="mrange-pill px-2.5 py-1 rounded text-[11px] font-medium text-on-surface-variant hover:text-on-surface">近1年</button>
+        </div>
+        <button id="btn-sync-market" type="button" onclick="triggerMarketOverviewSync()"
+          class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-primary-container hover:bg-primary text-on-primary text-[12px] font-semibold active:scale-[0.98] transition shadow-sm">
+          <span class="material-symbols-outlined text-[16px]">sync</span>
+          <span id="btn-sync-market-label">一键同步大盘</span>
+        </button>
+      </div>
+    </section>
+
+    <div id="market-action-toast" class="hidden text-[12px] font-mono px-3 py-2 rounded-lg border"></div>
+
+    <!-- Section A: Core Market Indices Matrix -->
+    <section aria-label="核心大盘指数" class="space-y-2.5">
+      <div class="flex items-center justify-between">
+        <h2 class="text-[14px] font-semibold text-on-surface flex items-center gap-1.5">
+          <span class="material-symbols-outlined text-primary-container text-[18px]">stacked_line_chart</span>
+          <span>核心宽基指数行情</span>
+        </h2>
+        <span class="text-[11px] text-on-surface-variant">点击任意指数卡片进入 K 线分析</span>
+      </div>
+      <div id="market-indices-grid" class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
+        <div class="col-span-full py-8 text-center text-xs text-on-surface-variant bg-surface-container-lowest border border-outline-variant rounded-xl">加载大盘指数中...</div>
+      </div>
+    </section>
+
+    <!-- Section B: Market Breadth & Turnover Trend -->
+    <section class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+      <!-- Left (5 cols): Today's Market Breadth & Distribution -->
+      <div class="lg:col-span-5 bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm p-4 sm:p-5 flex flex-col gap-4">
+        <div class="flex items-center justify-between border-b border-outline-variant pb-2.5">
+          <div class="flex items-center gap-2">
+            <span class="material-symbols-outlined text-primary-container">equalizer</span>
+            <h2 class="text-[15px] font-semibold text-on-surface">市场宽度与涨跌分布</h2>
+          </div>
+          <span id="market-breadth-date" class="font-mono text-[11px] text-on-surface-variant bg-surface-container-low px-2 py-0.5 rounded border border-outline-variant">--</span>
+        </div>
+
+        <!-- Up / Flat / Down Ratio Bar -->
+        <div class="space-y-1.5">
+          <div class="flex items-center justify-between text-[12px] font-mono tabular-nums">
+            <span class="text-up font-semibold">上涨 <span id="mb-up-count">-</span></span>
+            <span class="text-on-surface-variant">平盘 <span id="mb-flat-count">-</span></span>
+            <span class="text-down font-semibold">下跌 <span id="mb-down-count">-</span></span>
+          </div>
+          <div class="h-2.5 w-full rounded-full bg-surface-container overflow-hidden flex">
+            <div id="mb-bar-up" class="h-full bg-up transition-all" style="width: 50%"></div>
+            <div id="mb-bar-flat" class="h-full bg-outline/50 transition-all" style="width: 0%"></div>
+            <div id="mb-bar-down" class="h-full bg-down transition-all" style="width: 50%"></div>
+          </div>
+          <div class="flex items-center justify-between text-[11px] text-on-surface-variant font-mono tabular-nums">
+            <span>上涨占比 <strong id="mb-adv-ratio" class="text-on-surface">-</strong></span>
+            <span>涨跌幅中位数 <strong id="mb-median-pct" class="text-on-surface">-</strong></span>
+          </div>
+        </div>
+
+        <!-- Sentiment Badges -->
+        <div class="grid grid-cols-3 sm:grid-cols-6 lg:grid-cols-3 gap-2 text-center">
+          <div class="rounded-lg bg-up-bg/45 border border-up/15 px-2 py-2">
+            <div class="text-[10px] text-on-surface-variant">涨停</div>
+            <div id="mb-limit-up" class="font-mono text-[15px] font-bold text-up tabular-nums">-</div>
+          </div>
+          <div class="rounded-lg bg-down-bg/45 border border-down/15 px-2 py-2">
+            <div class="text-[10px] text-on-surface-variant">跌停</div>
+            <div id="mb-limit-down" class="font-mono text-[15px] font-bold text-down tabular-nums">-</div>
+          </div>
+          <div class="rounded-lg bg-surface-container-low/70 border border-outline-variant/80 px-2 py-2">
+            <div class="text-[10px] text-on-surface-variant">大涨(&gt;5%)</div>
+            <div id="mb-up5" class="font-mono text-[15px] font-bold text-up tabular-nums">-</div>
+          </div>
+          <div class="rounded-lg bg-surface-container-low/70 border border-outline-variant/80 px-2 py-2">
+            <div class="text-[10px] text-on-surface-variant">大跌(&lt;-5%)</div>
+            <div id="mb-down5" class="font-mono text-[15px] font-bold text-down tabular-nums">-</div>
+          </div>
+          <div class="rounded-lg bg-surface-container-low/70 border border-outline-variant/80 px-2 py-2">
+            <div class="text-[10px] text-on-surface-variant">站上MA20</div>
+            <div id="mb-ma20" class="font-mono text-[14px] font-semibold text-on-surface tabular-nums">-</div>
+          </div>
+          <div class="rounded-lg bg-surface-container-low/70 border border-outline-variant/80 px-2 py-2">
+            <div class="text-[10px] text-on-surface-variant">站上MA60</div>
+            <div id="mb-ma60" class="font-mono text-[14px] font-semibold text-on-surface tabular-nums">-</div>
+          </div>
+        </div>
+
+        <!-- 11-bucket Distribution Histogram -->
+        <div class="flex-1 flex flex-col justify-end pt-1">
+          <div class="text-[11px] font-semibold text-on-surface-variant mb-2">全市场涨跌幅区间分布</div>
+          <div id="market-dist-chart" class="h-[145px] flex items-end justify-between gap-1 pt-4 border-b border-outline-variant/80">
+            <div class="w-full text-center text-xs text-on-surface-variant self-center">暂无分布数据</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right (7 cols): Total Turnover & Market Breadth Trend -->
+      <div class="lg:col-span-7 bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm p-4 sm:p-5 flex flex-col gap-3">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-outline-variant pb-2.5">
+          <div class="flex items-center gap-2">
+            <span class="material-symbols-outlined text-primary-container">bar_chart</span>
+            <h2 class="text-[15px] font-semibold text-on-surface">沪深京总成交额与市场宽度趋势</h2>
+          </div>
+          <div class="inline-flex items-center bg-surface-container-low p-0.5 rounded-lg border border-outline-variant text-[11px]">
+            <button type="button" data-bmetric="advance_ratio" onclick="setBreadthLineMetric('advance_ratio')" class="bmetric-pill px-2 py-0.5 rounded font-semibold bg-surface-container-lowest text-primary shadow-sm">上涨占比</button>
+            <button type="button" data-bmetric="above_ma20_ratio" onclick="setBreadthLineMetric('above_ma20_ratio')" class="bmetric-pill px-2 py-0.5 rounded font-medium text-on-surface-variant hover:text-on-surface">站上MA20</button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-[12px]">
+          <div class="rounded-lg bg-surface-container-low/50 border border-outline-variant/70 px-3 py-2">
+            <div class="text-[11px] text-on-surface-variant">全市场成交额</div>
+            <div id="mb-total-amount" class="font-mono text-[16px] font-bold text-on-surface tabular-nums">-</div>
+          </div>
+          <div class="rounded-lg bg-surface-container-low/50 border border-outline-variant/70 px-3 py-2">
+            <div class="text-[11px] text-on-surface-variant">较上日增减</div>
+            <div id="mb-amount-delta" class="font-mono text-[14px] font-semibold tabular-nums text-on-surface">-</div>
+          </div>
+          <div class="rounded-lg bg-surface-container-low/50 border border-outline-variant/70 px-3 py-2">
+            <div class="text-[11px] text-on-surface-variant">沪市 / 深市</div>
+            <div id="mb-sh-sz-amount" class="font-mono text-[12px] font-semibold text-on-surface tabular-nums">-</div>
+          </div>
+          <div class="rounded-lg bg-surface-container-low/50 border border-outline-variant/70 px-3 py-2">
+            <div class="text-[11px] text-on-surface-variant">北交所成交</div>
+            <div id="mb-bj-amount" class="font-mono text-[14px] font-semibold text-on-surface tabular-nums">-</div>
+          </div>
+        </div>
+
+        <div class="relative flex-1 min-h-[250px] rounded-lg border border-outline-variant/70 overflow-hidden bg-surface-container-lowest">
+          <div id="market-breadth-chart" class="w-full h-[260px]"></div>
+          <div id="market-breadth-empty" class="hidden absolute inset-0 flex items-center justify-center text-xs text-on-surface-variant bg-surface-container-lowest/90">暂无历史市场宽度数据，点击「一键同步大盘」聚合本地行情</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section C: Capital Flow & Margin Balance -->
+    <section class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+      <!-- Left (6 cols): Capital Flow -->
+      <div class="lg:col-span-6 bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm p-4 sm:p-5 flex flex-col gap-3">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-outline-variant pb-2.5">
+          <div class="flex items-center gap-2">
+            <span class="material-symbols-outlined text-primary-container">currency_exchange</span>
+            <h2 class="text-[15px] font-semibold text-on-surface">大盘主力资金流向（沪深合计）</h2>
+          </div>
+          <div class="inline-flex items-center bg-surface-container-low p-0.5 rounded-lg border border-outline-variant text-[11px]">
+            <button type="button" data-flowmode="daily" onclick="setMarketFlowMode('daily')" class="flowmode-pill px-2 py-0.5 rounded font-semibold bg-surface-container-lowest text-primary shadow-sm">日度净流入</button>
+            <button type="button" data-flowmode="intraday" onclick="setMarketFlowMode('intraday')" class="flowmode-pill px-2 py-0.5 rounded font-medium text-on-surface-variant hover:text-on-surface">当日分时</button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-3 sm:grid-cols-5 gap-2 text-center">
+          <div class="rounded-lg bg-surface-container-low/60 border border-outline-variant/70 px-2 py-1.5">
+            <div class="text-[10px] text-on-surface-variant">主力净流入</div>
+            <div id="mf-main" class="font-mono text-[13px] font-bold tabular-nums">-</div>
+          </div>
+          <div class="rounded-lg bg-surface-container-low/60 border border-outline-variant/70 px-2 py-1.5">
+            <div class="text-[10px] text-on-surface-variant">超大单</div>
+            <div id="mf-super" class="font-mono text-[13px] font-semibold tabular-nums">-</div>
+          </div>
+          <div class="rounded-lg bg-surface-container-low/60 border border-outline-variant/70 px-2 py-1.5">
+            <div class="text-[10px] text-on-surface-variant">大单</div>
+            <div id="mf-large" class="font-mono text-[13px] font-semibold tabular-nums">-</div>
+          </div>
+          <div class="rounded-lg bg-surface-container-low/60 border border-outline-variant/70 px-2 py-1.5">
+            <div class="text-[10px] text-on-surface-variant">中单</div>
+            <div id="mf-medium" class="font-mono text-[13px] font-semibold tabular-nums">-</div>
+          </div>
+          <div class="rounded-lg bg-surface-container-low/60 border border-outline-variant/70 px-2 py-1.5">
+            <div class="text-[10px] text-on-surface-variant">小单</div>
+            <div id="mf-small" class="font-mono text-[13px] font-semibold tabular-nums">-</div>
+          </div>
+        </div>
+
+        <div class="relative flex-1 min-h-[240px] rounded-lg border border-outline-variant/70 overflow-hidden bg-surface-container-lowest">
+          <div id="market-flow-chart" class="w-full h-[240px]"></div>
+          <div id="market-flow-empty" class="hidden absolute inset-0 flex items-center justify-center text-xs text-on-surface-variant bg-surface-container-lowest/90">暂无主力资金流向数据</div>
+        </div>
+      </div>
+
+      <!-- Right (6 cols): Margin Trading & Securities Lending -->
+      <div class="lg:col-span-6 bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm p-4 sm:p-5 flex flex-col gap-3">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-outline-variant pb-2.5">
+          <div class="flex items-center gap-2">
+            <span class="material-symbols-outlined text-primary-container">account_balance</span>
+            <h2 class="text-[15px] font-semibold text-on-surface">沪深两融余额与融资净买入</h2>
+          </div>
+          <span id="mm-date-badge" class="font-mono text-[11px] text-on-surface-variant bg-surface-container-low px-2 py-0.5 rounded border border-outline-variant">T+1 披露 · --</span>
+        </div>
+
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+          <div class="rounded-lg bg-surface-container-low/60 border border-outline-variant/70 px-2 py-1.5">
+            <div class="text-[10px] text-on-surface-variant">两融总余额</div>
+            <div id="mm-total" class="font-mono text-[13px] font-bold text-on-surface tabular-nums">-</div>
+          </div>
+          <div class="rounded-lg bg-surface-container-low/60 border border-outline-variant/70 px-2 py-1.5">
+            <div class="text-[10px] text-on-surface-variant">融资余额</div>
+            <div id="mm-rz-bal" class="font-mono text-[13px] font-semibold text-on-surface tabular-nums">-</div>
+          </div>
+          <div class="rounded-lg bg-surface-container-low/60 border border-outline-variant/70 px-2 py-1.5">
+            <div class="text-[10px] text-on-surface-variant">融资净买入</div>
+            <div id="mm-rz-net" class="font-mono text-[13px] font-semibold tabular-nums">-</div>
+          </div>
+          <div class="rounded-lg bg-surface-container-low/60 border border-outline-variant/70 px-2 py-1.5">
+            <div class="text-[10px] text-on-surface-variant">融券余额</div>
+            <div id="mm-rq-bal" class="font-mono text-[13px] font-semibold text-on-surface tabular-nums">-</div>
+          </div>
+        </div>
+
+        <div class="relative flex-1 min-h-[240px] rounded-lg border border-outline-variant/70 overflow-hidden bg-surface-container-lowest">
+          <div id="market-margin-chart" class="w-full h-[240px]"></div>
+          <div id="market-margin-empty" class="hidden absolute inset-0 flex items-center justify-center text-xs text-on-surface-variant bg-surface-container-lowest/90">暂无两融余额数据</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section D: Index Valuation Thermometer -->
+    <section class="bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm overflow-hidden">
+      <div class="px-4 sm:px-5 py-3.5 border-b border-outline-variant flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2">
+          <span class="material-symbols-outlined text-primary-container">thermostat</span>
+          <h2 class="text-[15px] font-semibold text-on-surface">核心指数估值与历史分位</h2>
+        </div>
+        <div class="flex items-center gap-2">
+          <span class="text-[11px] text-on-surface-variant hidden sm:inline">分位窗口:</span>
+          <div class="inline-flex items-center bg-surface-container-low p-0.5 rounded-lg border border-outline-variant text-[11px]">
+            <button type="button" data-vwin="3y" onclick="setMarketValuationWindow('3y')" class="vwin-pill px-2 py-0.5 rounded font-medium text-on-surface-variant hover:text-on-surface">近3年</button>
+            <button type="button" data-vwin="5y" onclick="setMarketValuationWindow('5y')" class="vwin-pill px-2 py-0.5 rounded font-semibold bg-surface-container-lowest text-primary shadow-sm">近5年</button>
+            <button type="button" data-vwin="10y" onclick="setMarketValuationWindow('10y')" class="vwin-pill px-2 py-0.5 rounded font-medium text-on-surface-variant hover:text-on-surface">近10年</button>
+            <button type="button" data-vwin="all" onclick="setMarketValuationWindow('all')" class="vwin-pill px-2 py-0.5 rounded font-medium text-on-surface-variant hover:text-on-surface">全部</button>
+          </div>
+        </div>
+      </div>
+      <div class="overflow-x-auto">
+        <table class="w-full text-left border-collapse">
+          <thead>
+            <tr class="border-b border-outline-variant bg-surface-container-low/70 text-[11px] font-semibold text-on-surface-variant">
+              <th class="py-2.5 px-4">指数名称</th>
+              <th class="py-2.5 px-3 text-right">PE-TTM</th>
+              <th class="py-2.5 px-3">PE 历史分位</th>
+              <th class="py-2.5 px-3 text-right">PB</th>
+              <th class="py-2.5 px-3 text-right">PB 分位</th>
+              <th class="py-2.5 px-3 text-right">股息率</th>
+              <th class="py-2.5 px-3 text-right">ROE</th>
+              <th class="py-2.5 px-3 text-center">估值区间</th>
+              <th class="py-2.5 px-4 text-right">数据日期</th>
+            </tr>
+          </thead>
+          <tbody id="market-valuation-tbody" class="divide-y divide-outline-variant text-[13px]">
+            <tr><td colspan="9" class="py-8 text-center text-xs text-on-surface-variant">加载估值数据中...</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Expandable Valuation History Detail -->
+      <div id="market-valuation-detail" class="hidden border-t border-outline-variant bg-surface-container-low/30 p-4 space-y-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <span class="text-[13px] font-semibold text-on-surface" id="mvd-title">估值历史走势</span>
+            <span class="font-mono text-[11px] text-on-surface-variant" id="mvd-bands"></span>
+          </div>
+          <div class="flex items-center gap-2">
+            <div class="inline-flex items-center bg-surface-container-lowest p-0.5 rounded-lg border border-outline-variant text-[11px]">
+              <button type="button" data-vmetric="pe_ttm" onclick="setValuationDetailMetric('pe_ttm')" class="vmetric-pill px-2 py-0.5 rounded font-semibold bg-primary-fixed text-primary">PE-TTM</button>
+              <button type="button" data-vmetric="pb" onclick="setValuationDetailMetric('pb')" class="vmetric-pill px-2 py-0.5 rounded font-medium text-on-surface-variant">PB</button>
+            </div>
+            <button type="button" onclick="closeValuationDetail()" class="text-[11px] px-2 py-1 rounded-md border border-outline-variant bg-surface-container-lowest hover:bg-surface-container-low text-on-surface-variant">收起</button>
+          </div>
+        </div>
+        <div id="market-valuation-chart" class="w-full h-[220px] rounded-lg border border-outline-variant/70 bg-surface-container-lowest overflow-hidden"></div>
+      </div>
+    </section>
+  </main>
+
   <!-- ==================== VIEW 2: K线与行情分析 ==================== -->
   <div id="view-kline" class="hidden w-full max-w-[1760px] mx-auto px-4 sm:px-6 py-4 sm:py-5 flex flex-col lg:flex-row gap-4">
 
@@ -475,7 +780,9 @@
               </button>
             </div>
           </div>
-          <div class="grid grid-cols-3 gap-1 bg-surface-container-low p-0.5 rounded-lg border border-outline-variant/80 text-[11px]">
+          <div class="grid grid-cols-4 gap-1 bg-surface-container-low p-0.5 rounded-lg border border-outline-variant/80 text-[11px]">
+            <button type="button" data-stab="index" onclick="setSidebarTab('index')"
+              class="sidebar-tab-btn py-1 rounded-md font-medium text-on-surface-variant hover:text-on-surface">大盘指数</button>
             <button type="button" data-stab="stock" onclick="setSidebarTab('stock')"
               class="sidebar-tab-btn py-1 rounded-md font-semibold bg-surface-container-lowest text-primary shadow-sm">个股</button>
             <button type="button" data-stab="industry" onclick="setSidebarTab('industry')"
@@ -1466,8 +1773,9 @@
       xueqiu: '雪球',
       ths: '同花顺',
       baostock: '证券宝',
+      exchange: '沪深交易所',
       eltdx: '通达信 (eltdx)',
-      exchange: '沪深交易所'
+      market_valuation: '指数估值'
     };
 
     const CAP_LABELS = {
@@ -1479,7 +1787,10 @@
       adj_factor: '复权',
       boards: '板块',
       board_members: '成分股',
-      board_kline: '板块K线'
+      board_kline: '板块K线',
+      market_capital_flow: '大盘资金',
+      market_margin: '两融',
+      index_valuation: '指数估值'
     };
 
     const DEFAULT_STOCKS = [
@@ -1509,11 +1820,13 @@
         requestSeq: 0
       },
       sidebarSort: {
+        index: '',
         stock: '',
         industry: 'desc',
         concept: 'desc'
       },
       stockBoardFilter: '',
+      sidebarIndicesCache: [],
       sidebarBoardsCache: [],
       activeBoardCode: null,
       activeBoardName: '',
@@ -1565,6 +1878,18 @@
         modalLivePrice: null,
         modalHoldingQty: 0,
         modalAvgCost: 0
+      },
+      market: {
+        range: '3m',
+        valuationWindow: '5y',
+        breadthMetric: 'advance_ratio',
+        flowMode: 'daily',
+        valuationDetailSymbol: null,
+        valuationDetailMetric: 'pe_ttm',
+        valuationDetailData: null,
+        overview: null,
+        intradayFlow: null,
+        requestSeq: 0
       }
     };
 
@@ -1603,18 +1928,20 @@
       return n.toFixed(0);
     };
     const isBoardSymbol = (sym) => /^(?:(?:90\.)?BK\d{4,}|(?:ths_|bk_)\d{6})$/i.test(String(sym || '').trim());
+    const isIndexSymbol = (sym) => /^(?:000\d{3}\.SH|399\d{3}\.SZ|899\d{3}\.BJ)$/i.test(String(sym || '').trim());
     const marketName = (sym, market) => {
       const m = (market || (sym.includes('.') ? sym.split('.')[1] : '')).toUpperCase();
       if (m === 'INDUSTRY') return '行业板块';
       if (m === 'CONCEPT') return '概念板块';
       if (isBoardSymbol(sym)) return '板块指数';
+      if (isIndexSymbol(sym)) return m === 'SH' ? '上证指数' : (m === 'SZ' ? '深证指数' : (m === 'BJ' ? '北证指数' : '大盘指数'));
       if (m === 'SH') return '上交所';
       if (m === 'SZ') return '深交所';
       if (m === 'BJ') return '北交所';
       return m || '沪深京';
     };
     const stockBoardMeta = (sym, market, explicitBoard) => {
-      if (isBoardSymbol(sym)) return null;
+      if (isBoardSymbol(sym) || isIndexSymbol(sym)) return null;
       const b = String(explicitBoard || '').trim().toLowerCase();
       let key = b;
       if (!key) {
@@ -1683,9 +2010,11 @@
       }
       closeStockSheet();
       const viewScraping = document.getElementById('view-scraping');
+      const viewMarket = document.getElementById('view-market');
       const viewKline = document.getElementById('view-kline');
       const viewPortfolio = document.getElementById('view-portfolio');
       if (viewScraping) viewScraping.classList.toggle('hidden', page !== 'scraping');
+      if (viewMarket) viewMarket.classList.toggle('hidden', page !== 'market');
       if (viewKline) viewKline.classList.toggle('hidden', page !== 'kline');
       if (viewPortfolio) viewPortfolio.classList.toggle('hidden', page !== 'portfolio');
 
@@ -1696,20 +2025,24 @@
       }
 
       const navScraping = document.getElementById('nav-scraping');
+      const navMarket = document.getElementById('nav-market');
       const navKline = document.getElementById('nav-kline');
       const navPortfolio = document.getElementById('nav-portfolio');
       const activeCls = 'px-3 py-1 rounded-md text-[13px] font-semibold transition-all flex items-center gap-1.5 bg-surface-container-lowest text-primary shadow-sm';
       const inactiveCls = 'px-3 py-1 rounded-md text-[13px] font-medium transition-all flex items-center gap-1.5 text-on-surface-variant hover:text-on-surface';
       if (navScraping) navScraping.className = page === 'scraping' ? activeCls : inactiveCls;
+      if (navMarket) navMarket.className = page === 'market' ? activeCls : inactiveCls;
       if (navKline) navKline.className = page === 'kline' ? activeCls : inactiveCls;
       if (navPortfolio) navPortfolio.className = page === 'portfolio' ? activeCls : inactiveCls;
 
       const mnavScraping = document.getElementById('mnav-scraping');
+      const mnavMarket = document.getElementById('mnav-market');
       const mnavKline = document.getElementById('mnav-kline');
       const mnavPortfolio = document.getElementById('mnav-portfolio');
       const mActiveCls = 'mnav-btn my-2 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors bg-primary-fixed text-primary';
       const mInactiveCls = 'mnav-btn my-2 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors text-on-surface-variant';
       if (mnavScraping) mnavScraping.className = page === 'scraping' ? mActiveCls : mInactiveCls;
+      if (mnavMarket) mnavMarket.className = page === 'market' ? mActiveCls : mInactiveCls;
       if (mnavKline) mnavKline.className = page === 'kline' ? mActiveCls : mInactiveCls;
       if (mnavPortfolio) mnavPortfolio.className = page === 'portfolio' ? mActiveCls : mInactiveCls;
 
@@ -1717,6 +2050,8 @@
         initTVChart();
         requestAnimationFrame(() => resizeTVChart());
         loadKlineWorkspace();
+      } else if (page === 'market') {
+        loadMarketWorkspace();
       } else if (page === 'portfolio') {
         loadPortfolioWorkspace();
       } else {
@@ -1730,6 +2065,8 @@
       try {
         if (state.page === 'scraping') {
           await loadScrapingWorkspace();
+        } else if (state.page === 'market') {
+          await loadMarketWorkspace();
         } else if (state.page === 'portfolio') {
           await loadPortfolioWorkspace();
         } else {
@@ -2092,17 +2429,21 @@
           ? 'sync-action-btn py-2 sm:py-1.5 px-2 rounded-md text-[12px] font-semibold bg-surface-container-lowest text-primary shadow-sm transition-all'
           : 'sync-action-btn py-2 sm:py-1.5 px-2 rounded-md text-[12px] font-medium text-on-surface-variant hover:text-on-surface transition-all';
       });
-      const needsSymbols = action === 'kline' || action === 'intraday';
-      const needsKline = action === 'kline' || action === 'board_kline';
+      const needsSymbols = action === 'kline' || action === 'intraday' || action === 'index_kline';
+      const needsKline = action === 'kline' || action === 'board_kline' || action === 'index_kline';
       const needsBoard = action === 'boards' || action === 'board_members' || action === 'board_kline';
       document.getElementById('field-symbols').classList.toggle('hidden', !needsSymbols);
       document.getElementById('field-kline-options').classList.toggle('hidden', !needsKline);
       document.getElementById('field-board-options').classList.toggle('hidden', !needsBoard);
       const hintEl = document.getElementById('kline-adjust-hint');
       if (hintEl) {
-        hintEl.textContent = action === 'board_kline'
-          ? '板块指数：拉取行业/概念板块 K 线（不复权）'
-          : '自动同步前复权 / 后复权 / 不复权三种类型';
+        if (action === 'board_kline') {
+          hintEl.textContent = '板块指数：拉取行业/概念板块 K 线（不复权）';
+        } else if (action === 'index_kline') {
+          hintEl.textContent = '大盘指数：留空或填 ALL 同步全部核心宽基指数（不复权）';
+        } else {
+          hintEl.textContent = '自动同步前复权 / 后复权 / 不复权三种类型';
+        }
       }
     }
 
@@ -2125,7 +2466,7 @@
       const reverseChronological = document.getElementById('sync-reverse').checked;
       const background = document.getElementById('sync-background').checked;
 
-      if ((state.syncAction === 'kline' || state.syncAction === 'board_kline') && !periods.length) {
+      if ((state.syncAction === 'kline' || state.syncAction === 'board_kline' || state.syncAction === 'index_kline') && !periods.length) {
         showSyncMessage('请至少选择一个 K 线周期（日线 / 周线 / 月线）', 'error');
         return;
       }
@@ -2146,9 +2487,9 @@
         provider,
         background
       };
-      if (state.syncAction === 'intraday') {
+      if (state.syncAction === 'intraday' || state.syncAction === 'market_overview' || state.syncAction === 'index_kline') {
         const hasExplicitSymbols = symbols.length && !(symbols.length === 1 && symbols[0].toUpperCase() === 'ALL');
-        if (hasExplicitSymbols) {
+        if (hasExplicitSymbols && state.syncAction !== 'market_overview') {
           payload.symbols = symbols;
         }
       } else {
@@ -2676,8 +3017,8 @@
       const col3 = document.getElementById('sidebar-col3-label');
       const boardFilterEl = document.getElementById('stock-board-filter');
       if (boardFilterEl) boardFilterEl.classList.toggle('hidden', tab !== 'stock');
-      if (tab === 'stock') {
-        if (col2) col2.textContent = '最新价';
+      if (tab === 'stock' || tab === 'index') {
+        if (col2) col2.textContent = tab === 'index' ? '最新点位' : '最新价';
         if (col3) col3.textContent = '涨跌幅';
       } else {
         if (col2) col2.textContent = '领涨股';
@@ -2758,7 +3099,9 @@
       if (!footer) return;
       const s = state.sidebarState;
       const unit = s.tab === 'stock' ? '只' : '个';
-      const loaded = s.tab === 'stock' ? state.stocksCache.length : state.sidebarBoardsCache.length;
+      const loaded = s.tab === 'stock'
+        ? state.stocksCache.length
+        : (s.tab === 'index' ? state.sidebarIndicesCache.length : state.sidebarBoardsCache.length);
       if (s.isFallback || (!loaded && !s.loading)) {
         footer.classList.add('hidden');
         footer.innerHTML = '';
@@ -2803,6 +3146,8 @@
         s.isFallback = false;
         if (tab === 'stock') {
           state.stocksCache = [];
+        } else if (tab === 'index') {
+          state.sidebarIndicesCache = [];
         } else {
           state.sidebarBoardsCache = [];
         }
@@ -2819,6 +3164,62 @@
       renderSidebarFooter();
 
       try {
+        if (tab === 'index') {
+          const params = new URLSearchParams();
+          if (query) params.set('q', query);
+          const qs = params.toString();
+          const res = await fetch(`/api/market/indices${qs ? '?' + qs : ''}`);
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const data = await res.json();
+          if (reqSeq !== state.sidebarState.requestSeq) return false;
+          let items = (data.items || []).slice();
+          if (sortDir) {
+            items.sort((a, b) => {
+              const va = a.pct_change != null ? Number(a.pct_change) : null;
+              const vb = b.pct_change != null ? Number(b.pct_change) : null;
+              if (va == null && vb == null) return 0;
+              if (va == null) return 1;
+              if (vb == null) return -1;
+              return sortDir === 'desc' ? (vb - va) : (va - vb);
+            });
+          }
+          state.sidebarIndicesCache = items;
+          items.forEach(idx => {
+            if (idx.price != null) {
+              state.realtimeMap[idx.symbol] = {
+                symbol: idx.symbol,
+                name: idx.name,
+                price: idx.price,
+                prev_close: idx.prev_close,
+                open: idx.open,
+                high: idx.high,
+                low: idx.low,
+                volume: idx.volume,
+                amount: idx.amount,
+                pct_change: idx.pct_change,
+                quote_time: idx.quote_time,
+                source: idx.source || 'kline'
+              };
+            }
+          });
+          s.offset = items.length;
+          s.total = items.length;
+          s.hasMore = false;
+          s.isFallback = false;
+          document.getElementById('sidebar-stock-count').textContent = `${fmtInt(items.length)} 个`;
+          renderIndexSidebar(items);
+          if (autoSelectFirst && state.selectionSeq === startSelectionSeq && items.length > 0) {
+            const first = items[0];
+            selectSymbol(first.symbol, {
+              symbol: first.symbol,
+              name: first.name,
+              market: first.market,
+              isIndex: true
+            });
+          }
+          return true;
+        }
+
         if (tab === 'stock') {
           const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
           if (query) params.set('q', query);
@@ -2940,6 +3341,46 @@
         const ok = await loadSidebarItems(state.sidebarState.query, true);
         if (!ok) break;
       }
+    }
+
+    function renderIndexSidebar(items) {
+      const container = document.getElementById('stock-list');
+      if (!container) return;
+      if (!items || !items.length) {
+        container.innerHTML = '<div class="p-6 text-center text-xs text-on-surface-variant">暂无匹配的大盘指数</div>';
+        return;
+      }
+      container.innerHTML = items.map(idx => {
+        const active = idx.symbol === state.currentSymbol;
+        const priceStr = idx.price != null ? fmtNum(idx.price) : '-';
+        const pctStr = fmtSignedPct(idx.pct_change);
+        const pctNum = idx.pct_change != null ? Number(idx.pct_change) : null;
+        const clr = pctColorClass(idx.pct_change);
+        const pctPillCls = pctNum == null
+          ? 'text-on-surface-variant'
+          : pctNum > 0
+            ? 'px-1.5 py-0.5 rounded bg-up-bg/70 text-up'
+            : pctNum < 0
+              ? 'px-1.5 py-0.5 rounded bg-down-bg/70 text-down'
+              : 'px-1.5 py-0.5 rounded bg-surface-container-low text-on-surface-variant';
+        const metaJson = escapeHtml(JSON.stringify({
+          symbol: idx.symbol,
+          name: idx.name,
+          market: idx.market,
+          isIndex: true
+        }));
+        return `
+          <div onclick='selectSymbol(${JSON.stringify(idx.symbol)}, JSON.parse(this.dataset.meta))' data-meta="${metaJson}"
+            class="grid grid-cols-12 items-center px-3 py-2.5 cursor-pointer transition-colors ${active ? 'bg-primary-fixed/50 border-l-2 border-l-primary' : 'hover:bg-surface-container-low/70'}">
+            <div class="col-span-6 min-w-0 pr-1">
+              <div class="text-[13px] font-semibold text-on-surface truncate">${escapeHtml(idx.name)}</div>
+              <div class="font-mono text-[11px] text-on-surface-variant tabular-nums">${escapeHtml(idx.symbol)}</div>
+            </div>
+            <div class="col-span-3 text-right font-mono text-[12px] font-semibold tabular-nums ${clr}">${priceStr}</div>
+            <div class="col-span-3 text-right font-mono text-[11px] font-semibold tabular-nums"><span class="${pctPillCls}">${pctStr}</span></div>
+          </div>
+        `;
+      }).join('');
     }
 
     function renderBoardRow(b) {
@@ -3087,7 +3528,9 @@
       if (meta) {
         state.currentStockMeta = meta;
       } else {
-        const found = state.stocksCache.find(x => x.symbol === symbol) || DEFAULT_STOCKS.find(x => x.symbol === symbol);
+        const found = state.stocksCache.find(x => x.symbol === symbol)
+          || (state.sidebarIndicesCache || []).find(x => x.symbol === symbol)
+          || DEFAULT_STOCKS.find(x => x.symbol === symbol);
         if (found) {
           state.currentStockMeta = found;
         } else {
@@ -3111,6 +3554,8 @@
       const prevScrollTop = listEl ? listEl.scrollTop : 0;
       if (state.sidebarTab === 'stock') {
         renderStockSidebar(state.stocksCache, state.sidebarState.isFallback);
+      } else if (state.sidebarTab === 'index') {
+        renderIndexSidebar(state.sidebarIndicesCache);
       } else {
         renderBoardSidebar(state.sidebarBoardsCache);
       }
@@ -3404,7 +3849,9 @@
       const period = state.klinePeriod;
       const isIntraday = period === 'intraday';
       const isBoard = isBoardSymbol(sym);
-      const adjust = isBoard ? 'none' : state.klineAdjust;
+      const isIndex = isIndexSymbol(sym);
+      const unadjustedOnly = isBoard || isIndex;
+      const adjust = unadjustedOnly ? 'none' : state.klineAdjust;
 
       // Toggle K-line vs Intraday toolbar controls & detail tables
       const adjGroup = document.getElementById('kline-adjust-group');
@@ -3418,8 +3865,12 @@
       const syncLabel = document.getElementById('btn-sync-kline-label');
       const emptyCtaLabel = document.getElementById('chart-empty-cta-label');
 
-      if (adjGroup) adjGroup.classList.toggle('hidden', isIntraday || isBoard);
-      if (boardBadge) boardBadge.classList.toggle('hidden', isIntraday || !isBoard);
+      if (adjGroup) adjGroup.classList.toggle('hidden', isIntraday || unadjustedOnly);
+      if (boardBadge) {
+        boardBadge.classList.toggle('hidden', isIntraday || !unadjustedOnly);
+        if (isIndex) boardBadge.textContent = '大盘指数 · 不复权';
+        else if (isBoard) boardBadge.textContent = '板块指数 · 不复权';
+      }
       if (maGroup) maGroup.classList.toggle('hidden', isIntraday);
       if (subGroup) subGroup.classList.toggle('hidden', isIntraday);
       if (winGroup) winGroup.classList.toggle('hidden', isIntraday);
@@ -3514,7 +3965,7 @@
     }
 
     function isCyqSupported() {
-      return Boolean(state.currentSymbol) && !isBoardSymbol(state.currentSymbol) && state.klinePeriod === '1d';
+      return Boolean(state.currentSymbol) && !isBoardSymbol(state.currentSymbol) && !isIndexSymbol(state.currentSymbol) && state.klinePeriod === '1d';
     }
 
     function syncCyqControlsVisibility() {
@@ -3828,8 +4279,8 @@
           ? 'bg-up-bg/75 text-up'
           : 'bg-down-bg/75 text-down';
 
-      const isBoard = isBoardSymbol(state.currentSymbol);
-      priceEl.textContent = isBoard ? fmtNum(price) : `¥${fmtNum(price)}`;
+      const isBoardOrIndex = isBoardSymbol(state.currentSymbol) || isIndexSymbol(state.currentSymbol);
+      priceEl.textContent = isBoardOrIndex ? fmtNum(price) : `¥${fmtNum(price)}`;
       priceEl.className = `font-mono text-[30px] sm:text-[28px] leading-none font-bold tabular-nums tracking-tight ${clr}`;
       chgEl.textContent = `${chgAmt != null ? (chgAmt > 0 ? '+' : '') + fmtNum(chgAmt) + ' ' : ''}(${fmtSignedPct(pct)})`;
       chgEl.className = `inline-flex items-center px-2 py-0.5 rounded-md font-mono text-[13px] font-semibold tabular-nums ${pillBg}`;
@@ -4173,6 +4624,7 @@
       btn.disabled = true;
       const isIntraday = state.klinePeriod === 'intraday';
       const isBoard = isBoardSymbol(state.currentSymbol);
+      const isIndex = isIndexSymbol(state.currentSymbol);
 
       if (isIntraday) {
         showKlineToast(`正在同步 ${state.currentSymbol} 最新分时数据...`, 'info');
@@ -4199,7 +4651,9 @@
       showKlineToast(
         isBoard
           ? `正在同步板块 ${state.currentSymbol} (${state.klinePeriod}) K 线...`
-          : `正在同步 ${state.currentSymbol} (${state.klinePeriod} · 前/后/不复权) K 线...`,
+          : (isIndex
+            ? `正在同步大盘指数 ${state.currentSymbol} (${state.klinePeriod}) K 线...`
+            : `正在同步 ${state.currentSymbol} (${state.klinePeriod} · 前/后/不复权) K 线...`),
         'info'
       );
       try {
@@ -4210,12 +4664,19 @@
               periods: [state.klinePeriod],
               incremental: true
             }
-          : {
-              action: 'kline',
-              symbols: [state.currentSymbol],
-              periods: [state.klinePeriod],
-              incremental: true
-            };
+          : (isIndex
+            ? {
+                action: 'index_kline',
+                symbols: [state.currentSymbol],
+                periods: [state.klinePeriod],
+                incremental: true
+              }
+            : {
+                action: 'kline',
+                symbols: [state.currentSymbol],
+                periods: [state.klinePeriod],
+                incremental: true
+              });
         const res = await fetch('/api/sync/trigger', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -5520,6 +5981,688 @@
         showPortfolioToast(`CSV 导入失败: ${err.message}`, 'error');
       } finally {
         event.target.value = '';
+      }
+    }
+
+    // ==================== PAGE 1.5: BROAD MARKET INDICATORS ====================
+    const MARKET_DIST_ORDER = [
+      '<-9%', '-9~-7%', '-7~-5%', '-5~-3%', '-3~0%', '0%',
+      '0~3%', '3~5%', '5~7%', '7~9%', '>9%'
+    ];
+    let marketBreadthChart = null;
+    let marketBreadthAmtSeries = null;
+    let marketBreadthLineSeries = null;
+    let marketFlowChart = null;
+    let marketFlowSeries = null;
+    let marketMarginChart = null;
+    let marketMarginBalSeries = null;
+    let marketMarginNetSeries = null;
+    let marketValChart = null;
+    let marketValSeries = null;
+    let marketValLines = [];
+
+    function fmtSignedYi(v, digits = 2) {
+      if (v === null || v === undefined || Number.isNaN(Number(v))) return '-';
+      const n = Number(v);
+      const sign = n > 0 ? '+' : (n < 0 ? '-' : '');
+      const abs = Math.abs(n);
+      if (abs >= 1e8) return `${sign}${(abs / 1e8).toFixed(digits)}亿`;
+      if (abs >= 1e4) return `${sign}${(abs / 1e4).toFixed(1)}万`;
+      return `${sign}${abs.toFixed(0)}`;
+    }
+
+    function fmtYi(v, digits = 2) {
+      if (v === null || v === undefined || Number.isNaN(Number(v))) return '-';
+      const n = Number(v);
+      if (Math.abs(n) >= 1e12) return `${(n / 1e12).toFixed(2)}万亿`;
+      if (Math.abs(n) >= 1e8) return `${(n / 1e8).toFixed(digits)}亿`;
+      if (Math.abs(n) >= 1e4) return `${(n / 1e4).toFixed(1)}万`;
+      return n.toFixed(0);
+    }
+
+    function buildSparklineSvg(points, isUp) {
+      if (!Array.isArray(points) || points.length < 2) {
+        return '<div class="h-8 flex items-center text-[10px] text-outline">暂无走势</div>';
+      }
+      const vals = points.map(p => Number(p.close)).filter(v => !Number.isNaN(v));
+      if (vals.length < 2) {
+        return '<div class="h-8 flex items-center text-[10px] text-outline">暂无走势</div>';
+      }
+      const minV = Math.min(...vals);
+      const maxV = Math.max(...vals);
+      const span = maxV - minV || 1;
+      const w = 120;
+      const h = 32;
+      const pad = 2;
+      const coords = vals.map((v, i) => {
+        const x = pad + (i / (vals.length - 1)) * (w - pad * 2);
+        const y = h - pad - ((v - minV) / span) * (h - pad * 2);
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      }).join(' ');
+      const stroke = isUp == null ? '#64748b' : (isUp ? '#dc2626' : '#16a34a');
+      return `<svg viewBox="0 0 ${w} ${h}" class="w-full h-8 overflow-visible" preserveAspectRatio="none"><polyline fill="none" stroke="${stroke}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" points="${coords}"/></svg>`;
+    }
+
+    function showMarketToast(text, type = 'info') {
+      const el = document.getElementById('market-action-toast');
+      if (!el) return;
+      el.classList.remove(
+        'hidden',
+        'bg-primary-fixed/60', 'text-primary', 'border-primary/20',
+        'bg-secondary-container', 'text-on-secondary-container', 'border-secondary/20',
+        'bg-up-bg', 'text-up', 'border-up/20'
+      );
+      if (type === 'success') el.classList.add('bg-secondary-container', 'text-on-secondary-container', 'border-secondary/20');
+      else if (type === 'error') el.classList.add('bg-up-bg', 'text-up', 'border-up/20');
+      else el.classList.add('bg-primary-fixed/60', 'text-primary', 'border-primary/20');
+      el.textContent = text;
+    }
+
+    function openIndexInKline(symbol, name, market) {
+      state.sidebarTab = 'index';
+      // The sidebar footer and list state read `sidebarState.tab`; keep it in sync with the tab.
+      state.sidebarState.tab = 'index';
+      state.currentSymbol = symbol;
+      state.currentStockMeta = { symbol, name: name || symbol, market: market || '', isIndex: true };
+      document.querySelectorAll('.sidebar-tab-btn').forEach(btn => {
+        const active = btn.dataset.stab === 'index';
+        btn.className = active
+          ? 'sidebar-tab-btn py-1 rounded-md font-semibold bg-surface-container-lowest text-primary shadow-sm'
+          : 'sidebar-tab-btn py-1 rounded-md font-medium text-on-surface-variant hover:text-on-surface';
+      });
+      const boardFilterEl = document.getElementById('stock-board-filter');
+      if (boardFilterEl) boardFilterEl.classList.add('hidden');
+      const col2 = document.getElementById('sidebar-col2-label');
+      if (col2) col2.textContent = '最新点位';
+      switchPage('kline');
+    }
+
+    async function loadMarketWorkspace() {
+      const m = state.market;
+      // Guard against stale responses: a slow earlier request must not overwrite the data of a
+      // later range/valuation-window switch.
+      m.requestSeq += 1;
+      const seq = m.requestSeq;
+      try {
+        const params = new URLSearchParams({
+          range: m.range || '3m',
+          valuation_window: m.valuationWindow || '5y'
+        });
+        const res = await fetch(`/api/market/overview?${params.toString()}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        if (seq !== m.requestSeq) return;
+        m.overview = data;
+        const updEl = document.getElementById('market-updated-at');
+        if (updEl) {
+          const ts = data.updated_at ? String(data.updated_at).replace('T', ' ').slice(0, 19) : '-';
+          updEl.textContent = `更新时间 ${ts} · 区间 ${escapeHtml(String(data.range || m.range).toUpperCase())}`;
+        }
+        renderMarketIndicesGrid(data.indices || []);
+        renderMarketBreadth(data.latest_breadth, data.breadth_series || []);
+        if (m.flowMode === 'intraday') {
+          await loadMarketIntradayFlow();
+        } else {
+          renderMarketCapitalFlow(data.latest_capital_flow, data.capital_flow_series || [], 'daily');
+        }
+        if (seq !== m.requestSeq) return;
+        renderMarketMargin(data.latest_margin, data.margin_series || []);
+        renderMarketValuations(data.valuations || []);
+        if (m.valuationDetailSymbol) {
+          await openValuationDetail(m.valuationDetailSymbol);
+        }
+      } catch (err) {
+        if (seq !== state.market.requestSeq) return;
+        showMarketToast(`加载大盘指标失败: ${err.message}`, 'error');
+      }
+    }
+
+    function renderMarketIndicesGrid(indices) {
+      const grid = document.getElementById('market-indices-grid');
+      if (!grid) return;
+      if (!indices || !indices.length) {
+        grid.innerHTML = '<div class="col-span-full py-8 text-center text-xs text-on-surface-variant bg-surface-container-lowest border border-outline-variant rounded-xl">暂无大盘指数数据，点击右上角「一键同步大盘」拉取</div>';
+        return;
+      }
+      grid.innerHTML = indices.map(idx => {
+        const pct = idx.pct_change != null ? Number(idx.pct_change) : null;
+        const isUp = pct == null ? null : (pct >= 0);
+        const clr = pctColorClass(pct);
+        const badgeCls = pct == null || pct === 0
+          ? 'bg-surface-container-low text-on-surface-variant'
+          : pct > 0
+            ? 'bg-up-bg/75 text-up'
+            : 'bg-down-bg/75 text-down';
+        const chgAmt = idx.change_amount != null
+          ? `${Number(idx.change_amount) > 0 ? '+' : ''}${fmtNum(idx.change_amount)}`
+          : '';
+        const amtText = idx.amount != null && Number(idx.amount) > 0 ? `额 ${fmtYi(idx.amount, 1)}` : (idx.trade_date || '');
+        const spark = buildSparklineSvg(idx.sparkline || [], isUp);
+        const symAttr = escapeHtml(idx.symbol);
+        const nameAttr = escapeHtml(idx.name);
+        const mktAttr = escapeHtml(idx.market || '');
+        return `
+          <button type="button" data-sym="${symAttr}" data-name="${nameAttr}" data-market="${mktAttr}"
+            onclick="openIndexInKline(this.dataset.sym, this.dataset.name, this.dataset.market)"
+            class="text-left bg-surface-container-lowest border border-outline-variant hover:border-primary-container/60 rounded-xl p-3.5 shadow-sm hover:shadow transition-all flex flex-col gap-1.5 group">
+            <div class="flex items-center justify-between gap-1">
+              <span class="text-[13px] font-bold text-on-surface group-hover:text-primary truncate">${nameAttr}</span>
+              <span class="font-mono text-[10px] text-on-surface-variant bg-surface-container-low px-1.5 py-0.5 rounded">${symAttr}</span>
+            </div>
+            <div class="flex items-baseline justify-between gap-1">
+              <span class="font-mono text-[19px] font-bold tabular-nums tracking-tight ${clr}">${idx.price != null ? fmtNum(idx.price) : '--'}</span>
+              <span class="font-mono text-[11px] font-semibold px-1.5 py-0.5 rounded tabular-nums ${badgeCls}">${fmtSignedPct(pct)}</span>
+            </div>
+            <div class="flex items-center justify-between text-[10px] font-mono tabular-nums text-on-surface-variant">
+              <span class="${clr}">${chgAmt || '-'}</span>
+              <span>${escapeHtml(amtText)}</span>
+            </div>
+            <div class="pt-0.5">${spark}</div>
+          </button>
+        `;
+      }).join('');
+    }
+
+    function renderMarketBreadth(latest, series) {
+      const setText = (id, text, cls) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.textContent = text;
+        if (cls) el.className = cls;
+      };
+      if (!latest) {
+        setText('market-breadth-date', '暂无数据');
+        setText('mb-up-count', '-');
+        setText('mb-flat-count', '-');
+        setText('mb-down-count', '-');
+        setText('mb-adv-ratio', '-');
+        setText('mb-median-pct', '-');
+        setText('mb-limit-up', '-');
+        setText('mb-limit-down', '-');
+        setText('mb-up5', '-');
+        setText('mb-down5', '-');
+        setText('mb-ma20', '-');
+        setText('mb-ma60', '-');
+        setText('mb-total-amount', '-');
+        setText('mb-amount-delta', '-');
+        setText('mb-sh-sz-amount', '-');
+        setText('mb-bj-amount', '-');
+        const distEl = document.getElementById('market-dist-chart');
+        if (distEl) distEl.innerHTML = '<div class="w-full text-center text-xs text-on-surface-variant self-center">暂无市场宽度数据</div>';
+      } else {
+        const srcTag = latest.source === 'realtime' ? '实时' : '收盘';
+        setText('market-breadth-date', `${latest.trade_date} · ${srcTag}`);
+        setText('mb-up-count', fmtInt(latest.up_count));
+        setText('mb-flat-count', fmtInt(latest.flat_count));
+        setText('mb-down-count', fmtInt(latest.down_count));
+        const tot = Math.max(1, Number(latest.total_count || 0));
+        const upW = (Number(latest.up_count || 0) / tot) * 100;
+        const flatW = (Number(latest.flat_count || 0) / tot) * 100;
+        const downW = Math.max(0, 100 - upW - flatW);
+        const barUp = document.getElementById('mb-bar-up');
+        const barFlat = document.getElementById('mb-bar-flat');
+        const barDown = document.getElementById('mb-bar-down');
+        if (barUp) barUp.style.width = `${upW.toFixed(1)}%`;
+        if (barFlat) barFlat.style.width = `${flatW.toFixed(1)}%`;
+        if (barDown) barDown.style.width = `${downW.toFixed(1)}%`;
+
+        setText('mb-adv-ratio', latest.advance_ratio != null ? `${Number(latest.advance_ratio).toFixed(1)}%` : '-');
+        setText(
+          'mb-median-pct',
+          fmtSignedPct(latest.median_pct_change),
+          `font-semibold ${pctColorClass(latest.median_pct_change)}`
+        );
+        setText('mb-limit-up', fmtInt(latest.limit_up_count));
+        setText('mb-limit-down', fmtInt(latest.limit_down_count));
+        setText('mb-up5', fmtInt(latest.up_over_5_count));
+        setText('mb-down5', fmtInt(latest.down_over_5_count));
+        setText('mb-ma20', latest.above_ma20_ratio != null ? `${Number(latest.above_ma20_ratio).toFixed(1)}%` : '-');
+        setText('mb-ma60', latest.above_ma60_ratio != null ? `${Number(latest.above_ma60_ratio).toFixed(1)}%` : '-');
+        setText('mb-total-amount', fmtYi(latest.total_amount, 2));
+
+        const deltaTxt = latest.amount_delta != null
+          ? `${fmtSignedYi(latest.amount_delta, 1)} (${fmtSignedPct(latest.amount_delta_pct)})`
+          : '-';
+        const deltaClr = latest.amount_delta == null
+          ? 'text-on-surface-variant'
+          : Number(latest.amount_delta) >= 0 ? 'text-up' : 'text-down';
+        setText('mb-amount-delta', deltaTxt, `font-mono text-[13px] font-semibold tabular-nums ${deltaClr}`);
+        setText('mb-sh-sz-amount', `${fmtYi(latest.sh_amount, 0)} / ${fmtYi(latest.sz_amount, 0)}`);
+        setText('mb-bj-amount', fmtYi(latest.bj_amount, 1));
+
+        // 11-bucket histogram
+        const distEl = document.getElementById('market-dist-chart');
+        if (distEl) {
+          const dist = latest.distribution || {};
+          const counts = MARKET_DIST_ORDER.map(k => Number(dist[k] || 0));
+          const maxCnt = Math.max(1, ...counts);
+          distEl.innerHTML = MARKET_DIST_ORDER.map((label, idx) => {
+            const cnt = counts[idx];
+            const hPct = Math.max(cnt > 0 ? 4 : 0, Math.round((cnt / maxCnt) * 100));
+            const barClr = label === '0%'
+              ? 'bg-outline/60'
+              : (idx < 5 ? 'bg-down/80' : 'bg-up/80');
+            return `
+              <div class="flex-1 flex flex-col items-center justify-end h-full min-w-0" title="${escapeHtml(label)}: ${cnt} 只">
+                <span class="font-mono text-[9px] text-on-surface-variant tabular-nums mb-0.5">${cnt > 0 ? cnt : ''}</span>
+                <div class="w-full max-w-[22px] rounded-t ${barClr} transition-all" style="height: ${hPct}%"></div>
+                <span class="font-mono text-[8px] text-on-surface-variant mt-1 truncate w-full text-center">${escapeHtml(label)}</span>
+              </div>
+            `;
+          }).join('');
+        }
+      }
+
+      renderMarketBreadthChart(series || []);
+    }
+
+    function renderMarketBreadthChart(series) {
+      const container = document.getElementById('market-breadth-chart');
+      const emptyEl = document.getElementById('market-breadth-empty');
+      if (!container) return;
+      if (!series.length) {
+        if (emptyEl) emptyEl.classList.remove('hidden');
+        return;
+      }
+      if (emptyEl) emptyEl.classList.add('hidden');
+      if (typeof LightweightCharts === 'undefined') return;
+
+      if (!marketBreadthChart) {
+        marketBreadthChart = LightweightCharts.createChart(container, {
+          width: container.clientWidth || 600,
+          height: 260,
+          layout: { background: { color: '#ffffff' }, textColor: '#475569', fontSize: 11 },
+          grid: { vertLines: { color: '#f1f5f9' }, horzLines: { color: '#f1f5f9' } },
+          rightPriceScale: { borderColor: '#e2e8f0', visible: true },
+          leftPriceScale: { borderColor: '#e2e8f0', visible: true },
+          timeScale: { borderColor: '#e2e8f0' }
+        });
+        marketBreadthAmtSeries = marketBreadthChart.addHistogramSeries({
+          priceScaleId: 'left',
+          color: 'rgba(37, 99, 235, 0.35)',
+          priceFormat: { type: 'custom', formatter: v => `${Number(v).toFixed(0)}亿` }
+        });
+        marketBreadthLineSeries = marketBreadthChart.addLineSeries({
+          priceScaleId: 'right',
+          color: '#dc2626',
+          lineWidth: 2,
+          priceFormat: { type: 'custom', formatter: v => `${Number(v).toFixed(1)}%` }
+        });
+      }
+      const metricKey = state.market.breadthMetric || 'advance_ratio';
+      marketBreadthAmtSeries.setData(
+        series.map(d => ({
+          time: d.trade_date,
+          value: Number(d.total_amount || 0) / 1e8,
+          color: d.amount_delta != null && Number(d.amount_delta) >= 0
+            ? 'rgba(220, 38, 38, 0.35)'
+            : 'rgba(22, 163, 74, 0.35)'
+        }))
+      );
+      marketBreadthLineSeries.setData(
+        series
+          .filter(d => d[metricKey] != null)
+          .map(d => ({ time: d.trade_date, value: Number(d[metricKey]) }))
+      );
+      marketBreadthChart.timeScale().fitContent();
+    }
+
+    function setBreadthLineMetric(metric) {
+      state.market.breadthMetric = metric;
+      document.querySelectorAll('.bmetric-pill').forEach(btn => {
+        const active = btn.dataset.bmetric === metric;
+        btn.className = active
+          ? 'bmetric-pill px-2 py-0.5 rounded font-semibold bg-surface-container-lowest text-primary shadow-sm'
+          : 'bmetric-pill px-2 py-0.5 rounded font-medium text-on-surface-variant hover:text-on-surface';
+      });
+      if (state.market.overview) {
+        renderMarketBreadthChart(state.market.overview.breadth_series || []);
+      }
+    }
+
+    async function loadMarketIntradayFlow() {
+      try {
+        const res = await fetch('/api/market/capital-flow?mode=intraday');
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        state.market.intradayFlow = data;
+        renderMarketCapitalFlow(data.latest, data.items || [], 'intraday');
+      } catch (err) {
+        renderMarketCapitalFlow(null, [], 'intraday');
+        showMarketToast(`获取盘中主力资金流向失败: ${err.message}`, 'error');
+      }
+    }
+
+    async function setMarketFlowMode(mode) {
+      state.market.flowMode = mode;
+      document.querySelectorAll('.flowmode-pill').forEach(btn => {
+        const active = btn.dataset.flowmode === mode;
+        btn.className = active
+          ? 'flowmode-pill px-2 py-0.5 rounded font-semibold bg-surface-container-lowest text-primary shadow-sm'
+          : 'flowmode-pill px-2 py-0.5 rounded font-medium text-on-surface-variant hover:text-on-surface';
+      });
+      if (mode === 'intraday') {
+        await loadMarketIntradayFlow();
+      } else if (state.market.overview) {
+        renderMarketCapitalFlow(
+          state.market.overview.latest_capital_flow,
+          state.market.overview.capital_flow_series || [],
+          'daily'
+        );
+      }
+    }
+
+    function renderMarketCapitalFlow(latest, series, mode) {
+      const setFlowChip = (id, val, bold = false) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.textContent = fmtSignedYi(val, 2);
+        const clr = val == null || Number(val) === 0
+          ? 'text-on-surface-variant'
+          : Number(val) > 0 ? 'text-up' : 'text-down';
+        el.className = `font-mono text-[13px] ${bold ? 'font-bold' : 'font-semibold'} tabular-nums ${clr}`;
+      };
+      setFlowChip('mf-main', latest ? latest.main_net : null, true);
+      setFlowChip('mf-super', latest ? latest.super_large_net : null);
+      setFlowChip('mf-large', latest ? latest.large_net : null);
+      setFlowChip('mf-medium', latest ? latest.medium_net : null);
+      setFlowChip('mf-small', latest ? latest.small_net : null);
+
+      const container = document.getElementById('market-flow-chart');
+      const emptyEl = document.getElementById('market-flow-empty');
+      if (!container) return;
+      if (!series || !series.length) {
+        if (emptyEl) emptyEl.classList.remove('hidden');
+        return;
+      }
+      if (emptyEl) emptyEl.classList.add('hidden');
+      if (typeof LightweightCharts === 'undefined') return;
+
+      if (marketFlowChart) {
+        marketFlowChart.remove();
+        marketFlowChart = null;
+        marketFlowSeries = null;
+      }
+      marketFlowChart = LightweightCharts.createChart(container, {
+        width: container.clientWidth || 500,
+        height: 240,
+        layout: { background: { color: '#ffffff' }, textColor: '#475569', fontSize: 11 },
+        grid: { vertLines: { color: '#f1f5f9' }, horzLines: { color: '#f1f5f9' } },
+        rightPriceScale: { borderColor: '#e2e8f0' },
+        timeScale: { borderColor: '#e2e8f0', timeVisible: mode === 'intraday' }
+      });
+
+      if (mode === 'intraday') {
+        marketFlowSeries = marketFlowChart.addLineSeries({
+          color: '#2563eb',
+          lineWidth: 2,
+          priceFormat: { type: 'custom', formatter: v => `${Number(v).toFixed(1)}亿` }
+        });
+        const pts = series
+          .map(item => ({
+            time: intradayBarTimestamp(item),
+            value: Number(item.main_net || 0) / 1e8
+          }))
+          .filter(p => p.time != null);
+        marketFlowSeries.setData(pts);
+      } else {
+        marketFlowSeries = marketFlowChart.addHistogramSeries({
+          priceFormat: { type: 'custom', formatter: v => `${Number(v).toFixed(1)}亿` }
+        });
+        marketFlowSeries.setData(
+          series.map(item => {
+            const val = Number(item.main_net || 0) / 1e8;
+            return {
+              time: item.trade_date,
+              value: val,
+              color: val >= 0 ? 'rgba(220, 38, 38, 0.78)' : 'rgba(22, 163, 74, 0.78)'
+            };
+          })
+        );
+      }
+      marketFlowChart.timeScale().fitContent();
+    }
+
+    function renderMarketMargin(latest, series) {
+      const badge = document.getElementById('mm-date-badge');
+      if (badge) {
+        badge.textContent = latest ? `T+1 披露 · 截至 ${latest.trade_date}` : 'T+1 披露 · 暂无数据';
+      }
+      const setEl = (id, text, cls) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.textContent = text;
+        if (cls) el.className = cls;
+      };
+      setEl('mm-total', latest ? fmtYi(latest.total_balance, 2) : '-');
+      setEl('mm-rz-bal', latest ? fmtYi(latest.rz_balance, 2) : '-');
+      const netVal = latest ? latest.rz_net_buy : null;
+      const netClr = netVal == null || Number(netVal) === 0
+        ? 'text-on-surface-variant'
+        : Number(netVal) > 0 ? 'text-up' : 'text-down';
+      setEl('mm-rz-net', fmtSignedYi(netVal, 2), `font-mono text-[13px] font-semibold tabular-nums ${netClr}`);
+      setEl('mm-rq-bal', latest ? fmtYi(latest.rq_balance, 2) : '-');
+
+      const container = document.getElementById('market-margin-chart');
+      const emptyEl = document.getElementById('market-margin-empty');
+      if (!container) return;
+      if (!series || !series.length) {
+        if (emptyEl) emptyEl.classList.remove('hidden');
+        return;
+      }
+      if (emptyEl) emptyEl.classList.add('hidden');
+      if (typeof LightweightCharts === 'undefined') return;
+
+      if (!marketMarginChart) {
+        marketMarginChart = LightweightCharts.createChart(container, {
+          width: container.clientWidth || 500,
+          height: 240,
+          layout: { background: { color: '#ffffff' }, textColor: '#475569', fontSize: 11 },
+          grid: { vertLines: { color: '#f1f5f9' }, horzLines: { color: '#f1f5f9' } },
+          rightPriceScale: { borderColor: '#e2e8f0', visible: true },
+          leftPriceScale: { borderColor: '#e2e8f0', visible: true },
+          timeScale: { borderColor: '#e2e8f0' }
+        });
+        marketMarginNetSeries = marketMarginChart.addHistogramSeries({
+          priceScaleId: 'left',
+          priceFormat: { type: 'custom', formatter: v => `${Number(v).toFixed(1)}亿` }
+        });
+        marketMarginBalSeries = marketMarginChart.addLineSeries({
+          priceScaleId: 'right',
+          color: '#004ac6',
+          lineWidth: 2,
+          priceFormat: { type: 'custom', formatter: v => `${Number(v).toFixed(0)}亿` }
+        });
+      }
+      marketMarginBalSeries.setData(
+        series.map(item => ({
+          time: item.trade_date,
+          value: Number(item.total_balance || 0) / 1e8
+        }))
+      );
+      marketMarginNetSeries.setData(
+        series.map(item => {
+          const val = Number(item.rz_net_buy || 0) / 1e8;
+          return {
+            time: item.trade_date,
+            value: val,
+            color: val >= 0 ? 'rgba(220, 38, 38, 0.45)' : 'rgba(22, 163, 74, 0.45)'
+          };
+        })
+      );
+      marketMarginChart.timeScale().fitContent();
+    }
+
+    function renderMarketValuations(items) {
+      const tbody = document.getElementById('market-valuation-tbody');
+      if (!tbody) return;
+      if (!items || !items.length) {
+        tbody.innerHTML = '<tr><td colspan="9" class="py-8 text-center text-xs text-on-surface-variant">暂无指数估值数据，点击「一键同步大盘」拉取</td></tr>';
+        return;
+      }
+      tbody.innerHTML = items.map(row => {
+        const pePct = row.active_pe_percentile != null ? Number(row.active_pe_percentile) : null;
+        const pbPct = row.active_pb_percentile != null ? Number(row.active_pb_percentile) : null;
+        const zone = row.valuation_zone || 'unknown';
+        const zoneBadge = zone === 'undervalued'
+          ? '<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-down-bg text-down">低估</span>'
+          : zone === 'overvalued'
+            ? '<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-up-bg text-up">偏高</span>'
+            : zone === 'fair'
+              ? '<span class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-surface-container-low text-on-surface-variant">适中</span>'
+              : '<span class="px-2 py-0.5 rounded-full text-[11px] bg-surface-container-low text-outline">--</span>';
+        const barColor = zone === 'undervalued' ? 'bg-down' : (zone === 'overvalued' ? 'bg-up' : 'bg-primary-container');
+        const pctBar = pePct != null
+          ? `<div class="flex items-center gap-2 min-w-[120px]"><div class="flex-1 h-1.5 rounded-full bg-surface-container overflow-hidden"><div class="h-full ${barColor}" style="width: ${Math.min(100, Math.max(0, pePct)).toFixed(1)}%"></div></div><span class="font-mono text-[11px] tabular-nums w-11 text-right">${pePct.toFixed(1)}%</span></div>`
+          : '<span class="text-xs text-on-surface-variant">-</span>';
+        const isLocal = row.source === 'local_computed';
+        const clickAttr = isLocal ? '' : `onclick="openValuationDetail(this.dataset.sym)"`;
+        return `
+          <tr data-sym="${escapeHtml(row.symbol)}" ${clickAttr} class="${isLocal ? '' : 'cursor-pointer hover:bg-primary-fixed/25'} transition-colors">
+            <td class="py-2.5 px-4">
+              <div class="font-semibold text-on-surface">${escapeHtml(row.name || row.symbol)}</div>
+              <div class="font-mono text-[11px] text-on-surface-variant">${escapeHtml(row.symbol)}${isLocal ? ' · 本地估算' : ''}</div>
+            </td>
+            <td class="py-2.5 px-3 text-right font-mono tabular-nums font-semibold">${row.pe_ttm != null ? fmtNum(row.pe_ttm) : '-'}</td>
+            <td class="py-2.5 px-3">${pctBar}</td>
+            <td class="py-2.5 px-3 text-right font-mono tabular-nums">${row.pb != null ? fmtNum(row.pb) : '-'}</td>
+            <td class="py-2.5 px-3 text-right font-mono text-[12px] tabular-nums text-on-surface-variant">${pbPct != null ? `${pbPct.toFixed(1)}%` : '-'}</td>
+            <td class="py-2.5 px-3 text-right font-mono text-[12px] tabular-nums">${row.dividend_yield != null ? `${Number(row.dividend_yield).toFixed(2)}%` : '-'}</td>
+            <td class="py-2.5 px-3 text-right font-mono text-[12px] tabular-nums">${row.roe != null ? `${Number(row.roe).toFixed(2)}%` : '-'}</td>
+            <td class="py-2.5 px-3 text-center">${zoneBadge}</td>
+            <td class="py-2.5 px-4 text-right font-mono text-[11px] text-on-surface-variant tabular-nums">${escapeHtml(row.trade_date || '-')}</td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    async function openValuationDetail(symbol) {
+      state.market.valuationDetailSymbol = symbol;
+      const box = document.getElementById('market-valuation-detail');
+      if (box) box.classList.remove('hidden');
+      try {
+        const res = await fetch(`/api/market/valuation?symbol=${encodeURIComponent(symbol)}&window=${encodeURIComponent(state.market.valuationWindow || '5y')}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        state.market.valuationDetailData = data;
+        renderValuationDetailChart();
+      } catch (err) {
+        showMarketToast(`加载指数估值历史失败: ${err.message}`, 'error');
+      }
+    }
+
+    function setValuationDetailMetric(metric) {
+      state.market.valuationDetailMetric = metric;
+      document.querySelectorAll('.vmetric-pill').forEach(btn => {
+        const active = btn.dataset.vmetric === metric;
+        btn.className = active
+          ? 'vmetric-pill px-2 py-0.5 rounded font-semibold bg-primary-fixed text-primary'
+          : 'vmetric-pill px-2 py-0.5 rounded font-medium text-on-surface-variant';
+      });
+      renderValuationDetailChart();
+    }
+
+    function renderValuationDetailChart() {
+      const data = state.market.valuationDetailData;
+      if (!data) return;
+      const metric = state.market.valuationDetailMetric || 'pe_ttm';
+      const bandKey = metric === 'pb' ? 'pb' : 'pe';
+      const bands = (data.bands && data.bands[bandKey]) || {};
+      const titleEl = document.getElementById('mvd-title');
+      const bandsEl = document.getElementById('mvd-bands');
+      if (titleEl) titleEl.textContent = `${data.name || data.symbol} (${data.symbol}) · ${metric === 'pb' ? 'PB' : 'PE-TTM'} 历史走势`;
+      if (bandsEl) {
+        bandsEl.textContent = `20%分位 ${bands.p20 != null ? fmtNum(bands.p20) : '-'} · 中位 ${bands.p50 != null ? fmtNum(bands.p50) : '-'} · 80%分位 ${bands.p80 != null ? fmtNum(bands.p80) : '-'}`;
+      }
+      const container = document.getElementById('market-valuation-chart');
+      if (!container || typeof LightweightCharts === 'undefined') return;
+      if (!marketValChart) {
+        marketValChart = LightweightCharts.createChart(container, {
+          width: container.clientWidth || 700,
+          height: 220,
+          layout: { background: { color: '#ffffff' }, textColor: '#475569', fontSize: 11 },
+          grid: { vertLines: { color: '#f1f5f9' }, horzLines: { color: '#f1f5f9' } },
+          rightPriceScale: { borderColor: '#e2e8f0' },
+          timeScale: { borderColor: '#e2e8f0' }
+        });
+        marketValSeries = marketValChart.addLineSeries({ color: '#004ac6', lineWidth: 2 });
+      }
+      marketValLines.forEach(line => {
+        try { marketValSeries.removePriceLine(line); } catch (_) {}
+      });
+      marketValLines = [];
+      const pts = (data.items || [])
+        .filter(i => i[metric] != null)
+        .map(i => ({ time: i.trade_date, value: Number(i[metric]) }));
+      marketValSeries.setData(pts);
+      [
+        { key: 'p20', title: '20%低估', color: '#16a34a' },
+        { key: 'p50', title: '50%中位', color: '#64748b' },
+        { key: 'p80', title: '80%偏高', color: '#dc2626' }
+      ].forEach(cfg => {
+        if (bands[cfg.key] != null) {
+          marketValLines.push(marketValSeries.createPriceLine({
+            price: Number(bands[cfg.key]),
+            color: cfg.color,
+            lineWidth: 1,
+            lineStyle: 2,
+            axisLabelVisible: true,
+            title: cfg.title
+          }));
+        }
+      });
+      marketValChart.timeScale().fitContent();
+    }
+
+    function closeValuationDetail() {
+      state.market.valuationDetailSymbol = null;
+      const box = document.getElementById('market-valuation-detail');
+      if (box) box.classList.add('hidden');
+    }
+
+    function setMarketRange(rangeKey) {
+      state.market.range = rangeKey;
+      document.querySelectorAll('.mrange-pill').forEach(btn => {
+        const active = btn.dataset.mrange === rangeKey;
+        btn.className = active
+          ? 'mrange-pill px-2.5 py-1 rounded text-[11px] font-semibold bg-primary-fixed text-primary'
+          : 'mrange-pill px-2.5 py-1 rounded text-[11px] font-medium text-on-surface-variant hover:text-on-surface';
+      });
+      loadMarketWorkspace();
+    }
+
+    function setMarketValuationWindow(win) {
+      state.market.valuationWindow = win;
+      document.querySelectorAll('.vwin-pill').forEach(btn => {
+        const active = btn.dataset.vwin === win;
+        btn.className = active
+          ? 'vwin-pill px-2 py-0.5 rounded font-semibold bg-surface-container-lowest text-primary shadow-sm'
+          : 'vwin-pill px-2 py-0.5 rounded font-medium text-on-surface-variant hover:text-on-surface';
+      });
+      loadMarketWorkspace();
+    }
+
+    async function triggerMarketOverviewSync() {
+      const btn = document.getElementById('btn-sync-market');
+      const label = document.getElementById('btn-sync-market-label');
+      if (btn) btn.disabled = true;
+      if (label) label.textContent = '同步大盘中...';
+      showMarketToast('正在同步核心指数、市场宽度、主力资金、两融与估值数据...', 'info');
+      try {
+        const res = await fetch('/api/sync/trigger', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'market_overview' })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+        showMarketToast(`大盘同步完成 (${data.status || 'completed'} · 成功 ${data.completed ?? '-'}/${(data.completed ?? 0) + (data.failed ?? 0)})`, data.failed ? 'error' : 'success');
+        await loadMarketWorkspace();
+      } catch (err) {
+        showMarketToast(`大盘同步失败: ${err.message}`, 'error');
+      } finally {
+        if (btn) btn.disabled = false;
+        if (label) label.textContent = '一键同步大盘';
       }
     }
 

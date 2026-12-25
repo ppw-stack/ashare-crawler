@@ -19,7 +19,12 @@ from pydantic import BaseModel, Field
 from ashare_crawler.config import Settings, get_settings
 from ashare_crawler.models.market import AdjustType, BoardType, KlinePeriod
 from ashare_crawler.models.portfolio import PortfolioTradeCreate
-from ashare_crawler.models.symbol import Symbol, is_board_code, normalize_kline_symbol
+from ashare_crawler.models.symbol import (
+    Symbol,
+    is_board_code,
+    is_index_symbol,
+    normalize_kline_symbol,
+)
 from ashare_crawler.providers import (
     AsyncHttpClient,
     BaoStockProvider,
@@ -29,6 +34,7 @@ from ashare_crawler.providers import (
     EltdxProvider,
     ExchangeProvider,
     FailoverRouter,
+    MarketValuationProvider,
     ProviderError,
     ProxyPoolClient,
     TencentProvider,
@@ -47,6 +53,7 @@ from ashare_crawler.services.indicators import (
     compute_indicators,
     parse_indicators_param,
 )
+from ashare_crawler.services.market_overview_service import MarketOverviewService
 from ashare_crawler.services.portfolio_service import PortfolioService
 from ashare_crawler.services.scheduler import SyncScheduler
 from ashare_crawler.services.sync_service import SyncService
@@ -69,6 +76,7 @@ class AppContainer:
     sync_service: SyncService
     scheduler: SyncScheduler
     portfolio_service: PortfolioService | None = None
+    market_overview_service: MarketOverviewService | None = None
     cookie_stores: dict[str, CookieStore] = field(default_factory=dict)
 
 
@@ -87,7 +95,7 @@ class PortfolioCsvImportRequest(BaseModel):
 class SyncTriggerRequest(BaseModel):
     action: str = Field(
         ...,
-        pattern="^(stock_list|kline|realtime|boards|board_members|board_kline|intraday|auction|retry_failed|cyq|indicators)$",
+        pattern="^(stock_list|kline|realtime|boards|board_members|board_kline|intraday|auction|retry_failed|cyq|indicators|market_overview|index_kline|market_breadth|market_capital_flow|market_margin|index_valuation)$",
     )
     symbols: list[str] = Field(default_factory=lambda: ["600519.SH", "000001.SZ"])
     periods: list[KlinePeriod] = Field(default_factory=lambda: [KlinePeriod.DAILY])
@@ -235,6 +243,10 @@ def build_container(settings: Settings) -> AppContainer:
             client=_client_for("exchange"),
             rate_per_sec=settings.default_rate_limit,
         ),
+        "market_valuation": MarketValuationProvider(
+            client=_client_for("market_valuation"),
+            rate_per_sec=min(settings.default_rate_limit, 2.0),
+        ),
     }
     router = FailoverRouter(
         providers=providers,
@@ -268,8 +280,10 @@ def build_container(settings: Settings) -> AppContainer:
         monthly_cron_expr=settings.monthly_sync_cron,
         enabled=settings.scheduler_enabled,
         post_market_intraday_enabled=settings.post_market_intraday_enabled,
+        market_sync_enabled=settings.market_sync_enabled,
     )
     portfolio_service = PortfolioService(duckdb_store=duckdb_store)
+    market_overview_service = MarketOverviewService(duckdb_store=duckdb_store)
     return AppContainer(
         settings=settings,
         client=client,
@@ -281,6 +295,7 @@ def build_container(settings: Settings) -> AppContainer:
         sync_service=sync_service,
         scheduler=scheduler,
         portfolio_service=portfolio_service,
+        market_overview_service=market_overview_service,
         cookie_stores=cookie_stores,
     )
 
@@ -563,7 +578,7 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-        eff_adjust = AdjustType.NONE if is_board_code(norm_symbol) else adjust
+        eff_adjust = AdjustType.NONE if (is_board_code(norm_symbol) or is_index_symbol(norm_symbol)) else adjust
         if indicator_names:
             bars = _c().duckdb_store.query_klines_with_ma(
                 symbol=norm_symbol,
@@ -654,7 +669,7 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
             description="Force on-the-fly calculation instead of reading stored CYQ from DuckDB",
         ),
     ) -> dict[str, Any]:
-        if is_board_code(symbol):
+        if is_board_code(symbol) or is_index_symbol(symbol):
             raise HTTPException(status_code=400, detail="CYQ calculation only supports individual stocks")
         try:
             norm_symbol = Symbol.from_any(symbol).standard
@@ -771,7 +786,7 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
             norm_symbol = normalize_kline_symbol(symbol)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        if is_board_code(norm_symbol):
+        if is_board_code(norm_symbol) or is_index_symbol(norm_symbol):
             raise HTTPException(status_code=400, detail="Auction ticks are only supported for stocks")
 
         if refresh:
@@ -968,6 +983,15 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
                         s["symbol"]
                         for s in _c().duckdb_store.query_stocks(limit=10000, include_latest=False)
                     ]
+                elif all(is_index_symbol(s) for s in target_symbols):
+                    return await svc.sync_market_indices_kline(
+                        symbols=target_symbols,
+                        periods=req.periods,
+                        start_date=req.start_date,
+                        end_date=req.end_date,
+                        incremental=req.incremental,
+                        preferred_provider=req.provider,
+                    )
                 requested_adjusts = [req.adjust] if req.adjust is not None else None
                 if req.reverse_chronological:
                     return await svc.backfill_daily_reverse(
@@ -1057,6 +1081,61 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
                     periods=requested_periods,
                     adjusts=requested_adjusts,
                 )
+            if req.action == "market_overview":
+                symbols_arg = (
+                    req.symbols
+                    if ("symbols" in req.model_fields_set and req.symbols and req.symbols != ["ALL"])
+                    else None
+                )
+                return await svc.sync_market_overview(
+                    symbols=symbols_arg,
+                    include_intraday=False,
+                    preferred_provider=req.provider,
+                )
+            if req.action == "index_kline":
+                symbols_arg = (
+                    req.symbols
+                    if ("symbols" in req.model_fields_set and req.symbols and req.symbols != ["ALL"])
+                    else None
+                )
+                return await svc.sync_market_indices_kline(
+                    symbols=symbols_arg,
+                    periods=req.periods,
+                    start_date=req.start_date,
+                    end_date=req.end_date,
+                    incremental=req.incremental,
+                    preferred_provider=req.provider,
+                )
+            if req.action == "market_breadth":
+                return await svc.sync_market_breadth(
+                    mode="auto",
+                    start_date=req.start_date,
+                    end_date=req.end_date,
+                )
+            if req.action == "market_capital_flow":
+                return await svc.sync_market_capital_flow(
+                    start_date=req.start_date,
+                    end_date=req.end_date,
+                    preferred_provider=req.provider,
+                )
+            if req.action == "market_margin":
+                return await svc.sync_market_margin(
+                    start_date=req.start_date,
+                    end_date=req.end_date,
+                    preferred_provider=req.provider,
+                )
+            if req.action == "index_valuation":
+                symbols_arg = (
+                    req.symbols
+                    if ("symbols" in req.model_fields_set and req.symbols and req.symbols != ["ALL"])
+                    else None
+                )
+                return await svc.sync_index_valuation(
+                    symbols=symbols_arg,
+                    start_date=req.start_date,
+                    end_date=req.end_date,
+                    preferred_provider=req.provider,
+                )
             return await svc.sync_boards(
                 board_type=req.board_type,
                 preferred_provider=req.provider,
@@ -1070,6 +1149,155 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
             return await _run()
         except Exception as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    # ---------- Broad Market Indicators Endpoints ----------
+
+    def _market_overview() -> MarketOverviewService:
+        svc = _c().market_overview_service
+        if svc is None:
+            svc = MarketOverviewService(_c().duckdb_store)
+            _c().market_overview_service = svc
+        return svc
+
+    @api.get("/api/market/overview")
+    async def get_market_overview(
+        range: str = Query(default="3m", pattern="^(1m|3m|6m|1y|3y)$"),
+        valuation_window: str = Query(default="5y", pattern="^(3y|5y|10y|all)$"),
+    ) -> dict[str, Any]:
+        """Return the unified broad-market dashboard payload."""
+        return await asyncio.to_thread(
+            _market_overview().get_overview,
+            range_key=range,
+            valuation_window=valuation_window,
+        )
+
+    @api.get("/api/market/indices")
+    async def list_market_indices(
+        q: str | None = Query(default=None, description="Search by index code or name"),
+        category: str | None = Query(default=None, description="Filter by category: core or broad"),
+    ) -> dict[str, Any]:
+        """Return the tracked market indices, optionally filtered by search text and category."""
+        items = await asyncio.to_thread(
+            _c().duckdb_store.query_market_indices,
+            q=q,
+            category=category,
+        )
+        return {"count": len(items), "items": items}
+
+    @api.get("/api/market/breadth")
+    async def get_market_breadth(
+        start: date | None = Query(default=None),
+        end: date | None = Query(default=None),
+        limit: int = Query(default=120, ge=1, le=2000),
+    ) -> dict[str, Any]:
+        """Return stored daily market breadth records."""
+        items = await asyncio.to_thread(
+            _c().duckdb_store.query_market_breadth,
+            start_date=start,
+            end_date=end,
+            limit=limit,
+        )
+        latest = items[-1].model_dump(mode="json") if items else None
+        return {
+            "count": len(items),
+            "latest": latest,
+            "items": [i.model_dump(mode="json") for i in items],
+        }
+
+    @api.get("/api/market/capital-flow")
+    async def get_market_capital_flow(
+        mode: str = Query(default="daily", pattern="^(daily|intraday)$"),
+        start: date | None = Query(default=None),
+        end: date | None = Query(default=None),
+        limit: int = Query(default=120, ge=1, le=1000),
+        provider: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        """Return broad-market main capital flow, either stored daily records or live intraday records.
+
+        Raises:
+            HTTPException: 502 when the live intraday source fails.
+        """
+        if mode == "intraday":
+            try:
+                intraday_items = await _c().router.execute(
+                    "market_capital_flow",
+                    lambda p: p.fetch_market_capital_flow_intraday(),
+                    preferred_provider=provider,
+                )
+            except (ProviderError, httpx.HTTPError, TimeoutError, OSError, ValueError) as exc:
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
+            latest_item = intraday_items[-1].model_dump(mode="json") if intraday_items else None
+            return {
+                "mode": "intraday",
+                "count": len(intraday_items),
+                "latest": latest_item,
+                "items": [i.model_dump(mode="json") for i in intraday_items],
+            }
+        items = await asyncio.to_thread(
+            _c().duckdb_store.query_market_capital_flow,
+            start_date=start,
+            end_date=end,
+            limit=limit,
+        )
+        latest = items[-1].model_dump(mode="json") if items else None
+        return {
+            "mode": "daily",
+            "count": len(items),
+            "latest": latest,
+            "items": [i.model_dump(mode="json") for i in items],
+        }
+
+    @api.get("/api/market/margin")
+    async def get_market_margin(
+        start: date | None = Query(default=None),
+        end: date | None = Query(default=None),
+        limit: int = Query(default=250, ge=1, le=2000),
+    ) -> dict[str, Any]:
+        """Return stored daily SH+SZ margin trading balance records."""
+        items = await asyncio.to_thread(
+            _c().duckdb_store.query_market_margin,
+            start_date=start,
+            end_date=end,
+            limit=limit,
+        )
+        latest = (
+            {**items[-1].model_dump(mode="json"), "is_t_plus_1": True}
+            if items
+            else None
+        )
+        return {
+            "count": len(items),
+            "latest": latest,
+            "items": [i.model_dump(mode="json") for i in items],
+        }
+
+    @api.get("/api/market/valuation")
+    async def get_market_valuation(
+        symbol: str | None = Query(default=None, description="Optional index symbol, e.g. 000300.SH"),
+        window: str = Query(default="5y", pattern="^(3y|5y|10y|all)$"),
+    ) -> dict[str, Any]:
+        """Return the valuation percentile summary for all indices, or the detail of one index.
+
+        Raises:
+            HTTPException: 400 when ``symbol`` is malformed or is not a market index symbol.
+        """
+        if symbol:
+            try:
+                norm_sym = Symbol.from_any(symbol).standard
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            if not is_index_symbol(norm_sym):
+                raise HTTPException(status_code=400, detail=f"Not a market index symbol: {symbol}")
+            return await asyncio.to_thread(
+                _market_overview().get_valuation_detail,
+                norm_sym,
+                window=window,
+            )
+        items = await asyncio.to_thread(
+            _market_overview().get_valuation_summary,
+            window=window,
+        )
+        return {"window": window, "count": len(items), "items": items}
 
     # ---------- Personal Portfolio Endpoints ----------
 

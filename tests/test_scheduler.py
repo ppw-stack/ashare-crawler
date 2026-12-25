@@ -23,6 +23,11 @@ def _make_scheduler() -> tuple[SyncScheduler, MagicMock, MagicMock]:
     sync_service.sync_intraday = AsyncMock()
     sync_service.sync_auction = AsyncMock()
     sync_service.sync_realtime = AsyncMock()
+    sync_service.sync_market_indices_kline = AsyncMock()
+    sync_service.sync_market_indices_realtime = AsyncMock()
+    sync_service.sync_market_indices_intraday = AsyncMock()
+    sync_service.sync_market_breadth = AsyncMock()
+    sync_service.sync_market_overview = AsyncMock()
     sync_service.retry_failed_items = AsyncMock()
 
     duckdb_store = MagicMock()
@@ -127,6 +132,17 @@ async def test_daily_sync_only_runs_daily_period() -> None:
         include_stocks=True,
         include_boards=True,
     )
+    sync_service.sync_market_overview.assert_awaited_once_with(include_intraday=True)
+
+
+@pytest.mark.asyncio
+async def test_daily_sync_skips_market_overview_when_disabled() -> None:
+    """Verify the post-market job does not run the market overview sync when its switch is off."""
+    scheduler, sync_service, _ = _make_scheduler()
+    scheduler.market_sync_enabled = False
+    await scheduler._run_post_market_sync()
+
+    sync_service.sync_market_overview.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -201,6 +217,7 @@ async def test_intraday_sync_runs_for_stocks_and_boards() -> None:
         include_stocks=True,
         include_boards=True,
     )
+    sync_service.sync_market_indices_intraday.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -254,3 +271,27 @@ async def test_intraday_sync_logs_expected_failures_with_traceback_and_reraises_
     sync_service.sync_intraday = AsyncMock(side_effect=RuntimeError("bug"))
     with pytest.raises(RuntimeError, match="bug"):
         await scheduler._run_intraday_sync()
+
+
+@pytest.mark.asyncio
+async def test_market_overview_syncs_log_expected_failures_and_reraise_unexpected() -> None:
+    scheduler, sync_service, _ = _make_scheduler()
+
+    # Market capital-flow failures surface as ProviderError from the provider layer.
+    sync_service.sync_market_overview = AsyncMock(
+        side_effect=ProviderError("Eastmoney market capital flow failed (SH: timeout)")
+    )
+    await scheduler._run_post_market_sync()
+    sync_service.sync_market_overview.assert_awaited_once()
+
+    sync_service.sync_market_overview = AsyncMock(side_effect=httpx.ConnectError("down"))
+    await scheduler._run_post_market_sync()
+    sync_service.sync_market_overview.assert_awaited_once()
+
+    sync_service.sync_market_indices_kline = AsyncMock(side_effect=ProviderError("All providers failed"))
+    await scheduler._run_weekly_sync()
+    sync_service.sync_market_indices_kline.assert_awaited_once()
+
+    sync_service.sync_market_overview = AsyncMock(side_effect=RuntimeError("bug"))
+    with pytest.raises(RuntimeError, match="bug"):
+        await scheduler._run_post_market_sync()

@@ -11,7 +11,7 @@ from ashare_crawler.models.market import (
     KlinePeriod,
     RealtimeQuote,
 )
-from ashare_crawler.models.symbol import Symbol, is_board_code
+from ashare_crawler.models.symbol import Symbol, is_board_code, is_index_symbol
 from ashare_crawler.providers.base import (
     AsyncHttpClient,
     BaseProvider,
@@ -140,7 +140,8 @@ class TencentProvider(BaseProvider):
         sym = Symbol.from_any(symbol)
         tx_sym = sym.to_tencent()
         tx_period = _TX_PERIOD_MAP[period]
-        fq_flag = "" if adjust == AdjustType.NONE else adjust.value
+        eff_adjust = AdjustType.NONE if is_index_symbol(sym.standard) else adjust
+        fq_flag = "" if eff_adjust == AdjustType.NONE else eff_adjust.value
         url = "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get"
         page_limit = 640
 
@@ -194,7 +195,7 @@ class TencentProvider(BaseProvider):
                 by_date[dt] = KlineBar(
                     symbol=sym.standard,
                     period=period,
-                    adjust=adjust,
+                    adjust=eff_adjust,
                     trade_date=dt,
                     open=float(row[1]),
                     close=float(row[2]),
@@ -291,17 +292,21 @@ class TencentProvider(BaseProvider):
             return []
 
         # Infer whether cumulative volume is reported in shares (1) or lots (100)
+        index_mode = is_index_symbol(sym.standard)
         shares_per_unit = 1.0 if sym.code.startswith(("688", "689")) else 100.0
-        for _, p, cv, ca in reversed(parsed_rows):
-            if cv > 0 and ca is not None and ca > 0 and p > 0:
-                ratio_1 = abs((ca / cv) / p - 1.0)
-                ratio_100 = abs((ca / (cv * 100.0)) / p - 1.0)
-                shares_per_unit = 1.0 if ratio_1 < ratio_100 else 100.0
-                break
+        if not index_mode:
+            for _, p, cv, ca in reversed(parsed_rows):
+                if cv > 0 and ca is not None and ca > 0 and p > 0:
+                    ratio_1 = abs((ca / cv) / p - 1.0)
+                    ratio_100 = abs((ca / (cv * 100.0)) / p - 1.0)
+                    shares_per_unit = 1.0 if ratio_1 < ratio_100 else 100.0
+                    break
 
         bars_by_time: dict[str, IntradayBar] = {}
         prev_cum_shares = 0.0
         prev_cum_amt = 0.0
+        price_sum = 0.0
+        price_cnt = 0
         for trade_time, price, cum_vol_raw, cum_amt_raw in parsed_rows:
             cum_shares = cum_vol_raw * shares_per_unit
             delta_shares = max(0.0, cum_shares - prev_cum_shares)
@@ -312,9 +317,14 @@ class TencentProvider(BaseProvider):
                 delta_amt = delta_shares * price
                 cum_amt = prev_cum_amt + delta_amt
 
-            avg_price: float | None = (
-                round(cum_amt / cum_shares, 4) if cum_shares > 0 and cum_amt > 0 else price
-            )
+            price_sum += price
+            price_cnt += 1
+            if index_mode:
+                avg_price: float | None = round(price_sum / price_cnt, 4)
+            else:
+                avg_price = (
+                    round(cum_amt / cum_shares, 4) if cum_shares > 0 and cum_amt > 0 else price
+                )
             pct_change: float | None = (
                 round((price - prev_close) / prev_close * 100.0, 2)
                 if prev_close is not None and prev_close > 0

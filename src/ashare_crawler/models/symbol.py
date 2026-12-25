@@ -15,8 +15,8 @@ class Market(StrEnum):
 
 _EXCHANGE_BY_PREFIX = (
     (("60", "68", "90"), Market.SH),
-    (("00", "30", "20"), Market.SZ),
-    (("43", "83", "87", "88", "92"), Market.BJ),
+    (("00", "30", "20", "39"), Market.SZ),
+    (("43", "83", "87", "88", "89", "92"), Market.BJ),
 )
 
 _CLEAN_RE = re.compile(r"^(?:(SH|SZ|BJ)[._]?|([012])\.|)?(\d{6})(?:[._]?(SH|SZ|BJ))?$", re.IGNORECASE)
@@ -28,6 +28,28 @@ def is_board_code(raw: str) -> bool:
     """Return True if raw represents an Eastmoney (`BK0477`) or THS (`ths_881155`) board code."""
     text = raw.strip()
     return bool(_BOARD_CODE_RE.match(text) or _THS_BOARD_CODE_RE.match(text))
+
+
+def is_index_symbol(raw: str) -> bool:
+    """Return True if raw represents an A-share market index (`000xxx.SH`, `399xxx.SZ`, `899xxx.BJ`).
+
+    Index codes are told apart from individual stocks by their full 3-digit prefix within each exchange,
+    not by a disjoint 2-digit prefix: SH indices use `000xxx` (stocks use `60/68/90`), SZ indices use
+    `399xxx` (stocks use `00/20/30`), and BJ indices use `899xxx` (stocks use `43/83/87/88/89/92`, so
+    `89` alone is not decisive: only `899xxx` is treated as an index).
+    """
+    text = raw.strip()
+    if not text or is_board_code(text):
+        return False
+    try:
+        sym = Symbol.from_any(text)
+    except ValueError:
+        return False
+    return (
+        (sym.market == Market.SH and sym.code.startswith("000"))
+        or (sym.market == Market.SZ and sym.code.startswith("399"))
+        or (sym.market == Market.BJ and sym.code.startswith("899"))
+    )
 
 
 def normalize_board_code(raw: str) -> str:

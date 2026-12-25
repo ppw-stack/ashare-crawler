@@ -23,7 +23,7 @@ T = TypeVar("T")
 _LOAD_BALANCE_EXCLUSIONS: dict[str, frozenset[str]] = {
     "kline": frozenset({"baostock", "eastmoney"}),
     "realtime": frozenset({"exchange"}),
-    "intraday": frozenset({"ths"}),
+    "intraday": frozenset({"eastmoney", "ths"}),
     "auction": frozenset({"eastmoney"}),
 }
 
@@ -74,8 +74,11 @@ class FailoverRouter:
         "boards": ["ths"],
         "board_members": ["ths"],
         "board_kline": ["ths"],
-        "intraday": ["tencent", "ths"],
+        "intraday": ["tencent", "eastmoney", "ths"],
         "auction": ["eltdx", "eastmoney"],
+        "market_capital_flow": ["eastmoney"],
+        "market_margin": ["eastmoney"],
+        "index_valuation": ["market_valuation"],
     }
 
     LOAD_BALANCE_POOLS: dict[str, list[str]] = {
@@ -137,6 +140,9 @@ class FailoverRouter:
                     "board_kline": p.capabilities.board_kline,
                     "intraday": p.capabilities.intraday,
                     "auction": p.capabilities.auction,
+                    "market_capital_flow": p.capabilities.market_capital_flow,
+                    "market_margin": p.capabilities.market_margin,
+                    "index_valuation": p.capabilities.index_valuation,
                 },
             }
             cookie_status = p.get_cookie_status()

@@ -29,7 +29,15 @@ from ashare_crawler.models.market import (
     RealtimeQuote,
     StockInfo,
 )
-from ashare_crawler.models.symbol import is_board_code
+from ashare_crawler.models.market_overview import (
+    DEFAULT_MARKET_INDICES,
+    IndexValuationDaily,
+    MarketBreadthDaily,
+    MarketCapitalFlowDaily,
+    MarketIndexInfo,
+    MarketMarginDaily,
+)
+from ashare_crawler.models.symbol import is_board_code, is_index_symbol
 from ashare_crawler.storage.parquet_store import ParquetStore
 
 _STANDARD_MA = (5, 10, 20, 60, 120, 250)
@@ -44,6 +52,7 @@ class DuckDBStore:
         self._lock = threading.RLock()
         self._latest_kline_checked = False
         self._board_latest_kline_checked = False
+        self._index_latest_kline_checked = False
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         temp_dir = self.db_path.parent / ".duckdb_tmp"
         temp_dir.mkdir(parents=True, exist_ok=True)
@@ -196,8 +205,85 @@ class DuckDBStore:
                     updated_at TIMESTAMP NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_portfolio_trades_date ON portfolio_trades(trade_date, id);
+
+                CREATE TABLE IF NOT EXISTS market_indices (
+                    symbol VARCHAR PRIMARY KEY,
+                    code VARCHAR NOT NULL,
+                    name VARCHAR NOT NULL,
+                    market VARCHAR NOT NULL,
+                    category VARCHAR NOT NULL DEFAULT 'core',
+                    display_order INTEGER NOT NULL DEFAULT 0,
+                    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                    updated_at TIMESTAMP NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS market_breadth_daily (
+                    trade_date DATE PRIMARY KEY,
+                    up_count INTEGER NOT NULL DEFAULT 0,
+                    down_count INTEGER NOT NULL DEFAULT 0,
+                    flat_count INTEGER NOT NULL DEFAULT 0,
+                    total_count INTEGER NOT NULL DEFAULT 0,
+                    advance_ratio DOUBLE,
+                    limit_up_count INTEGER NOT NULL DEFAULT 0,
+                    limit_down_count INTEGER NOT NULL DEFAULT 0,
+                    up_over_5_count INTEGER NOT NULL DEFAULT 0,
+                    down_over_5_count INTEGER NOT NULL DEFAULT 0,
+                    median_pct_change DOUBLE,
+                    total_amount DOUBLE NOT NULL DEFAULT 0.0,
+                    sh_amount DOUBLE NOT NULL DEFAULT 0.0,
+                    sz_amount DOUBLE NOT NULL DEFAULT 0.0,
+                    bj_amount DOUBLE NOT NULL DEFAULT 0.0,
+                    amount_delta DOUBLE,
+                    amount_delta_pct DOUBLE,
+                    above_ma20_ratio DOUBLE,
+                    above_ma60_ratio DOUBLE,
+                    distribution_json VARCHAR,
+                    source VARCHAR NOT NULL DEFAULT 'local',
+                    updated_at TIMESTAMP NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS market_capital_flow_daily (
+                    trade_date DATE PRIMARY KEY,
+                    main_net DOUBLE NOT NULL DEFAULT 0.0,
+                    super_large_net DOUBLE NOT NULL DEFAULT 0.0,
+                    large_net DOUBLE NOT NULL DEFAULT 0.0,
+                    medium_net DOUBLE NOT NULL DEFAULT 0.0,
+                    small_net DOUBLE NOT NULL DEFAULT 0.0,
+                    main_ratio DOUBLE,
+                    sh_main_net DOUBLE,
+                    sz_main_net DOUBLE,
+                    source VARCHAR NOT NULL DEFAULT 'eastmoney',
+                    updated_at TIMESTAMP NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS market_margin_daily (
+                    trade_date DATE PRIMARY KEY,
+                    rz_balance DOUBLE NOT NULL DEFAULT 0.0,
+                    rz_buy DOUBLE NOT NULL DEFAULT 0.0,
+                    rz_repay DOUBLE NOT NULL DEFAULT 0.0,
+                    rz_net_buy DOUBLE NOT NULL DEFAULT 0.0,
+                    rq_balance DOUBLE NOT NULL DEFAULT 0.0,
+                    total_balance DOUBLE NOT NULL DEFAULT 0.0,
+                    balance_delta DOUBLE,
+                    source VARCHAR NOT NULL DEFAULT 'eastmoney',
+                    updated_at TIMESTAMP NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS index_valuation_daily (
+                    symbol VARCHAR NOT NULL,
+                    trade_date DATE NOT NULL,
+                    pe_ttm DOUBLE,
+                    pb DOUBLE,
+                    dividend_yield DOUBLE,
+                    roe DOUBLE,
+                    source VARCHAR NOT NULL DEFAULT 'market_valuation',
+                    updated_at TIMESTAMP NOT NULL,
+                    PRIMARY KEY (symbol, trade_date)
+                );
+                CREATE INDEX IF NOT EXISTS idx_index_valuation_date ON index_valuation_daily(trade_date);
                 """
             )
+            self._seed_default_market_indices()
             self.refresh_views()
 
     def refresh_views(self) -> None:
@@ -214,6 +300,7 @@ class DuckDBStore:
                 if self._scalar_int("SELECT COUNT(*) FROM stock_latest_kline") == 0:
                     self._latest_kline_checked = False
                 self._board_latest_kline_checked = False
+                self._index_latest_kline_checked = False
             if self.parquet_store.has_intraday():
                 intraday_glob = self.parquet_store.intraday_glob().replace("'", "''")
                 self._conn.execute(
@@ -316,17 +403,21 @@ class DuckDBStore:
         return f"[{quoted}]"
 
     def upsert_stock_latest_klines(self, bars: list[KlineBar]) -> int:
-        """Incrementally update materialized latest daily close/pct_change per stock or board."""
+        """Incrementally update materialized latest daily close/pct_change per stock, board, or index."""
         by_symbol: dict[str, list[KlineBar]] = {}
         has_board = False
+        has_index = False
         for bar in bars:
             if bar.period != KlinePeriod.DAILY:
                 continue
-            if bar.adjust == AdjustType.QFQ:
+            if bar.adjust == AdjustType.QFQ and not is_index_symbol(bar.symbol):
                 by_symbol.setdefault(bar.symbol, []).append(bar)
             elif bar.adjust == AdjustType.NONE and is_board_code(bar.symbol):
                 by_symbol.setdefault(bar.symbol, []).append(bar)
                 has_board = True
+            elif bar.adjust == AdjustType.NONE and is_index_symbol(bar.symbol):
+                by_symbol.setdefault(bar.symbol, []).append(bar)
+                has_index = True
         if not by_symbol:
             return 0
 
@@ -367,6 +458,8 @@ class DuckDBStore:
             self._latest_kline_checked = True
             if has_board:
                 self._board_latest_kline_checked = True
+            if has_index:
+                self._index_latest_kline_checked = True
         return len(rows)
 
     def rebuild_board_latest_klines(self) -> int:
@@ -1846,6 +1939,13 @@ class DuckDBStore:
                 "SELECT COUNT(*) FROM concept_boards WHERE board_type = 'concept'"
             )
             board_member_count = self._scalar_int("SELECT COUNT(*) FROM board_members")
+            market_index_count = self._scalar_int(
+                "SELECT COUNT(*) FROM market_indices WHERE enabled = TRUE"
+            )
+            market_breadth_days = self._scalar_int("SELECT COUNT(*) FROM market_breadth_daily")
+            market_capital_flow_days = self._scalar_int("SELECT COUNT(*) FROM market_capital_flow_daily")
+            market_margin_days = self._scalar_int("SELECT COUNT(*) FROM market_margin_daily")
+            index_valuation_rows = self._scalar_int("SELECT COUNT(*) FROM index_valuation_daily")
         return {
             "stock_count": stock_count,
             "kline_bar_count": kline_count,
@@ -1858,6 +1958,737 @@ class DuckDBStore:
             "concept_board_count": concept_board_count,
             "board_member_count": board_member_count,
             "cyq_row_count": cyq_row_count,
+            "market_index_count": market_index_count,
+            "market_breadth_days": market_breadth_days,
+            "market_capital_flow_days": market_capital_flow_days,
+            "market_margin_days": market_margin_days,
+            "index_valuation_rows": index_valuation_rows,
             "duckdb_path": str(self.db_path),
             "parquet_dir": str(self.parquet_store.parquet_dir),
         }
+
+    # -------------------- Market Overview & Indices Storage --------------------
+
+    def _seed_default_market_indices(self) -> None:
+        now = datetime.now()
+        rows = [
+            (
+                idx.symbol,
+                idx.code,
+                idx.name,
+                idx.market,
+                idx.category,
+                idx.display_order,
+                idx.enabled,
+                now,
+            )
+            for idx in DEFAULT_MARKET_INDICES
+        ]
+        with self._lock:
+            self._conn.executemany(
+                """
+                INSERT INTO market_indices
+                (symbol, code, name, market, category, display_order, enabled, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (symbol) DO NOTHING
+                """,
+                rows,
+            )
+
+    def upsert_market_indices(self, indices: Sequence[MarketIndexInfo]) -> int:
+        if not indices:
+            return 0
+        now = datetime.now()
+        rows = [
+            (
+                idx.symbol,
+                idx.code,
+                idx.name,
+                idx.market,
+                idx.category,
+                idx.display_order,
+                idx.enabled,
+                now,
+            )
+            for idx in indices
+        ]
+        with self._lock:
+            self._conn.executemany(
+                """
+                INSERT INTO market_indices
+                (symbol, code, name, market, category, display_order, enabled, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (symbol) DO UPDATE SET
+                    code = excluded.code,
+                    name = excluded.name,
+                    market = excluded.market,
+                    category = excluded.category,
+                    display_order = excluded.display_order,
+                    enabled = excluded.enabled,
+                    updated_at = excluded.updated_at
+                """,
+                rows,
+            )
+        return len(rows)
+
+    def rebuild_index_latest_klines(self) -> int:
+        """Backfill stock_latest_kline for market indices from daily NONE Parquet partitions."""
+        files = self.parquet_store.kline_files(period=KlinePeriod.DAILY, adjust=AdjustType.NONE)
+        if not files:
+            with self._lock:
+                self._index_latest_kline_checked = True
+            return 0
+        files_sql = self._parquet_list_sql(files)
+        now = datetime.now()
+        with self._lock:
+            self._conn.execute(
+                f"""
+                INSERT OR REPLACE INTO stock_latest_kline
+                (symbol, latest_trade_date, latest_close, latest_pct_change, updated_at)
+                WITH ranked AS (
+                    SELECT
+                        symbol,
+                        trade_date,
+                        close,
+                        pct_change,
+                        LAG(close) OVER (PARTITION BY symbol ORDER BY trade_date) AS prev_close,
+                        ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY trade_date DESC) AS rn
+                    FROM read_parquet({files_sql})
+                    WHERE period = '1d'
+                      AND adjust = 'none'
+                      AND regexp_matches(symbol, '^(?:000[0-9]{{3}}\\.SH|399[0-9]{{3}}\\.SZ|899[0-9]{{3}}\\.BJ)$')
+                )
+                SELECT
+                    symbol,
+                    trade_date,
+                    close,
+                    COALESCE(
+                        pct_change,
+                        CASE WHEN prev_close IS NOT NULL AND prev_close > 0
+                             THEN ROUND((close - prev_close) / prev_close * 100.0, 2)
+                        END
+                    ) AS latest_pct_change,
+                    ?
+                FROM ranked
+                WHERE rn = 1
+                """,
+                [now],
+            )
+            self._index_latest_kline_checked = True
+            return self._scalar_int(
+                """
+                SELECT COUNT(*) FROM stock_latest_kline l
+                INNER JOIN market_indices m ON m.symbol = l.symbol
+                """
+            )
+
+    def _ensure_index_latest_kline_populated(self) -> None:
+        if self._index_latest_kline_checked:
+            return
+        with self._lock:
+            if self._index_latest_kline_checked:
+                return
+            if (
+                self._scalar_int(
+                    """
+                    SELECT COUNT(*) FROM stock_latest_kline l
+                    INNER JOIN market_indices m ON m.symbol = l.symbol
+                    """
+                )
+                > 0
+            ):
+                self._index_latest_kline_checked = True
+                return
+        if self.parquet_store.kline_files(period=KlinePeriod.DAILY, adjust=AdjustType.NONE):
+            self.rebuild_index_latest_klines()
+        else:
+            with self._lock:
+                self._index_latest_kline_checked = True
+
+    def query_market_indices(
+        self,
+        *,
+        q: str | None = None,
+        category: str | None = None,
+        enabled_only: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Query tracked market indices enriched with latest realtime or daily K-line snapshots."""
+        self._ensure_index_latest_kline_populated()
+        where: list[str] = ["1=1"]
+        params: list[Any] = []
+        if enabled_only:
+            where.append("m.enabled = TRUE")
+        if category and category.strip():
+            where.append("m.category = ?")
+            params.append(category.strip())
+        if q and q.strip():
+            like = f"%{q.strip()}%"
+            where.append("(m.symbol ILIKE ? OR m.code ILIKE ? OR m.name ILIKE ?)")
+            params.extend([like, like, like])
+
+        with self._lock:
+            cur = self._conn.execute(
+                f"""
+                SELECT
+                    m.symbol,
+                    m.code,
+                    m.name,
+                    m.market,
+                    m.category,
+                    m.display_order,
+                    m.enabled,
+                    CASE
+                        WHEN r.price IS NOT NULL
+                             AND (l.latest_trade_date IS NULL OR CAST(r.quote_time AS DATE) >= l.latest_trade_date)
+                        THEN r.price
+                        ELSE l.latest_close
+                    END AS price,
+                    CASE
+                        WHEN r.price IS NOT NULL
+                             AND (l.latest_trade_date IS NULL OR CAST(r.quote_time AS DATE) >= l.latest_trade_date)
+                        THEN r.pct_change
+                        ELSE l.latest_pct_change
+                    END AS pct_change,
+                    r.prev_close,
+                    r.open,
+                    r.high,
+                    r.low,
+                    r.volume,
+                    r.amount,
+                    r.quote_time,
+                    l.latest_trade_date,
+                    l.latest_close,
+                    l.latest_pct_change,
+                    COALESCE(r.source, 'kline') AS source
+                FROM market_indices m
+                LEFT JOIN realtime_snapshots r ON m.symbol = r.symbol
+                LEFT JOIN stock_latest_kline l ON m.symbol = l.symbol
+                WHERE {' AND '.join(where)}
+                ORDER BY m.display_order ASC, m.symbol ASC
+                """,
+                params,
+            )
+            rows = self._fetchall_dicts(cur)
+
+        for row in rows:
+            price = row.get("price")
+            prev_close = row.get("prev_close")
+            pct = row.get("pct_change")
+            if price is not None and prev_close is not None and prev_close > 0:
+                row["change_amount"] = round(float(price) - float(prev_close), 2)
+            elif price is not None and pct is not None and (100.0 + float(pct)) > 0:
+                inferred_prev = float(price) / (1.0 + float(pct) / 100.0)
+                row["change_amount"] = round(float(price) - inferred_prev, 2)
+            else:
+                row["change_amount"] = None
+            quote_time = row.get("quote_time")
+            latest_dt = row.get("latest_trade_date")
+            if quote_time is not None and (
+                latest_dt is None or quote_time.date() >= latest_dt
+            ):
+                row["trade_date"] = quote_time.date()
+            else:
+                row["trade_date"] = latest_dt
+        return rows
+
+    def upsert_market_breadth(self, items: Sequence[MarketBreadthDaily]) -> int:
+        if not items:
+            return 0
+        now = datetime.now()
+        rows = [
+            (
+                item.trade_date,
+                int(item.up_count),
+                int(item.down_count),
+                int(item.flat_count),
+                int(item.total_count),
+                item.advance_ratio,
+                int(item.limit_up_count),
+                int(item.limit_down_count),
+                int(item.up_over_5_count),
+                int(item.down_over_5_count),
+                item.median_pct_change,
+                float(item.total_amount),
+                float(item.sh_amount),
+                float(item.sz_amount),
+                float(item.bj_amount),
+                item.amount_delta,
+                item.amount_delta_pct,
+                item.above_ma20_ratio,
+                item.above_ma60_ratio,
+                json.dumps(item.distribution, ensure_ascii=False),
+                item.source,
+                now,
+            )
+            for item in items
+        ]
+        with self._lock:
+            self._conn.executemany(
+                """
+                INSERT INTO market_breadth_daily (
+                    trade_date, up_count, down_count, flat_count, total_count,
+                    advance_ratio, limit_up_count, limit_down_count,
+                    up_over_5_count, down_over_5_count, median_pct_change,
+                    total_amount, sh_amount, sz_amount, bj_amount,
+                    amount_delta, amount_delta_pct,
+                    above_ma20_ratio, above_ma60_ratio,
+                    distribution_json, source, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (trade_date) DO UPDATE SET
+                    up_count = excluded.up_count,
+                    down_count = excluded.down_count,
+                    flat_count = excluded.flat_count,
+                    total_count = excluded.total_count,
+                    advance_ratio = excluded.advance_ratio,
+                    limit_up_count = excluded.limit_up_count,
+                    limit_down_count = excluded.limit_down_count,
+                    up_over_5_count = excluded.up_over_5_count,
+                    down_over_5_count = excluded.down_over_5_count,
+                    median_pct_change = excluded.median_pct_change,
+                    total_amount = excluded.total_amount,
+                    sh_amount = excluded.sh_amount,
+                    sz_amount = excluded.sz_amount,
+                    bj_amount = excluded.bj_amount,
+                    amount_delta = excluded.amount_delta,
+                    amount_delta_pct = excluded.amount_delta_pct,
+                    above_ma20_ratio = COALESCE(excluded.above_ma20_ratio, market_breadth_daily.above_ma20_ratio),
+                    above_ma60_ratio = COALESCE(excluded.above_ma60_ratio, market_breadth_daily.above_ma60_ratio),
+                    distribution_json = excluded.distribution_json,
+                    source = excluded.source,
+                    updated_at = excluded.updated_at
+                """,
+                rows,
+            )
+        return len(rows)
+
+    def query_market_breadth(
+        self,
+        *,
+        start_date: date | None = None,
+        end_date: date | None = None,
+        limit: int = 120,
+    ) -> list[MarketBreadthDaily]:
+        where: list[str] = ["1=1"]
+        params: list[Any] = []
+        if start_date is not None:
+            where.append("trade_date >= ?")
+            params.append(start_date)
+        if end_date is not None:
+            where.append("trade_date <= ?")
+            params.append(end_date)
+        params.append(limit)
+        with self._lock:
+            cur = self._conn.execute(
+                f"""
+                SELECT * FROM (
+                    SELECT
+                        trade_date, up_count, down_count, flat_count, total_count,
+                        advance_ratio, limit_up_count, limit_down_count,
+                        up_over_5_count, down_over_5_count, median_pct_change,
+                        total_amount, sh_amount, sz_amount, bj_amount,
+                        amount_delta, amount_delta_pct,
+                        above_ma20_ratio, above_ma60_ratio,
+                        distribution_json, source, updated_at
+                    FROM market_breadth_daily
+                    WHERE {' AND '.join(where)}
+                    ORDER BY trade_date DESC
+                    LIMIT ?
+                ) sub
+                ORDER BY trade_date ASC
+                """,
+                params,
+            )
+            rows = self._fetchall_dicts(cur)
+        result: list[MarketBreadthDaily] = []
+        for r in rows:
+            dist_raw = r.pop("distribution_json", None)
+            try:
+                dist = json.loads(dist_raw) if dist_raw else {}
+            except (TypeError, ValueError):
+                dist = {}
+            r["distribution"] = dist if isinstance(dist, dict) else {}
+            result.append(MarketBreadthDaily(**r))
+        return result
+
+    def upsert_market_capital_flow(self, items: Sequence[MarketCapitalFlowDaily]) -> int:
+        if not items:
+            return 0
+        now = datetime.now()
+        rows = [
+            (
+                item.trade_date,
+                float(item.main_net),
+                float(item.super_large_net),
+                float(item.large_net),
+                float(item.medium_net),
+                float(item.small_net),
+                item.main_ratio,
+                item.sh_main_net,
+                item.sz_main_net,
+                item.source,
+                now,
+            )
+            for item in items
+        ]
+        with self._lock:
+            self._conn.executemany(
+                """
+                INSERT INTO market_capital_flow_daily (
+                    trade_date, main_net, super_large_net, large_net,
+                    medium_net, small_net, main_ratio, sh_main_net, sz_main_net,
+                    source, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (trade_date) DO UPDATE SET
+                    main_net = excluded.main_net,
+                    super_large_net = excluded.super_large_net,
+                    large_net = excluded.large_net,
+                    medium_net = excluded.medium_net,
+                    small_net = excluded.small_net,
+                    main_ratio = excluded.main_ratio,
+                    sh_main_net = excluded.sh_main_net,
+                    sz_main_net = excluded.sz_main_net,
+                    source = excluded.source,
+                    updated_at = excluded.updated_at
+                """,
+                rows,
+            )
+        return len(rows)
+
+    def query_market_capital_flow(
+        self,
+        *,
+        start_date: date | None = None,
+        end_date: date | None = None,
+        limit: int = 120,
+    ) -> list[MarketCapitalFlowDaily]:
+        where: list[str] = ["1=1"]
+        params: list[Any] = []
+        if start_date is not None:
+            where.append("trade_date >= ?")
+            params.append(start_date)
+        if end_date is not None:
+            where.append("trade_date <= ?")
+            params.append(end_date)
+        params.append(limit)
+        with self._lock:
+            cur = self._conn.execute(
+                f"""
+                SELECT * FROM (
+                    SELECT
+                        trade_date, main_net, super_large_net, large_net,
+                        medium_net, small_net, main_ratio, sh_main_net, sz_main_net,
+                        source, updated_at
+                    FROM market_capital_flow_daily
+                    WHERE {' AND '.join(where)}
+                    ORDER BY trade_date DESC
+                    LIMIT ?
+                ) sub
+                ORDER BY trade_date ASC
+                """,
+                params,
+            )
+            rows = self._fetchall_dicts(cur)
+        return [MarketCapitalFlowDaily(**r) for r in rows]
+
+    def upsert_market_margin(self, items: Sequence[MarketMarginDaily]) -> int:
+        if not items:
+            return 0
+        now = datetime.now()
+        rows = [
+            (
+                item.trade_date,
+                float(item.rz_balance),
+                float(item.rz_buy),
+                float(item.rz_repay),
+                float(item.rz_net_buy),
+                float(item.rq_balance),
+                float(item.total_balance),
+                item.balance_delta,
+                item.source,
+                now,
+            )
+            for item in items
+        ]
+        with self._lock:
+            self._conn.executemany(
+                """
+                INSERT INTO market_margin_daily (
+                    trade_date, rz_balance, rz_buy, rz_repay, rz_net_buy,
+                    rq_balance, total_balance, balance_delta, source, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (trade_date) DO UPDATE SET
+                    rz_balance = excluded.rz_balance,
+                    rz_buy = excluded.rz_buy,
+                    rz_repay = excluded.rz_repay,
+                    rz_net_buy = excluded.rz_net_buy,
+                    rq_balance = excluded.rq_balance,
+                    total_balance = excluded.total_balance,
+                    balance_delta = COALESCE(excluded.balance_delta, market_margin_daily.balance_delta),
+                    source = excluded.source,
+                    updated_at = excluded.updated_at
+                """,
+                rows,
+            )
+        return len(rows)
+
+    def query_market_margin(
+        self,
+        *,
+        start_date: date | None = None,
+        end_date: date | None = None,
+        limit: int = 250,
+    ) -> list[MarketMarginDaily]:
+        where: list[str] = ["1=1"]
+        params: list[Any] = []
+        if start_date is not None:
+            where.append("trade_date >= ?")
+            params.append(start_date)
+        if end_date is not None:
+            where.append("trade_date <= ?")
+            params.append(end_date)
+        params.append(limit)
+        with self._lock:
+            cur = self._conn.execute(
+                f"""
+                SELECT * FROM (
+                    SELECT
+                        trade_date, rz_balance, rz_buy, rz_repay, rz_net_buy,
+                        rq_balance, total_balance, balance_delta, source, updated_at
+                    FROM market_margin_daily
+                    WHERE {' AND '.join(where)}
+                    ORDER BY trade_date DESC
+                    LIMIT ?
+                ) sub
+                ORDER BY trade_date ASC
+                """,
+                params,
+            )
+            rows = self._fetchall_dicts(cur)
+        return [MarketMarginDaily(**r) for r in rows]
+
+    def upsert_index_valuation(self, items: Sequence[IndexValuationDaily]) -> int:
+        if not items:
+            return 0
+        now = datetime.now()
+        rows = [
+            (
+                item.symbol,
+                item.trade_date,
+                item.pe_ttm,
+                item.pb,
+                item.dividend_yield,
+                item.roe,
+                item.source,
+                now,
+            )
+            for item in items
+        ]
+        with self._lock:
+            self._conn.executemany(
+                """
+                INSERT INTO index_valuation_daily (
+                    symbol, trade_date, pe_ttm, pb, dividend_yield, roe, source, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (symbol, trade_date) DO UPDATE SET
+                    pe_ttm = COALESCE(excluded.pe_ttm, index_valuation_daily.pe_ttm),
+                    pb = COALESCE(excluded.pb, index_valuation_daily.pb),
+                    dividend_yield = COALESCE(excluded.dividend_yield, index_valuation_daily.dividend_yield),
+                    roe = COALESCE(excluded.roe, index_valuation_daily.roe),
+                    source = excluded.source,
+                    updated_at = excluded.updated_at
+                """,
+                rows,
+            )
+        return len(rows)
+
+    def query_index_valuation(
+        self,
+        symbol: str,
+        *,
+        start_date: date | None = None,
+        end_date: date | None = None,
+        limit: int = 3000,
+    ) -> list[IndexValuationDaily]:
+        where: list[str] = ["symbol = ?"]
+        params: list[Any] = [symbol]
+        if start_date is not None:
+            where.append("trade_date >= ?")
+            params.append(start_date)
+        if end_date is not None:
+            where.append("trade_date <= ?")
+            params.append(end_date)
+        params.append(limit)
+        with self._lock:
+            cur = self._conn.execute(
+                f"""
+                SELECT * FROM (
+                    SELECT symbol, trade_date, pe_ttm, pb, dividend_yield, roe, source, updated_at
+                    FROM index_valuation_daily
+                    WHERE {' AND '.join(where)}
+                    ORDER BY trade_date DESC
+                    LIMIT ?
+                ) sub
+                ORDER BY trade_date ASC
+                """,
+                params,
+            )
+            rows = self._fetchall_dicts(cur)
+        return [IndexValuationDaily(**r) for r in rows]
+
+    def query_realtime_stock_quotes_for_breadth(self) -> list[dict[str, Any]]:
+        """Return active individual-stock realtime snapshots for live market breadth calculation."""
+        with self._lock:
+            cur = self._conn.execute(
+                f"""
+                SELECT
+                    u.symbol,
+                    u.code,
+                    u.name,
+                    u.market,
+                    r.price,
+                    r.prev_close,
+                    r.pct_change,
+                    r.volume,
+                    r.amount,
+                    r.pe_ttm,
+                    r.pb,
+                    r.quote_time
+                FROM stock_universe u
+                INNER JOIN realtime_snapshots r ON u.symbol = r.symbol
+                WHERE {self._active_stock_clause('u')}
+                  AND r.price > 0
+                """
+            )
+            return self._fetchall_dicts(cur)
+
+    def query_historical_breadth_from_klines(
+        self,
+        *,
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> list[dict[str, Any]]:
+        """Aggregate daily market breadth and MA20/MA60 above-ratios directly from daily NONE Parquets."""
+        start_year = (start_date.year - 1) if start_date is not None else None
+        end_year = end_date.year if end_date is not None else None
+        files = self.parquet_store.kline_files(
+            period=KlinePeriod.DAILY,
+            adjust=AdjustType.NONE,
+            start_year=start_year,
+            end_year=end_year,
+        )
+        if not files:
+            return []
+
+        files_sql = self._parquet_list_sql(files)
+        date_filters: list[str] = ["1=1"]
+        params: list[Any] = []
+        if start_date is not None:
+            date_filters.append("trade_date >= ?")
+            params.append(start_date)
+        if end_date is not None:
+            date_filters.append("trade_date <= ?")
+            params.append(end_date)
+
+        with self._lock:
+            cur = self._conn.execute(
+                f"""
+                WITH base AS (
+                    SELECT
+                        k.symbol,
+                        u.code,
+                        u.name,
+                        u.market,
+                        k.trade_date,
+                        k.close,
+                        k.volume,
+                        k.amount,
+                        k.pct_change,
+                        LAG(k.close) OVER (PARTITION BY k.symbol ORDER BY k.trade_date) AS prev_close,
+                        AVG(k.close) OVER (
+                            PARTITION BY k.symbol ORDER BY k.trade_date
+                            ROWS BETWEEN 19 PRECEDING AND CURRENT ROW
+                        ) AS ma20,
+                        COUNT(k.close) OVER (
+                            PARTITION BY k.symbol ORDER BY k.trade_date
+                            ROWS BETWEEN 19 PRECEDING AND CURRENT ROW
+                        ) AS cnt20,
+                        AVG(k.close) OVER (
+                            PARTITION BY k.symbol ORDER BY k.trade_date
+                            ROWS BETWEEN 59 PRECEDING AND CURRENT ROW
+                        ) AS ma60,
+                        COUNT(k.close) OVER (
+                            PARTITION BY k.symbol ORDER BY k.trade_date
+                            ROWS BETWEEN 59 PRECEDING AND CURRENT ROW
+                        ) AS cnt60
+                    FROM read_parquet({files_sql}) k
+                    INNER JOIN stock_universe u ON k.symbol = u.symbol
+                    WHERE k.period = '1d'
+                      AND k.adjust = 'none'
+                      AND k.close > 0
+                      AND {self._active_stock_clause('u')}
+                ),
+                enriched AS (
+                    SELECT
+                        trade_date,
+                        market,
+                        code,
+                        name,
+                        close,
+                        amount,
+                        COALESCE(
+                            pct_change,
+                            CASE WHEN prev_close IS NOT NULL AND prev_close > 0
+                                 THEN (close - prev_close) / prev_close * 100.0
+                            END
+                        ) AS eff_pct,
+                        CASE
+                            WHEN UPPER(name) LIKE '%ST%' THEN 4.85
+                            WHEN market = 'BJ' OR LEFT(code, 2) IN ('43','83','87','88','92') THEN 29.5
+                            WHEN LEFT(code, 3) IN ('688','689') OR LEFT(code, 2) = '30' THEN 19.8
+                            ELSE 9.85
+                        END AS limit_thr,
+                        CASE WHEN cnt20 >= 20 THEN (CASE WHEN close > ma20 THEN 1 ELSE 0 END) END AS above_ma20,
+                        CASE WHEN cnt60 >= 60 THEN (CASE WHEN close > ma60 THEN 1 ELSE 0 END) END AS above_ma60
+                    FROM base
+                    WHERE {' AND '.join(date_filters)}
+                      AND (volume > 0 OR amount > 0)
+                )
+                SELECT
+                    trade_date,
+                    COUNT(*) AS total_count,
+                    SUM(CASE WHEN eff_pct > 0 THEN 1 ELSE 0 END) AS up_count,
+                    SUM(CASE WHEN eff_pct < 0 THEN 1 ELSE 0 END) AS down_count,
+                    SUM(CASE WHEN eff_pct = 0 OR eff_pct IS NULL THEN 1 ELSE 0 END) AS flat_count,
+                    SUM(CASE WHEN eff_pct >= limit_thr THEN 1 ELSE 0 END) AS limit_up_count,
+                    SUM(CASE WHEN eff_pct <= -limit_thr THEN 1 ELSE 0 END) AS limit_down_count,
+                    SUM(CASE WHEN eff_pct >= 5.0 THEN 1 ELSE 0 END) AS up_over_5_count,
+                    SUM(CASE WHEN eff_pct <= -5.0 THEN 1 ELSE 0 END) AS down_over_5_count,
+                    MEDIAN(eff_pct) AS median_pct_change,
+                    SUM(COALESCE(amount, 0.0)) AS total_amount,
+                    SUM(CASE WHEN market = 'SH' THEN COALESCE(amount, 0.0) ELSE 0.0 END) AS sh_amount,
+                    SUM(CASE WHEN market = 'SZ' THEN COALESCE(amount, 0.0) ELSE 0.0 END) AS sz_amount,
+                    SUM(CASE WHEN market = 'BJ' THEN COALESCE(amount, 0.0) ELSE 0.0 END) AS bj_amount,
+                    AVG(above_ma20) AS above_ma20_ratio,
+                    AVG(above_ma60) AS above_ma60_ratio,
+                    SUM(CASE WHEN eff_pct < -9.0 THEN 1 ELSE 0 END) AS b_lt_n9,
+                    SUM(CASE WHEN eff_pct >= -9.0 AND eff_pct < -7.0 THEN 1 ELSE 0 END) AS b_n9_n7,
+                    SUM(CASE WHEN eff_pct >= -7.0 AND eff_pct < -5.0 THEN 1 ELSE 0 END) AS b_n7_n5,
+                    SUM(CASE WHEN eff_pct >= -5.0 AND eff_pct < -3.0 THEN 1 ELSE 0 END) AS b_n5_n3,
+                    SUM(CASE WHEN eff_pct >= -3.0 AND eff_pct < 0.0 THEN 1 ELSE 0 END) AS b_n3_0,
+                    SUM(CASE WHEN eff_pct = 0.0 THEN 1 ELSE 0 END) AS b_0,
+                    SUM(CASE WHEN eff_pct > 0.0 AND eff_pct <= 3.0 THEN 1 ELSE 0 END) AS b_0_3,
+                    SUM(CASE WHEN eff_pct > 3.0 AND eff_pct <= 5.0 THEN 1 ELSE 0 END) AS b_3_5,
+                    SUM(CASE WHEN eff_pct > 5.0 AND eff_pct <= 7.0 THEN 1 ELSE 0 END) AS b_5_7,
+                    SUM(CASE WHEN eff_pct > 7.0 AND eff_pct <= 9.0 THEN 1 ELSE 0 END) AS b_7_9,
+                    SUM(CASE WHEN eff_pct > 9.0 THEN 1 ELSE 0 END) AS b_gt_9
+                FROM enriched
+                GROUP BY trade_date
+                ORDER BY trade_date ASC
+                """,
+                params,
+            )
+            return self._fetchall_dicts(cur)
