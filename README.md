@@ -177,3 +177,32 @@
 - `GET /api/proxy/status`：查看代理模式、活跃/健康槽位数、备用节点数、回退次数及每个槽位绑定的节点名称与延迟（所有密钥与订阅链接均脱敏）。
 - `POST /api/proxy/refresh`：手动刷新 Clash 订阅并重新分配节点（可选 `?force_reload=true` 强制重新下发 Mihomo 配置）。
 - 回滚：清空 `ASHARE_CLASH_SUB_URL`（以及 `ASHARE_PROXY_URLS`/`ASHARE_PROXY_URL`）并重启容器即可恢复直连，`mihomo` sidecar 在无订阅时仅静默空闲且不暴露宿主机端口。
+
+## 个人持仓（交易台账与估值）
+
+在 DuckDB 表 `portfolio_trades` 中记录个人交易流水，按时间顺序重放并以 A 股常用的加权平均成本法计算持仓、已实现 / 未实现盈亏、收益率曲线与最大回撤。行情估值直接使用本地已有的日 K 线与实时快照，不发起额外的外部请求。
+
+- **录入与维护**：页面顶部导航与移动端底部导航新增「个人持仓」标签页。通过「记一笔交易」录入，支持 `buy`（买入）、`sell`（卖出）、`cash_in`（入金）、`cash_out`（出金）、`dividend`（分红 / 送股）五种类型；「全部交易流水」抽屉支持按类型、时间范围、策略标签筛选，以及行内编辑和删除。
+- **买卖不联动现金**：默认每笔买卖都会同步增减账户现金（`sync_cash=true`）。如果只想记录持仓而不想让该笔交易影响现金余额，可把 `sync_cash` 设为 `false`。
+- **策略标签与备注**：每笔交易可填写策略标签（最多 64 字符）和备注（最多 256 字符），它们会原样显示在流水表中，其中的 HTML 会被转义后按纯文本展示。
+
+### 接口
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/api/portfolio/overview` | 持仓、汇总指标、行业 / 板块分布、权益曲线与风险提示；`curve_range` 可选 `1m` / `3m` / `ytd` / `1y`，默认 `ytd` |
+| `GET` | `/api/portfolio/trades` | 分页查询流水，支持 `search`、`trade_type`（`buy` / `sell` / `cash_in` / `cash_out` / `dividend` / `other` / `all`）、`date_range`（`30d` / `90d` / `ytd` / `all`）、`strategy_tag`、`limit`（1–500）、`offset` |
+| `POST` | `/api/portfolio/trades` | 新增一笔交易 |
+| `PUT` | `/api/portfolio/trades/{id}` | 覆盖更新指定交易，不存在时返回 404 |
+| `DELETE` | `/api/portfolio/trades/{id}` | 删除指定交易，不存在时返回 404 |
+| `GET` | `/api/portfolio/trades/export` | 导出全部流水为 UTF-8 CSV |
+| `POST` | `/api/portfolio/trades/import` | 导入 CSV，请求体为 `{"csv_text": "..."}`，返回 `imported`、`failed` 与最多 10 条行级错误 |
+
+参数不合法时（例如 `trade_type` 取值不在允许范围内）接口返回 422，不会静默返回空结果。
+
+### 监控与回滚
+
+- 日志：CSV 导入完成后输出 `portfolio_trades_imported`，附带 `imported` 与 `failed` 条数；导入过程中存储层出错时输出 `portfolio_trades_import_rolled_back` 及完整堆栈。出于隐私考虑，日志不记录 `csv_text` 原文和行内取值，被拒绝的行只记录行号与异常类型，接口返回的行级错误也固定为 `line N: invalid trade row`。
+- 监控信号：`GET /api/portfolio/overview` 的 `summary.total_equity` 应等于 `market_value` 加上 `cash`（`cash` 为负时按 0 计）；`GET /api/portfolio/trades` 不带筛选条件时，`total` 应与 `portfolio_trades` 表行数一致。
+- 失败后重跑：无法解析或未通过校验的行会被跳过并在返回的 `errors` 中列出，其余行在同一事务中写入；存储出错时整批回滚，不会留下部分写入的流水。修正错误行后重新导入即可，导入不会去重，重跑前请先删除已成功导入的记录。
+- 回滚：回退镜像即可移除「个人持仓」页面与接口。`portfolio_trades` 表会保留在 DuckDB 中，旧版本代码不读取该表，不影响运行。

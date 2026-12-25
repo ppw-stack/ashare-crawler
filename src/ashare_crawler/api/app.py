@@ -11,13 +11,14 @@ from typing import Any
 import httpx
 import uvicorn
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from loguru import logger
 from pydantic import BaseModel, Field
 
 from ashare_crawler.config import Settings, get_settings
 from ashare_crawler.models.market import AdjustType, BoardType, KlinePeriod
+from ashare_crawler.models.portfolio import PortfolioTradeCreate
 from ashare_crawler.models.symbol import Symbol, is_board_code, normalize_kline_symbol
 from ashare_crawler.providers import (
     AsyncHttpClient,
@@ -44,6 +45,7 @@ from ashare_crawler.services.indicators import (
     compute_indicators,
     parse_indicators_param,
 )
+from ashare_crawler.services.portfolio_service import PortfolioService
 from ashare_crawler.services.scheduler import SyncScheduler
 from ashare_crawler.services.sync_service import SyncService
 from ashare_crawler.storage.duckdb_store import DuckDBStore
@@ -64,6 +66,11 @@ class AppContainer:
     router: FailoverRouter
     sync_service: SyncService
     scheduler: SyncScheduler
+    portfolio_service: PortfolioService | None = None
+
+
+class PortfolioCsvImportRequest(BaseModel):
+    csv_text: str = Field(..., min_length=1)
 
 
 class SyncTriggerRequest(BaseModel):
@@ -216,6 +223,7 @@ def build_container(settings: Settings) -> AppContainer:
         enabled=settings.scheduler_enabled,
         post_market_intraday_enabled=settings.post_market_intraday_enabled,
     )
+    portfolio_service = PortfolioService(duckdb_store=duckdb_store)
     return AppContainer(
         settings=settings,
         client=client,
@@ -226,6 +234,7 @@ def build_container(settings: Settings) -> AppContainer:
         router=router,
         sync_service=sync_service,
         scheduler=scheduler,
+        portfolio_service=portfolio_service,
     )
 
 
@@ -905,6 +914,82 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
             return await _run()
         except Exception as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    # ---------- Personal Portfolio Endpoints ----------
+
+    def _portfolio() -> PortfolioService:
+        svc = _c().portfolio_service
+        if svc is None:
+            svc = PortfolioService(_c().duckdb_store)
+            _c().portfolio_service = svc
+        return svc
+
+    @api.get("/api/portfolio/overview")
+    async def get_portfolio_overview(
+        curve_range: str = Query(default="ytd", pattern="^(1m|3m|ytd|1y)$"),
+    ) -> dict[str, Any]:
+        return await asyncio.to_thread(_portfolio().get_overview, curve_range)
+
+    @api.get("/api/portfolio/trades")
+    async def list_portfolio_trades(
+        search: str | None = Query(default=None),
+        trade_type: str | None = Query(default=None, pattern="^(all|buy|sell|cash_in|cash_out|dividend|other)$"),
+        date_range: str | None = Query(default=None),
+        strategy_tag: str | None = Query(default=None),
+        limit: int = Query(default=20, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+    ) -> dict[str, Any]:
+        return await asyncio.to_thread(
+            _portfolio().list_trades,
+            search=search,
+            trade_type=trade_type,
+            date_range=date_range,
+            strategy_tag=strategy_tag,
+            limit=limit,
+            offset=offset,
+        )
+
+    @api.post("/api/portfolio/trades")
+    async def create_portfolio_trade(req: PortfolioTradeCreate) -> dict[str, Any]:
+        return await asyncio.to_thread(_portfolio().create_trade, req)
+
+    @api.put("/api/portfolio/trades/{trade_id}")
+    async def update_portfolio_trade(trade_id: int, req: PortfolioTradeCreate) -> dict[str, Any]:
+        updated = await asyncio.to_thread(_portfolio().update_trade, trade_id, req)
+        if not updated:
+            raise HTTPException(status_code=404, detail=f"Portfolio trade {trade_id} not found")
+        return {"id": trade_id, "status": "updated"}
+
+    @api.delete("/api/portfolio/trades/{trade_id}")
+    async def delete_portfolio_trade(trade_id: int) -> dict[str, Any]:
+        deleted = await asyncio.to_thread(_portfolio().delete_trade, trade_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail=f"Portfolio trade {trade_id} not found")
+        return {"id": trade_id, "status": "deleted"}
+
+    @api.get("/api/portfolio/trades/export")
+    async def export_portfolio_trades_csv() -> PlainTextResponse:
+        csv_body = await asyncio.to_thread(_portfolio().export_trades_csv)
+        return PlainTextResponse(
+            content="\ufeff" + csv_body,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="fluke_portfolio_trades.csv"'},
+        )
+
+    @api.post("/api/portfolio/trades/import")
+    async def import_portfolio_trades_csv(req: PortfolioCsvImportRequest) -> dict[str, Any]:
+        try:
+            result = await asyncio.to_thread(_portfolio().import_trades_csv, req.csv_text)
+        except Exception:
+            # csv_text is deliberately not logged: it holds the user's full trade history.
+            logger.exception("portfolio_trades_import_failed operation=portfolio_trades_import")
+            raise
+        logger.bind(operation="portfolio_trades_import").info(
+            "portfolio_trades_imported imported={} failed={}",
+            result["imported"],
+            result["failed"],
+        )
+        return result
 
     return api
 

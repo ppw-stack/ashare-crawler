@@ -71,7 +71,8 @@
     @media (max-width: 1023px) {
       body { padding-bottom: calc(64px + env(safe-area-inset-bottom)); }
       body[data-page="kline"] .hide-on-kline-mobile { display: none !important; }
-      body[data-page="scraping"] .show-on-kline-mobile { display: none !important; }
+      body[data-page="scraping"] .show-on-kline-mobile,
+      body[data-page="portfolio"] .show-on-kline-mobile { display: none !important; }
       body.sheet-open { overflow: hidden; }
     }
     @media (min-width: 1024px) {
@@ -119,10 +120,21 @@
           <span class="material-symbols-outlined text-[16px]">monitoring</span>
           <span>K线与行情分析</span>
         </button>
+        <button id="nav-portfolio" onclick="switchPage('portfolio')" type="button"
+          class="px-3 py-1 rounded-md text-[13px] font-medium transition-all flex items-center gap-1.5 text-on-surface-variant hover:text-on-surface">
+          <span class="material-symbols-outlined text-[16px]">account_balance_wallet</span>
+          <span>个人持仓</span>
+        </button>
       </nav>
 
       <!-- Right Controls -->
       <div class="flex items-center gap-2.5 shrink-0">
+        <button id="header-record-trade-btn" onclick="openTradeModal()" type="button"
+          class="hidden items-center gap-1.5 h-8 px-3 rounded-lg bg-primary-container text-on-primary text-[13px] font-semibold hover:bg-primary active:scale-[0.98] transition-all shadow-sm">
+          <span class="material-symbols-outlined text-[16px]">add</span>
+          <span class="hidden sm:inline">记一笔交易</span>
+          <span class="sm:hidden">记一笔</span>
+        </button>
         <button type="button" onclick="openStockSheet()" aria-label="搜索标的"
           class="show-on-kline-mobile w-10 h-10 rounded-full flex items-center justify-center text-on-surface-variant active:bg-surface-container-low">
           <span class="material-symbols-outlined text-[22px]">search</span>
@@ -146,7 +158,7 @@
 
   <!-- Mobile Bottom Navigation -->
   <nav aria-label="页面切换" class="lg:hidden fixed bottom-0 inset-x-0 z-50 bg-surface-container-lowest/95 backdrop-blur border-t border-outline-variant pb-safe">
-    <div class="grid grid-cols-2 h-16 px-6 gap-6">
+    <div class="grid grid-cols-3 h-16 px-3 gap-2">
       <button type="button" id="mnav-scraping" onclick="switchPage('scraping')" class="mnav-btn my-2 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors bg-primary-fixed text-primary">
         <span class="material-symbols-outlined text-[22px]">cloud_sync</span>
         <span>数据抓取</span>
@@ -154,6 +166,10 @@
       <button type="button" id="mnav-kline" onclick="switchPage('kline')" class="mnav-btn my-2 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors text-on-surface-variant">
         <span class="material-symbols-outlined text-[22px]">monitoring</span>
         <span>K线分析</span>
+      </button>
+      <button type="button" id="mnav-portfolio" onclick="switchPage('portfolio')" class="mnav-btn my-2 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors text-on-surface-variant">
+        <span class="material-symbols-outlined text-[22px]">account_balance_wallet</span>
+        <span>个人持仓</span>
       </button>
     </div>
   </nav>
@@ -878,6 +894,515 @@
     </main>
   </div>
 
+  <!-- ==================== PAGE 3: PERSONAL PORTFOLIO ==================== -->
+  <div id="view-portfolio" class="hidden flex-1 w-full max-w-[1760px] mx-auto px-4 sm:px-6 py-4 sm:py-5 space-y-4">
+    <!-- Toast Banner -->
+    <div id="portfolio-toast" class="hidden fixed top-16 right-4 z-[70] max-w-sm px-4 py-2.5 rounded-xl border text-[13px] font-medium shadow-lg transition-all"></div>
+
+    <!-- Mobile Hero Equity Card -->
+    <section class="lg:hidden bg-surface-container-lowest rounded-2xl border border-outline-variant p-4 shadow-sm space-y-3">
+      <div class="flex items-center justify-between">
+        <div class="flex items-center gap-1.5 text-[12px] text-on-surface-variant font-medium">
+          <span>总资产 (元)</span>
+          <button type="button" onclick="togglePortfolioPrivacy()" aria-label="隐藏或显示金额" class="p-1 rounded hover:bg-surface-container-low text-on-surface-variant">
+            <span id="pf-privacy-icon-m" class="material-symbols-outlined text-[16px]">visibility</span>
+          </button>
+        </div>
+        <span id="pf-m-position-pill" class="px-2 py-0.5 rounded-full bg-surface-container-low text-[11px] font-semibold text-on-surface-variant tabular-nums">仓位 0.0%</span>
+      </div>
+      <div id="pf-m-total-equity" class="text-[28px] font-bold tracking-tight font-mono tabular-nums text-on-surface">¥0.00</div>
+      <div class="grid grid-cols-2 gap-3 pt-1">
+        <div>
+          <div class="text-[11px] text-on-surface-variant">当日盈亏</div>
+          <div id="pf-m-today-pnl" class="text-[14px] font-bold font-mono tabular-nums mt-0.5 text-on-surface">¥0.00</div>
+        </div>
+        <div>
+          <div class="text-[11px] text-on-surface-variant">累计浮盈</div>
+          <div id="pf-m-unrealized-pnl" class="text-[14px] font-bold font-mono tabular-nums mt-0.5 text-on-surface">¥0.00</div>
+        </div>
+      </div>
+      <div class="pt-2 border-t border-outline-variant/70 flex items-center justify-between text-[11px] text-on-surface-variant">
+        <span id="pf-m-mv-cash" class="font-mono tabular-nums">持仓 ¥0 · 现金 ¥0</span>
+        <button type="button" onclick="openTradeDrawer()" class="text-primary font-semibold flex items-center gap-0.5">
+          <span>全部流水</span>
+          <span class="material-symbols-outlined text-[14px]">chevron_right</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- Desktop Top 4 KPI Summary Strip -->
+    <section class="hidden lg:grid grid-cols-4 gap-4">
+      <div class="bg-surface-container-lowest rounded-xl border border-outline-variant p-4 shadow-sm flex flex-col justify-between">
+        <div class="flex items-center justify-between">
+          <span class="text-[12px] font-medium text-on-surface-variant flex items-center gap-1.5">
+            <span>总资产</span>
+            <button type="button" onclick="togglePortfolioPrivacy()" title="切换金额隐私" class="text-on-surface-variant/70 hover:text-on-surface">
+              <span id="pf-privacy-icon" class="material-symbols-outlined text-[15px]">visibility</span>
+            </button>
+          </span>
+          <span class="material-symbols-outlined text-primary text-[18px]">account_balance</span>
+        </div>
+        <div id="pf-total-equity" class="text-[24px] font-bold font-mono tabular-nums text-on-surface mt-2">¥0.00</div>
+        <div id="pf-mv-cash" class="text-[12px] text-on-surface-variant font-mono tabular-nums mt-1">持仓市值 ¥0 · 可用现金 ¥0</div>
+        <div class="mt-3 space-y-1">
+          <div class="flex items-center justify-between text-[11px]">
+            <span class="text-on-surface-variant">仓位占比</span>
+            <span id="pf-position-ratio" class="font-mono font-semibold text-primary tabular-nums">0.0%</span>
+          </div>
+          <div class="w-full h-1.5 rounded-full bg-surface-container-low overflow-hidden">
+            <div id="pf-position-bar" class="h-full rounded-full bg-primary-container transition-all" style="width: 0%"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="bg-surface-container-lowest rounded-xl border border-outline-variant p-4 shadow-sm flex flex-col justify-between">
+        <div class="flex items-center justify-between">
+          <span class="text-[12px] font-medium text-on-surface-variant">当日盈亏</span>
+          <span id="pf-today-pct-badge" class="px-2 py-0.5 rounded-full text-[11px] font-semibold font-mono tabular-nums bg-surface-container-low text-on-surface-variant">0.00%</span>
+        </div>
+        <div id="pf-today-pnl" class="text-[24px] font-bold font-mono tabular-nums text-on-surface mt-2">¥0.00</div>
+        <div class="text-[12px] text-on-surface-variant mt-1" id="pf-today-sub">基于最新行情/收盘价实时估值</div>
+        <div class="mt-3 pt-2 border-t border-outline-variant/60 flex items-center justify-between text-[11px] text-on-surface-variant">
+          <span>持仓标的数</span>
+          <span id="pf-holding-count-sub" class="font-mono font-semibold text-on-surface tabular-nums">0 只</span>
+        </div>
+      </div>
+
+      <div class="bg-surface-container-lowest rounded-xl border border-outline-variant p-4 shadow-sm flex flex-col justify-between">
+        <div class="flex items-center justify-between">
+          <span class="text-[12px] font-medium text-on-surface-variant">累计浮动盈亏</span>
+          <span id="pf-unrealized-pct-badge" class="px-2 py-0.5 rounded-full text-[11px] font-semibold font-mono tabular-nums bg-surface-container-low text-on-surface-variant">0.00%</span>
+        </div>
+        <div id="pf-unrealized-pnl" class="text-[24px] font-bold font-mono tabular-nums text-on-surface mt-2">¥0.00</div>
+        <div id="pf-holding-wl" class="text-[12px] text-on-surface-variant mt-1">盈利 0 只 · 亏损 0 只</div>
+        <div class="mt-3 pt-2 border-t border-outline-variant/60 flex items-center justify-between text-[11px] text-on-surface-variant">
+          <span>持仓成本合计</span>
+          <span id="pf-total-cost" class="font-mono font-semibold text-on-surface tabular-nums">¥0.00</span>
+        </div>
+      </div>
+
+      <div class="bg-surface-container-lowest rounded-xl border border-outline-variant p-4 shadow-sm flex flex-col justify-between">
+        <div class="flex items-center justify-between">
+          <span class="text-[12px] font-medium text-on-surface-variant">已实现盈亏 / 胜率</span>
+          <span class="material-symbols-outlined text-up text-[18px]">trending_up</span>
+        </div>
+        <div id="pf-realized-pnl" class="text-[24px] font-bold font-mono tabular-nums text-on-surface mt-2">¥0.00</div>
+        <div id="pf-winrate-sub" class="text-[12px] text-on-surface-variant mt-1">平仓 0 笔 · 胜率 0.0%</div>
+        <div class="mt-3 pt-2 border-t border-outline-variant/60 flex items-center justify-between text-[11px] text-on-surface-variant">
+          <span>盈亏比</span>
+          <span id="pf-pl-ratio" class="font-mono font-semibold text-on-surface tabular-nums">--</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Main 2-Column Asymmetric Workspace -->
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+      <!-- Left Primary Column (8/12) -->
+      <div class="lg:col-span-8 space-y-4 min-w-0">
+        <!-- Holdings Card -->
+        <section class="bg-surface-container-lowest rounded-xl border border-outline-variant shadow-sm overflow-hidden">
+          <!-- Crisp 2-Row Toolbar (zero title wrapping) -->
+          <div class="px-4 py-3 border-b border-outline-variant/80 space-y-2.5">
+            <div class="flex items-center justify-between gap-3 flex-wrap">
+              <div class="flex items-center gap-2">
+                <h2 class="text-[15px] font-bold text-on-surface whitespace-nowrap">当前持仓明细 (<span id="pf-holdings-count">0</span>)</h2>
+                <span class="px-2 py-0.5 rounded-full bg-secondary-container/70 text-on-secondary-container text-[11px] font-medium whitespace-nowrap">实时估值</span>
+              </div>
+              <div class="flex items-center gap-2">
+                <input type="file" id="pf-csv-file-input" accept=".csv,text/csv" class="hidden" onchange="handlePortfolioCsvFile(event)" />
+                <button type="button" onclick="document.getElementById('pf-csv-file-input').click()"
+                  class="hidden sm:inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-outline-variant bg-surface-container-lowest text-[12px] font-medium text-on-surface-variant hover:text-on-surface hover:bg-surface-container-low transition-colors">
+                  <span class="material-symbols-outlined text-[15px]">upload</span>
+                  <span>导入 CSV</span>
+                </button>
+                <button type="button" onclick="exportPortfolioCsv()"
+                  class="hidden sm:inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-outline-variant bg-surface-container-lowest text-[12px] font-medium text-on-surface-variant hover:text-on-surface hover:bg-surface-container-low transition-colors">
+                  <span class="material-symbols-outlined text-[15px]">download</span>
+                  <span>导出 CSV</span>
+                </button>
+                <button type="button" onclick="openTradeModal()"
+                  class="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-primary-container text-on-primary text-[12px] font-semibold hover:bg-primary transition-colors shadow-sm">
+                  <span class="material-symbols-outlined text-[15px]">add</span>
+                  <span>记一笔</span>
+                </button>
+              </div>
+            </div>
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <div class="flex items-center gap-2 flex-wrap flex-1 min-w-[200px]">
+                <div class="relative flex-1 max-w-[220px]">
+                  <span class="material-symbols-outlined text-[16px] text-outline absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none">search</span>
+                  <input id="pf-holding-search" type="text" placeholder="搜索代码或名称" oninput="renderPortfolioHoldings()"
+                    class="w-full h-8 pl-8 pr-3 rounded-lg border border-outline-variant bg-surface-container-lowest text-[12px] text-on-surface placeholder:text-outline focus:outline-none focus:border-primary" />
+                </div>
+                <div class="flex items-center gap-1 overflow-x-auto no-scrollbar">
+                  <button type="button" data-pf-board="all" onclick="setPortfolioBoardFilter('all')" class="pf-board-chip px-2.5 h-7 rounded-md text-[12px] font-semibold bg-primary-fixed text-primary transition-colors">全部</button>
+                  <button type="button" data-pf-board="main" onclick="setPortfolioBoardFilter('main')" class="pf-board-chip px-2.5 h-7 rounded-md text-[12px] font-medium text-on-surface-variant hover:bg-surface-container-low transition-colors">主板</button>
+                  <button type="button" data-pf-board="star" onclick="setPortfolioBoardFilter('star')" class="pf-board-chip px-2.5 h-7 rounded-md text-[12px] font-medium text-on-surface-variant hover:bg-surface-container-low transition-colors">科创板</button>
+                  <button type="button" data-pf-board="chinext" onclick="setPortfolioBoardFilter('chinext')" class="pf-board-chip px-2.5 h-7 rounded-md text-[12px] font-medium text-on-surface-variant hover:bg-surface-container-low transition-colors">创业板</button>
+                </div>
+              </div>
+              <select id="pf-holding-sort" onchange="renderPortfolioHoldings()"
+                class="h-8 px-2.5 rounded-lg border border-outline-variant bg-surface-container-lowest text-[12px] text-on-surface focus:outline-none focus:border-primary">
+                <option value="market_value">按市值降序</option>
+                <option value="today_pnl">按当日盈亏</option>
+                <option value="unrealized_pnl_pct">按累计收益率</option>
+                <option value="position_pct">按仓位占比</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Mobile Holding Cards -->
+          <div id="pf-holdings-mobile" class="lg:hidden divide-y divide-outline-variant/60 p-3 space-y-3">
+            <div class="py-10 text-center text-[13px] text-on-surface-variant">暂无持仓，点击右上角「+ 记一笔」录入首笔交易</div>
+          </div>
+
+          <!-- Desktop Holdings Table -->
+          <div class="hidden lg:block overflow-x-auto">
+            <table class="w-full text-left border-collapse text-[12px]">
+              <thead class="bg-surface-container-low/80 text-[11px] font-semibold text-on-surface-variant border-b border-outline-variant">
+                <tr>
+                  <th class="py-2.5 px-4">股票 / 代码</th>
+                  <th class="py-2.5 px-3 text-right">持仓 / 可用</th>
+                  <th class="py-2.5 px-3 text-right">现价 / 今日涨跌</th>
+                  <th class="py-2.5 px-3 text-right">成本价</th>
+                  <th class="py-2.5 px-3 text-right">市值 / 仓位占比</th>
+                  <th class="py-2.5 px-3 text-right">当日盈亏</th>
+                  <th class="py-2.5 px-3 text-right">累计盈亏 / 收益率</th>
+                  <th class="py-2.5 px-4 text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody id="pf-holdings-tbody" class="divide-y divide-outline-variant/60">
+                <tr>
+                  <td colspan="8" class="py-12 text-center text-[13px] text-on-surface-variant">
+                    暂无持仓记录，点击右上角「+ 记一笔」开始记录你的第一笔交易
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Recent Trades Card -->
+        <section class="bg-surface-container-lowest rounded-xl border border-outline-variant shadow-sm overflow-hidden">
+          <div class="px-4 py-3 border-b border-outline-variant/80 flex items-center justify-between">
+            <h2 class="text-[14px] font-bold text-on-surface">近期交易流水</h2>
+            <button type="button" onclick="openTradeDrawer()" class="text-[12px] font-semibold text-primary hover:underline flex items-center gap-0.5">
+              <span>查看全部记录</span>
+              <span class="material-symbols-outlined text-[15px]">arrow_forward</span>
+            </button>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-left border-collapse text-[12px]">
+              <thead class="bg-surface-container-low/60 text-[11px] font-semibold text-on-surface-variant border-b border-outline-variant">
+                <tr>
+                  <th class="py-2 px-4">方向</th>
+                  <th class="py-2 px-3">成交日期</th>
+                  <th class="py-2 px-3">股票 / 代码</th>
+                  <th class="py-2 px-3 text-right">成交均价</th>
+                  <th class="py-2 px-3 text-right">数量 (股)</th>
+                  <th class="py-2 px-3 text-right">手续费</th>
+                  <th class="py-2 px-3 text-right">实现盈亏</th>
+                  <th class="py-2 px-4">策略备注</th>
+                </tr>
+              </thead>
+              <tbody id="pf-recent-trades-tbody" class="divide-y divide-outline-variant/60">
+                <tr><td colspan="8" class="py-8 text-center text-on-surface-variant">暂无交易流水</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      <!-- Right Analytics Sidebar (4/12) -->
+      <aside class="lg:col-span-4 space-y-4 min-w-0">
+        <!-- Card A: Equity Curve -->
+        <section class="bg-surface-container-lowest rounded-xl border border-outline-variant p-4 shadow-sm space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <h3 class="text-[14px] font-bold text-on-surface">账户收益曲线</h3>
+            <div class="flex items-center gap-1 bg-surface-container-low p-0.5 rounded-lg border border-outline-variant">
+              <button type="button" data-curve="1m" onclick="setPortfolioCurveRange('1m')" class="pf-curve-btn px-2 py-0.5 rounded text-[11px] font-medium text-on-surface-variant">1月</button>
+              <button type="button" data-curve="3m" onclick="setPortfolioCurveRange('3m')" class="pf-curve-btn px-2 py-0.5 rounded text-[11px] font-medium text-on-surface-variant">3月</button>
+              <button type="button" data-curve="ytd" onclick="setPortfolioCurveRange('ytd')" class="pf-curve-btn px-2 py-0.5 rounded text-[11px] font-semibold bg-surface-container-lowest text-primary shadow-sm">今年</button>
+              <button type="button" data-curve="1y" onclick="setPortfolioCurveRange('1y')" class="pf-curve-btn px-2 py-0.5 rounded text-[11px] font-medium text-on-surface-variant">1年</button>
+            </div>
+          </div>
+          <div class="flex items-center justify-between text-[12px]">
+            <span class="flex items-center gap-1.5 text-on-surface-variant">
+              <span class="w-2.5 h-0.5 bg-primary-container inline-block rounded"></span>
+              <span>区间收益率</span>
+              <span id="pf-curve-ret" class="font-mono font-bold tabular-nums text-on-surface">0.00%</span>
+            </span>
+            <span class="text-[11px] text-on-surface-variant">最大回撤 <span id="pf-curve-mdd" class="font-mono font-semibold text-down tabular-nums">0.00%</span></span>
+          </div>
+          <div id="pf-equity-chart" class="w-full h-[180px] relative">
+            <div id="pf-equity-empty" class="absolute inset-0 flex items-center justify-center text-[12px] text-on-surface-variant">录入交易后自动生成每日收益曲线</div>
+          </div>
+        </section>
+
+        <!-- Card B: Allocation Breakdown -->
+        <section class="bg-surface-container-lowest rounded-xl border border-outline-variant p-4 shadow-sm space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <h3 class="text-[14px] font-bold text-on-surface">持仓结构分布</h3>
+            <div class="flex items-center gap-1 bg-surface-container-low p-0.5 rounded-lg border border-outline-variant">
+              <button type="button" id="pf-alloc-btn-industry" onclick="setPortfolioAllocMode('industry')" class="px-2 py-0.5 rounded text-[11px] font-semibold bg-surface-container-lowest text-primary shadow-sm">按行业</button>
+              <button type="button" id="pf-alloc-btn-board" onclick="setPortfolioAllocMode('board')" class="px-2 py-0.5 rounded text-[11px] font-medium text-on-surface-variant">按板块</button>
+            </div>
+          </div>
+          <div id="pf-alloc-content" class="flex items-center gap-4">
+            <div class="py-6 w-full text-center text-[12px] text-on-surface-variant">暂无持仓分布数据</div>
+          </div>
+        </section>
+
+        <!-- Card C: Risk & Alerts -->
+        <section class="bg-surface-container-lowest rounded-xl border border-outline-variant p-4 shadow-sm space-y-2.5">
+          <div class="flex items-center justify-between">
+            <h3 class="text-[14px] font-bold text-on-surface">持仓风控与联动</h3>
+            <span class="material-symbols-outlined text-[18px] text-on-surface-variant">verified_user</span>
+          </div>
+          <div id="pf-alerts-list" class="space-y-2 text-[12px]"></div>
+        </section>
+      </aside>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: RECORD TRADE (+ 记一笔交易) ==================== -->
+  <div id="trade-modal" class="hidden fixed inset-0 z-[80] flex items-center justify-center p-4 bg-slate-900/45 backdrop-blur-[2px]">
+    <div class="bg-surface-container-lowest w-full max-w-[580px] rounded-2xl border border-outline-variant shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
+      <!-- Header -->
+      <div class="px-5 py-4 border-b border-outline-variant/80 flex items-start justify-between gap-3">
+        <div>
+          <h3 id="tm-title" class="text-[17px] font-bold text-on-surface">记一笔交易</h3>
+          <p class="text-[12px] text-on-surface-variant mt-0.5">同步更新持仓成本、可用现金与已实现盈亏</p>
+        </div>
+        <button type="button" onclick="closeTradeModal()" class="p-1.5 rounded-lg text-on-surface-variant hover:bg-surface-container-low">
+          <span class="material-symbols-outlined text-[20px]">close</span>
+        </button>
+      </div>
+
+      <!-- Body -->
+      <form id="trade-form" onsubmit="submitTradeForm(event)" class="p-5 space-y-4 overflow-y-auto">
+        <input type="hidden" id="tm-edit-id" value="" />
+
+        <!-- Transaction Type Segmented Tabs -->
+        <div class="grid grid-cols-4 gap-1 bg-surface-container-low p-1 rounded-xl border border-outline-variant">
+          <button type="button" data-tt="buy" onclick="setTradeModalType('buy')" class="tm-type-btn py-1.5 rounded-lg text-[13px] font-semibold transition-all">买入</button>
+          <button type="button" data-tt="sell" onclick="setTradeModalType('sell')" class="tm-type-btn py-1.5 rounded-lg text-[13px] font-medium transition-all">卖出</button>
+          <button type="button" data-tt="cash_in" onclick="setTradeModalType('cash_in')" class="tm-type-btn py-1.5 rounded-lg text-[13px] font-medium transition-all">银证转账</button>
+          <button type="button" data-tt="dividend" onclick="setTradeModalType('dividend')" class="tm-type-btn py-1.5 rounded-lg text-[13px] font-medium transition-all">分红送转</button>
+        </div>
+
+        <!-- Cash In / Out Sub-toggle (shown only for cash transfer) -->
+        <div id="tm-cash-dir-wrap" class="hidden flex items-center gap-2">
+          <button type="button" id="tm-cash-in-btn" onclick="setCashTransferDir('cash_in')" class="flex-1 py-1.5 rounded-lg text-[12px] font-semibold bg-primary-fixed text-primary border border-primary/20">转入资金 (+)</button>
+          <button type="button" id="tm-cash-out-btn" onclick="setCashTransferDir('cash_out')" class="flex-1 py-1.5 rounded-lg text-[12px] font-medium bg-surface-container-low text-on-surface-variant border border-outline-variant">转出资金 (-)</button>
+        </div>
+
+        <!-- Stock Selector -->
+        <div id="tm-symbol-wrap" class="space-y-1.5 relative">
+          <label class="block text-[12px] font-semibold text-on-surface">标的股票</label>
+          <div class="relative">
+            <span class="material-symbols-outlined text-[17px] text-outline absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none">search</span>
+            <input id="tm-symbol-input" type="text" autocomplete="off" placeholder="输入股票代码或名称，如 600519 或 贵州茅台"
+              oninput="onTradeSymbolInput(this.value)"
+              class="w-full h-10 pl-9 pr-3 rounded-xl border border-outline-variant bg-surface-container-lowest text-[13px] text-on-surface focus:outline-none focus:border-primary" />
+          </div>
+          <div id="tm-symbol-dropdown" class="hidden absolute left-0 right-0 top-[68px] z-30 bg-surface-container-lowest border border-outline-variant rounded-xl shadow-lg max-h-48 overflow-y-auto divide-y divide-outline-variant/50"></div>
+          <div id="tm-symbol-hint" class="text-[11px] text-on-surface-variant font-mono tabular-nums min-h-[16px]"></div>
+        </div>
+
+        <!-- 2-Column Core Trade Inputs -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div class="space-y-1">
+            <label for="tm-date" class="block text-[12px] font-semibold text-on-surface">成交日期</label>
+            <input id="tm-date" type="date" required
+              class="w-full h-10 px-3 rounded-xl border border-outline-variant bg-surface-container-lowest text-[13px] font-mono text-on-surface focus:outline-none focus:border-primary" />
+          </div>
+          <div class="space-y-1">
+            <div class="flex items-center justify-between">
+              <label id="tm-price-label" for="tm-price" class="text-[12px] font-semibold text-on-surface">成交价格 (元)</label>
+              <button type="button" id="tm-fill-price-btn" onclick="fillTradeModalLivePrice()" class="text-[11px] font-semibold text-primary hover:underline">填入现价</button>
+            </div>
+            <input id="tm-price" type="number" step="0.001" min="0" required oninput="updateTradePreview()"
+              class="w-full h-10 px-3 rounded-xl border border-outline-variant bg-surface-container-lowest text-[13px] font-mono tabular-nums text-on-surface focus:outline-none focus:border-primary" />
+          </div>
+          <div id="tm-qty-wrap" class="space-y-1">
+            <label id="tm-qty-label" for="tm-qty" class="block text-[12px] font-semibold text-on-surface">成交数量 (股)</label>
+            <input id="tm-qty" type="number" step="100" min="0" oninput="autoCalcTradeFee(); updateTradePreview()"
+              class="w-full h-10 px-3 rounded-xl border border-outline-variant bg-surface-container-lowest text-[13px] font-mono tabular-nums text-on-surface focus:outline-none focus:border-primary" />
+            <div id="tm-qty-presets" class="flex items-center gap-1.5 pt-1 flex-wrap">
+              <button type="button" onclick="adjustTradeQty(100)" class="px-2 py-0.5 rounded bg-surface-container-low hover:bg-surface-container text-[11px] font-mono text-on-surface-variant">+100</button>
+              <button type="button" onclick="adjustTradeQty(500)" class="px-2 py-0.5 rounded bg-surface-container-low hover:bg-surface-container text-[11px] font-mono text-on-surface-variant">+500</button>
+              <button type="button" onclick="setTradeQtyRatio(0.25)" class="px-2 py-0.5 rounded bg-surface-container-low hover:bg-surface-container text-[11px] text-on-surface-variant">1/4仓</button>
+              <button type="button" onclick="setTradeQtyRatio(0.5)" class="px-2 py-0.5 rounded bg-surface-container-low hover:bg-surface-container text-[11px] text-on-surface-variant">1/2仓</button>
+              <button type="button" onclick="setTradeQtyRatio(1)" class="px-2 py-0.5 rounded bg-surface-container-low hover:bg-surface-container text-[11px] text-on-surface-variant">全仓/清仓</button>
+            </div>
+          </div>
+          <div class="space-y-1">
+            <div class="flex items-center justify-between">
+              <label for="tm-fee" class="text-[12px] font-semibold text-on-surface">交易费用 (元)</label>
+              <button type="button" onclick="autoCalcTradeFee(true); updateTradePreview()" class="text-[11px] text-on-surface-variant hover:text-primary">自动估算</button>
+            </div>
+            <input id="tm-fee" type="number" step="0.01" min="0" value="0" oninput="updateTradePreview()"
+              class="w-full h-10 px-3 rounded-xl border border-outline-variant bg-surface-container-lowest text-[13px] font-mono tabular-nums text-on-surface focus:outline-none focus:border-primary" />
+            <div class="text-[10px] text-on-surface-variant pt-0.5">默认按佣金万2.5 (最低5元) + 卖出印花税万5 估算</div>
+          </div>
+        </div>
+
+        <!-- Live Post-Trade Impact Preview Box -->
+        <div id="tm-preview-box" class="rounded-xl bg-surface-container-low/70 border border-outline-variant p-3.5 space-y-2">
+          <div class="grid grid-cols-3 gap-2 text-left">
+            <div>
+              <div class="text-[11px] text-on-surface-variant">成交金额</div>
+              <div id="tm-prev-amount" class="text-[14px] font-bold font-mono tabular-nums text-on-surface mt-0.5">¥0.00</div>
+            </div>
+            <div>
+              <div class="text-[11px] text-on-surface-variant">预计新持仓</div>
+              <div id="tm-prev-qty" class="text-[14px] font-bold font-mono tabular-nums text-on-surface mt-0.5">--</div>
+            </div>
+            <div>
+              <div class="text-[11px] text-on-surface-variant">预计新成本 / 盈亏</div>
+              <div id="tm-prev-cost" class="text-[14px] font-bold font-mono tabular-nums text-on-surface mt-0.5">--</div>
+            </div>
+          </div>
+          <div class="pt-2 border-t border-outline-variant/60 flex items-center justify-between text-[11px] text-on-surface-variant">
+            <span>交易后可用现金</span>
+            <span id="tm-prev-cash" class="font-mono font-semibold text-on-surface tabular-nums">¥0.00</span>
+          </div>
+        </div>
+
+        <!-- Strategy Note & Tag Chips -->
+        <div class="space-y-1.5">
+          <label for="tm-note" class="block text-[12px] font-semibold text-on-surface">策略备注（选填）</label>
+          <input id="tm-note" type="text" placeholder="记录买入逻辑、止盈止损位或复盘心得"
+            class="w-full h-9 px-3 rounded-xl border border-outline-variant bg-surface-container-lowest text-[13px] text-on-surface focus:outline-none focus:border-primary" />
+          <input type="hidden" id="tm-strategy-tag" value="" />
+          <div class="flex items-center gap-1.5 flex-wrap pt-0.5">
+            <button type="button" onclick="toggleTradeStrategyTag('KDJ金叉')" data-tag="KDJ金叉" class="tm-tag-chip px-2.5 py-0.5 rounded-md border border-outline-variant text-[11px] text-on-surface-variant hover:border-primary">KDJ金叉</button>
+            <button type="button" onclick="toggleTradeStrategyTag('筹码低位')" data-tag="筹码低位" class="tm-tag-chip px-2.5 py-0.5 rounded-md border border-outline-variant text-[11px] text-on-surface-variant hover:border-primary">筹码低位</button>
+            <button type="button" onclick="toggleTradeStrategyTag('突破放量')" data-tag="突破放量" class="tm-tag-chip px-2.5 py-0.5 rounded-md border border-outline-variant text-[11px] text-on-surface-variant hover:border-primary">突破放量</button>
+            <button type="button" onclick="toggleTradeStrategyTag('网格加仓')" data-tag="网格加仓" class="tm-tag-chip px-2.5 py-0.5 rounded-md border border-outline-variant text-[11px] text-on-surface-variant hover:border-primary">网格加仓</button>
+            <button type="button" onclick="toggleTradeStrategyTag('止盈减仓')" data-tag="止盈减仓" class="tm-tag-chip px-2.5 py-0.5 rounded-md border border-outline-variant text-[11px] text-on-surface-variant hover:border-primary">止盈减仓</button>
+          </div>
+        </div>
+
+        <!-- Footer -->
+        <div class="pt-3 border-t border-outline-variant/80 flex items-center justify-between gap-3 flex-wrap">
+          <label class="inline-flex items-center gap-2 text-[12px] text-on-surface-variant cursor-pointer select-none">
+            <input id="tm-sync-cash" type="checkbox" checked onchange="updateTradePreview()" class="rounded border-outline-variant text-primary focus:ring-primary" />
+            <span>同步增减可用现金</span>
+          </label>
+          <div class="flex items-center gap-2">
+            <button type="button" onclick="closeTradeModal()" class="h-9 px-4 rounded-xl border border-outline-variant text-[13px] font-medium text-on-surface-variant hover:bg-surface-container-low">取消</button>
+            <button id="tm-submit-btn" type="submit" class="h-9 px-5 rounded-xl bg-up text-white text-[13px] font-semibold hover:opacity-95 shadow-sm transition-all">确认买入</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== DRAWER: FULL TRADE HISTORY (全部交易流水) ==================== -->
+  <div id="trade-drawer" class="hidden fixed inset-0 z-[75] flex justify-end bg-slate-900/40 backdrop-blur-[1px]">
+    <div onclick="closeTradeDrawer()" class="flex-1"></div>
+    <div class="w-full max-w-[820px] h-full bg-surface-container-lowest shadow-2xl border-l border-outline-variant flex flex-col">
+      <!-- Sticky Header -->
+      <div class="px-5 py-3.5 border-b border-outline-variant flex items-center justify-between gap-3">
+        <div class="flex items-center gap-2">
+          <h3 class="text-[16px] font-bold text-on-surface">全部交易流水</h3>
+          <span id="td-total-badge" class="px-2 py-0.5 rounded-full bg-surface-container-low text-[11px] font-mono font-semibold text-on-surface-variant">共 0 笔</span>
+        </div>
+        <div class="flex items-center gap-2">
+          <button type="button" onclick="exportPortfolioCsv()" class="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-outline-variant text-[12px] font-medium text-on-surface-variant hover:text-on-surface hover:bg-surface-container-low">
+            <span class="material-symbols-outlined text-[15px]">download</span>
+            <span class="hidden sm:inline">导出 CSV</span>
+          </button>
+          <button type="button" onclick="openTradeModal()" class="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-primary-container text-on-primary text-[12px] font-semibold hover:bg-primary">
+            <span class="material-symbols-outlined text-[15px]">add</span>
+            <span>记一笔</span>
+          </button>
+          <button type="button" onclick="closeTradeDrawer()" class="p-1.5 rounded-lg text-on-surface-variant hover:bg-surface-container-low">
+            <span class="material-symbols-outlined text-[20px]">close</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Filters + Summary KPI Strip -->
+      <div class="px-5 py-3 border-b border-outline-variant/80 bg-surface-container-low/30 space-y-3">
+        <div class="flex items-center gap-2 flex-wrap">
+          <div class="relative flex-1 min-w-[180px]">
+            <span class="material-symbols-outlined text-[16px] text-outline absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none">search</span>
+            <input id="td-search" type="text" placeholder="搜索代码 / 名称 / 备注" oninput="debouncedLoadTradeDrawer()"
+              class="w-full h-8 pl-8 pr-3 rounded-lg border border-outline-variant bg-surface-container-lowest text-[12px] text-on-surface focus:outline-none focus:border-primary" />
+          </div>
+          <div class="flex items-center gap-1 bg-surface-container-low p-0.5 rounded-lg border border-outline-variant">
+            <button type="button" data-td-type="all" onclick="setTradeDrawerType('all')" class="td-type-btn px-2.5 py-1 rounded text-[12px] font-semibold bg-surface-container-lowest text-primary shadow-sm">全部</button>
+            <button type="button" data-td-type="buy" onclick="setTradeDrawerType('buy')" class="td-type-btn px-2.5 py-1 rounded text-[12px] font-medium text-on-surface-variant">买入</button>
+            <button type="button" data-td-type="sell" onclick="setTradeDrawerType('sell')" class="td-type-btn px-2.5 py-1 rounded text-[12px] font-medium text-on-surface-variant">卖出</button>
+            <button type="button" data-td-type="other" onclick="setTradeDrawerType('other')" class="td-type-btn px-2.5 py-1 rounded text-[12px] font-medium text-on-surface-variant">分红/转账</button>
+          </div>
+          <select id="td-date-range" onchange="loadTradeDrawer(0)" class="h-8 px-2.5 rounded-lg border border-outline-variant bg-surface-container-lowest text-[12px] text-on-surface">
+            <option value="all">全部时间</option>
+            <option value="ytd">今年以来</option>
+            <option value="30d">近 30 天</option>
+            <option value="90d">近 90 天</option>
+          </select>
+          <select id="td-tag-filter" onchange="loadTradeDrawer(0)" class="h-8 px-2.5 rounded-lg border border-outline-variant bg-surface-container-lowest text-[12px] text-on-surface">
+            <option value="all">全部策略标签</option>
+          </select>
+        </div>
+
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          <div class="bg-surface-container-lowest rounded-lg border border-outline-variant px-3 py-2">
+            <div class="text-[11px] text-on-surface-variant">筛选笔数</div>
+            <div id="td-kpi-count" class="text-[14px] font-bold font-mono tabular-nums text-on-surface mt-0.5">0 笔</div>
+          </div>
+          <div class="bg-surface-container-lowest rounded-lg border border-outline-variant px-3 py-2">
+            <div class="text-[11px] text-on-surface-variant">累计已实现盈亏</div>
+            <div id="td-kpi-realized" class="text-[14px] font-bold font-mono tabular-nums text-on-surface mt-0.5">¥0.00</div>
+          </div>
+          <div class="bg-surface-container-lowest rounded-lg border border-outline-variant px-3 py-2">
+            <div class="text-[11px] text-on-surface-variant">累计交易费用</div>
+            <div id="td-kpi-fee" class="text-[14px] font-bold font-mono tabular-nums text-on-surface mt-0.5">¥0.00</div>
+          </div>
+          <div class="bg-surface-container-lowest rounded-lg border border-outline-variant px-3 py-2">
+            <div class="text-[11px] text-on-surface-variant">平仓胜率</div>
+            <div id="td-kpi-winrate" class="text-[14px] font-bold font-mono tabular-nums text-on-surface mt-0.5">0.0%</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Scrollable Table -->
+      <div class="flex-1 overflow-auto">
+        <table class="w-full text-left border-collapse text-[12px]">
+          <thead class="sticky top-0 bg-surface-container-low text-[11px] font-semibold text-on-surface-variant border-b border-outline-variant">
+            <tr>
+              <th class="py-2.5 px-4">方向</th>
+              <th class="py-2.5 px-2.5">日期</th>
+              <th class="py-2.5 px-2.5">股票 / 代码</th>
+              <th class="py-2.5 px-2.5 text-right">价格</th>
+              <th class="py-2.5 px-2.5 text-right">数量</th>
+              <th class="py-2.5 px-2.5 text-right">成交额 / 费</th>
+              <th class="py-2.5 px-2.5 text-right">实现盈亏</th>
+              <th class="py-2.5 px-2.5">备注</th>
+              <th class="py-2.5 px-3 text-right">操作</th>
+            </tr>
+          </thead>
+          <tbody id="td-tbody" class="divide-y divide-outline-variant/60">
+            <tr><td colspan="9" class="py-10 text-center text-on-surface-variant">暂无交易记录</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Sticky Footer Pagination -->
+      <div class="px-5 py-3 border-t border-outline-variant flex items-center justify-between text-[12px] text-on-surface-variant">
+        <span id="td-page-info">显示 0 条记录</span>
+        <div class="flex items-center gap-1.5">
+          <button id="td-prev-btn" type="button" onclick="loadTradeDrawer(Math.max(0, state.portfolio.drawerOffset - state.portfolio.drawerLimit))" class="px-2.5 py-1 rounded border border-outline-variant hover:bg-surface-container-low disabled:opacity-40">上一页</button>
+          <button id="td-next-btn" type="button" onclick="loadTradeDrawer(state.portfolio.drawerOffset + state.portfolio.drawerLimit)" class="px-2.5 py-1 rounded border border-outline-variant hover:bg-surface-container-low disabled:opacity-40">下一页</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <script>
     // ==================== STATE ====================
     const PROVIDER_LABELS = {
@@ -966,7 +1491,24 @@
       cyqQuality: null,
       cyqDistCache: {},
       cyqRequestSeq: 0,
-      cyqHoverTimer: null
+      cyqHoverTimer: null,
+      portfolio: {
+        overview: null,
+        boardFilter: 'all',
+        allocMode: 'industry',
+        curveRange: 'ytd',
+        privacyMasked: false,
+        drawerType: 'all',
+        drawerOffset: 0,
+        drawerLimit: 20,
+        drawerTotal: 0,
+        drawerItems: [],
+        modalType: 'buy',
+        modalSelectedSymbol: '',
+        modalLivePrice: null,
+        modalHoldingQty: 0,
+        modalAvgCost: 0
+      }
     };
 
     // TradingView Lightweight Charts handles
@@ -1083,27 +1625,43 @@
         document.body.dataset.page = page;
       }
       closeStockSheet();
-      document.getElementById('view-scraping').classList.toggle('hidden', page !== 'scraping');
-      document.getElementById('view-kline').classList.toggle('hidden', page !== 'kline');
+      const viewScraping = document.getElementById('view-scraping');
+      const viewKline = document.getElementById('view-kline');
+      const viewPortfolio = document.getElementById('view-portfolio');
+      if (viewScraping) viewScraping.classList.toggle('hidden', page !== 'scraping');
+      if (viewKline) viewKline.classList.toggle('hidden', page !== 'kline');
+      if (viewPortfolio) viewPortfolio.classList.toggle('hidden', page !== 'portfolio');
+
+      const headerTradeBtn = document.getElementById('header-record-trade-btn');
+      if (headerTradeBtn) {
+        headerTradeBtn.classList.toggle('hidden', page !== 'portfolio');
+        headerTradeBtn.classList.toggle('inline-flex', page === 'portfolio');
+      }
 
       const navScraping = document.getElementById('nav-scraping');
       const navKline = document.getElementById('nav-kline');
+      const navPortfolio = document.getElementById('nav-portfolio');
       const activeCls = 'px-3 py-1 rounded-md text-[13px] font-semibold transition-all flex items-center gap-1.5 bg-surface-container-lowest text-primary shadow-sm';
       const inactiveCls = 'px-3 py-1 rounded-md text-[13px] font-medium transition-all flex items-center gap-1.5 text-on-surface-variant hover:text-on-surface';
-      navScraping.className = page === 'scraping' ? activeCls : inactiveCls;
-      navKline.className = page === 'kline' ? activeCls : inactiveCls;
+      if (navScraping) navScraping.className = page === 'scraping' ? activeCls : inactiveCls;
+      if (navKline) navKline.className = page === 'kline' ? activeCls : inactiveCls;
+      if (navPortfolio) navPortfolio.className = page === 'portfolio' ? activeCls : inactiveCls;
 
       const mnavScraping = document.getElementById('mnav-scraping');
       const mnavKline = document.getElementById('mnav-kline');
+      const mnavPortfolio = document.getElementById('mnav-portfolio');
       const mActiveCls = 'mnav-btn my-2 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors bg-primary-fixed text-primary';
       const mInactiveCls = 'mnav-btn my-2 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors text-on-surface-variant';
       if (mnavScraping) mnavScraping.className = page === 'scraping' ? mActiveCls : mInactiveCls;
       if (mnavKline) mnavKline.className = page === 'kline' ? mActiveCls : mInactiveCls;
+      if (mnavPortfolio) mnavPortfolio.className = page === 'portfolio' ? mActiveCls : mInactiveCls;
 
       if (page === 'kline') {
         initTVChart();
         requestAnimationFrame(() => resizeTVChart());
         loadKlineWorkspace();
+      } else if (page === 'portfolio') {
+        loadPortfolioWorkspace();
       } else {
         loadScrapingWorkspace();
       }
@@ -1115,6 +1673,8 @@
       try {
         if (state.page === 'scraping') {
           await loadScrapingWorkspace();
+        } else if (state.page === 'portfolio') {
+          await loadPortfolioWorkspace();
         } else {
           await loadKlineWorkspace();
         }
@@ -3830,6 +4390,927 @@
       }
     }
 
+    // ==================== PAGE 3: PERSONAL PORTFOLIO ====================
+    let pfEquityChart = null;
+    let pfEquitySeries = null;
+    let pfToastTimer = null;
+    let tmSearchTimer = null;
+    let tdSearchTimer = null;
+
+    const PF_ALLOC_COLORS = ['#2563eb', '#0ea5e9', '#10b981', '#f59e0b', '#8b5cf6', '#94a3b8'];
+
+    function showPortfolioToast(msg, type = 'info') {
+      const el = document.getElementById('portfolio-toast');
+      if (!el) return;
+      const clsMap = {
+        success: 'bg-secondary-container text-on-secondary-container border-secondary/30',
+        error: 'bg-up-bg text-up border-up/30',
+        info: 'bg-primary-fixed text-primary border-primary/30'
+      };
+      el.className = `fixed top-16 right-4 z-[70] max-w-sm px-4 py-2.5 rounded-xl border text-[13px] font-medium shadow-lg transition-all ${clsMap[type] || clsMap.info}`;
+      el.textContent = msg;
+      el.classList.remove('hidden');
+      clearTimeout(pfToastTimer);
+      pfToastTimer = setTimeout(() => el.classList.add('hidden'), 3200);
+    }
+
+    function fmtMoney(v, signed = false) {
+      if (state.portfolio.privacyMasked) return '****';
+      if (v === null || v === undefined || Number.isNaN(Number(v))) return '--';
+      const n = Number(v);
+      const absStr = Math.abs(n).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      if (signed) return `${n > 0 ? '+' : (n < 0 ? '-' : '')}¥${absStr}`;
+      return `${n < 0 ? '-' : ''}¥${absStr}`;
+    }
+
+    function pnlColorCls(v) {
+      const n = Number(v || 0);
+      if (n > 0) return 'text-up';
+      if (n < 0) return 'text-down';
+      return 'text-on-surface';
+    }
+
+    function pnlBadgeCls(v) {
+      const n = Number(v || 0);
+      if (n > 0) return 'bg-up-bg text-up';
+      if (n < 0) return 'bg-down-bg text-down';
+      return 'bg-surface-container-low text-on-surface-variant';
+    }
+
+    function tradeTypeBadge(tt) {
+      const map = {
+        buy: { label: '买入', cls: 'bg-up-bg text-up' },
+        sell: { label: '卖出', cls: 'bg-down-bg text-down' },
+        dividend: { label: '分红', cls: 'bg-tertiary-fixed text-on-tertiary-fixed-variant' },
+        cash_in: { label: '转入', cls: 'bg-primary-fixed text-primary' },
+        cash_out: { label: '转出', cls: 'bg-surface-container-low text-on-surface-variant' }
+      };
+      const cfg = Object.prototype.hasOwnProperty.call(map, tt)
+        ? map[tt]
+        : { label: tt, cls: 'bg-surface-container-low text-on-surface-variant' };
+      return `<span class="inline-block px-2 py-0.5 rounded text-[11px] font-semibold ${cfg.cls}">${escapeHtml(cfg.label)}</span>`;
+    }
+
+    function togglePortfolioPrivacy() {
+      state.portfolio.privacyMasked = !state.portfolio.privacyMasked;
+      const iconName = state.portfolio.privacyMasked ? 'visibility_off' : 'visibility';
+      const i1 = document.getElementById('pf-privacy-icon');
+      const i2 = document.getElementById('pf-privacy-icon-m');
+      if (i1) i1.textContent = iconName;
+      if (i2) i2.textContent = iconName;
+      if (state.portfolio.overview) {
+        renderPortfolioSummary(state.portfolio.overview.summary);
+        renderPortfolioHoldings();
+      }
+    }
+
+    async function loadPortfolioWorkspace() {
+      try {
+        const res = await fetch(`/api/portfolio/overview?curve_range=${encodeURIComponent(state.portfolio.curveRange)}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        state.portfolio.overview = data;
+        renderPortfolioSummary(data.summary || {});
+        renderPortfolioHoldings();
+        renderPortfolioRecentTrades(data.recent_trades || []);
+        renderPortfolioAllocation();
+        renderPortfolioEquityCurve(data.equity_curve || {});
+        renderPortfolioAlerts(data.alerts || []);
+      } catch (err) {
+        showPortfolioToast(`加载个人持仓失败: ${err.message}`, 'error');
+      }
+    }
+
+    function renderPortfolioSummary(s) {
+      const setTxt = (id, txt) => { const el = document.getElementById(id); if (el) el.textContent = txt; };
+      setTxt('pf-total-equity', fmtMoney(s.total_equity || 0));
+      setTxt('pf-mv-cash', `持仓市值 ${fmtMoney(s.market_value || 0)} · 可用现金 ${fmtMoney(s.cash || 0)}`);
+      const posRatio = Number(s.position_ratio_pct || 0);
+      setTxt('pf-position-ratio', `${posRatio.toFixed(1)}%`);
+      const posBar = document.getElementById('pf-position-bar');
+      if (posBar) posBar.style.width = `${Math.min(100, Math.max(0, posRatio))}%`;
+
+      const todayEl = document.getElementById('pf-today-pnl');
+      if (todayEl) {
+        todayEl.textContent = fmtMoney(s.today_pnl || 0, true);
+        todayEl.className = `text-[24px] font-bold font-mono tabular-nums mt-2 ${pnlColorCls(s.today_pnl)}`;
+      }
+      const todayBadge = document.getElementById('pf-today-pct-badge');
+      if (todayBadge) {
+        todayBadge.textContent = fmtSignedPct(s.today_pnl_pct || 0);
+        todayBadge.className = `px-2 py-0.5 rounded-full text-[11px] font-semibold font-mono tabular-nums ${pnlBadgeCls(s.today_pnl_pct)}`;
+      }
+      setTxt('pf-holding-count-sub', `${s.holding_count || 0} 只`);
+
+      const unrEl = document.getElementById('pf-unrealized-pnl');
+      if (unrEl) {
+        unrEl.textContent = fmtMoney(s.unrealized_pnl || 0, true);
+        unrEl.className = `text-[24px] font-bold font-mono tabular-nums mt-2 ${pnlColorCls(s.unrealized_pnl)}`;
+      }
+      const unrBadge = document.getElementById('pf-unrealized-pct-badge');
+      if (unrBadge) {
+        unrBadge.textContent = fmtSignedPct(s.unrealized_pnl_pct || 0);
+        unrBadge.className = `px-2 py-0.5 rounded-full text-[11px] font-semibold font-mono tabular-nums ${pnlBadgeCls(s.unrealized_pnl_pct)}`;
+      }
+      setTxt('pf-holding-wl', `盈利 ${s.holding_profit_count || 0} 只 · 亏损 ${s.holding_loss_count || 0} 只`);
+      setTxt('pf-total-cost', fmtMoney(s.total_cost || 0));
+
+      const realEl = document.getElementById('pf-realized-pnl');
+      if (realEl) {
+        realEl.textContent = fmtMoney(s.realized_pnl || 0, true);
+        realEl.className = `text-[24px] font-bold font-mono tabular-nums mt-2 ${pnlColorCls(s.realized_pnl)}`;
+      }
+      setTxt('pf-winrate-sub', `平仓 ${s.closed_trade_count || 0} 笔 · 胜率 ${Number(s.win_rate_pct || 0).toFixed(1)}%`);
+      setTxt('pf-pl-ratio', s.profit_loss_ratio ? `${Number(s.profit_loss_ratio).toFixed(2)} : 1` : '--');
+
+      // Mobile hero sync
+      setTxt('pf-m-total-equity', fmtMoney(s.total_equity || 0));
+      setTxt('pf-m-position-pill', `仓位 ${posRatio.toFixed(1)}%`);
+      const mToday = document.getElementById('pf-m-today-pnl');
+      if (mToday) {
+        mToday.textContent = `${fmtMoney(s.today_pnl || 0, true)} (${fmtSignedPct(s.today_pnl_pct || 0)})`;
+        mToday.className = `text-[13px] font-bold font-mono tabular-nums mt-0.5 ${pnlColorCls(s.today_pnl)}`;
+      }
+      const mUnr = document.getElementById('pf-m-unrealized-pnl');
+      if (mUnr) {
+        mUnr.textContent = `${fmtMoney(s.unrealized_pnl || 0, true)} (${fmtSignedPct(s.unrealized_pnl_pct || 0)})`;
+        mUnr.className = `text-[13px] font-bold font-mono tabular-nums mt-0.5 ${pnlColorCls(s.unrealized_pnl)}`;
+      }
+      setTxt('pf-m-mv-cash', `持仓 ${fmtMoney(s.market_value || 0)} · 现金 ${fmtMoney(s.cash || 0)}`);
+    }
+
+    function setPortfolioBoardFilter(board) {
+      state.portfolio.boardFilter = board;
+      document.querySelectorAll('.pf-board-chip').forEach(btn => {
+        const active = btn.dataset.pfBoard === board;
+        btn.className = active
+          ? 'pf-board-chip px-2.5 h-7 rounded-md text-[12px] font-semibold bg-primary-fixed text-primary transition-colors'
+          : 'pf-board-chip px-2.5 h-7 rounded-md text-[12px] font-medium text-on-surface-variant hover:bg-surface-container-low transition-colors';
+      });
+      renderPortfolioHoldings();
+    }
+
+    function renderPortfolioHoldings() {
+      const holdings = (state.portfolio.overview && state.portfolio.overview.holdings) || [];
+      const searchVal = (document.getElementById('pf-holding-search')?.value || '').trim().toLowerCase();
+      const boardFilter = state.portfolio.boardFilter;
+      const sortKey = document.getElementById('pf-holding-sort')?.value || 'market_value';
+
+      const filtered = holdings.filter(h => {
+        if (boardFilter !== 'all' && h.board !== boardFilter) return false;
+        if (searchVal && !h.symbol.toLowerCase().includes(searchVal) && !(h.name || '').toLowerCase().includes(searchVal)) {
+          return false;
+        }
+        return true;
+      }).sort((a, b) => Number(b[sortKey] || 0) - Number(a[sortKey] || 0));
+
+      const countEl = document.getElementById('pf-holdings-count');
+      if (countEl) countEl.textContent = String(filtered.length);
+
+      const tbody = document.getElementById('pf-holdings-tbody');
+      const mobileList = document.getElementById('pf-holdings-mobile');
+      if (!filtered.length) {
+        const emptyMsg = holdings.length
+          ? '当前筛选条件下无匹配持仓'
+          : '暂无持仓记录，点击右上角「+ 记一笔」开始记录你的第一笔交易';
+        if (tbody) tbody.innerHTML = `<tr><td colspan="8" class="py-12 text-center text-[13px] text-on-surface-variant">${emptyMsg}</td></tr>`;
+        if (mobileList) mobileList.innerHTML = `<div class="py-10 text-center text-[13px] text-on-surface-variant">${emptyMsg}</div>`;
+        return;
+      }
+
+      if (tbody) {
+        tbody.innerHTML = filtered.map(h => {
+          const bm = stockBoardMeta(h.symbol, '', h.board);
+          const tagHtml = bm ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-semibold ${bm.cls}">${bm.shortLabel}</span>` : '';
+          return `
+            <tr class="hover:bg-surface-container-low/50 transition-colors" data-symbol="${escapeHtml(h.symbol)}" data-name="${escapeHtml(h.name || h.symbol)}">
+              <td class="py-3 px-4">
+                <div class="flex items-center gap-1.5">
+                  <button type="button" data-action="kline" class="font-semibold text-on-surface hover:text-primary text-left">${escapeHtml(h.name || h.symbol)}</button>
+                  ${tagHtml}
+                </div>
+                <div class="text-[11px] font-mono text-on-surface-variant tabular-nums">${escapeHtml(h.symbol)}</div>
+              </td>
+              <td class="py-3 px-3 text-right font-mono tabular-nums">
+                <div class="font-semibold text-on-surface">${fmtInt(h.quantity)}</div>
+                <div class="text-[11px] text-on-surface-variant">${fmtInt(h.available_quantity)}</div>
+              </td>
+              <td class="py-3 px-3 text-right font-mono tabular-nums">
+                <div class="font-semibold ${pnlColorCls(h.pct_change)}">${fmtNum(h.current_price)}</div>
+                <div class="text-[11px] ${pnlColorCls(h.pct_change)}">${fmtSignedPct(h.pct_change)}</div>
+              </td>
+              <td class="py-3 px-3 text-right font-mono tabular-nums text-on-surface">${fmtNum(h.avg_cost)}</td>
+              <td class="py-3 px-3 text-right font-mono tabular-nums">
+                <div class="font-semibold text-on-surface">${fmtMoney(h.market_value)}</div>
+                <div class="flex items-center justify-end gap-1.5 mt-0.5">
+                  <div class="w-12 h-1 rounded-full bg-surface-container-low overflow-hidden"><div class="h-full bg-primary-container" style="width:${Math.min(100, h.position_pct)}%"></div></div>
+                  <span class="text-[11px] text-on-surface-variant">${Number(h.position_pct).toFixed(1)}%</span>
+                </div>
+              </td>
+              <td class="py-3 px-3 text-right font-mono tabular-nums font-semibold ${pnlColorCls(h.today_pnl)}">${fmtMoney(h.today_pnl, true)}</td>
+              <td class="py-3 px-3 text-right font-mono tabular-nums">
+                <div class="font-semibold ${pnlColorCls(h.unrealized_pnl)}">${fmtMoney(h.unrealized_pnl, true)}</div>
+                <div class="text-[11px] ${pnlColorCls(h.unrealized_pnl_pct)}">${fmtSignedPct(h.unrealized_pnl_pct)}</div>
+              </td>
+              <td class="py-3 px-4 text-right whitespace-nowrap">
+                <div class="inline-flex items-center gap-1">
+                  <button type="button" data-action="buy" class="px-2 py-1 rounded bg-up-bg text-up text-[11px] font-semibold hover:opacity-85">买</button>
+                  <button type="button" data-action="sell" class="px-2 py-1 rounded bg-down-bg text-down text-[11px] font-semibold hover:opacity-85">卖</button>
+                  <button type="button" data-action="kline" class="px-2 py-1 rounded bg-primary-fixed text-primary text-[11px] font-semibold hover:opacity-85">K线</button>
+                </div>
+              </td>
+            </tr>`;
+        }).join('');
+      }
+
+      if (mobileList) {
+        mobileList.innerHTML = filtered.map(h => {
+          const bm = stockBoardMeta(h.symbol, '', h.board);
+          const tagHtml = bm ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-semibold ${bm.cls}">${bm.shortLabel}</span>` : '';
+          return `
+            <div class="pt-3 first:pt-0 space-y-2.5" data-symbol="${escapeHtml(h.symbol)}" data-name="${escapeHtml(h.name || h.symbol)}">
+              <div class="flex items-start justify-between gap-2">
+                <div>
+                  <div class="flex items-center gap-1.5">
+                    <span class="text-[15px] font-bold text-on-surface">${escapeHtml(h.name || h.symbol)}</span>
+                    ${tagHtml}
+                  </div>
+                  <div class="text-[11px] font-mono text-on-surface-variant">${escapeHtml(h.symbol)}</div>
+                </div>
+                <div class="text-right font-mono tabular-nums">
+                  <div class="text-[15px] font-bold ${pnlColorCls(h.pct_change)}">${fmtNum(h.current_price)}</div>
+                  <div class="text-[11px] ${pnlColorCls(h.pct_change)}">${fmtSignedPct(h.pct_change)}</div>
+                </div>
+              </div>
+              <div class="grid grid-cols-3 gap-2 text-[12px] font-mono tabular-nums">
+                <div>
+                  <div class="text-[10px] text-on-surface-variant font-sans">持仓 / 可用</div>
+                  <div class="font-semibold text-on-surface mt-0.5">${fmtInt(h.quantity)}</div>
+                </div>
+                <div>
+                  <div class="text-[10px] text-on-surface-variant font-sans">成本价</div>
+                  <div class="font-semibold text-on-surface mt-0.5">${fmtNum(h.avg_cost)}</div>
+                </div>
+                <div class="text-right">
+                  <div class="text-[10px] text-on-surface-variant font-sans">累计盈亏</div>
+                  <div class="font-semibold ${pnlColorCls(h.unrealized_pnl)} mt-0.5">${fmtMoney(h.unrealized_pnl, true)}</div>
+                  <div class="text-[10px] ${pnlColorCls(h.unrealized_pnl_pct)}">${fmtSignedPct(h.unrealized_pnl_pct)}</div>
+                </div>
+              </div>
+              <div class="flex items-center justify-between pt-1">
+                <div class="flex items-center gap-2 text-[11px] text-on-surface-variant">
+                  <span>仓位 ${Number(h.position_pct).toFixed(1)}%</span>
+                  <div class="w-16 h-1.5 rounded-full bg-surface-container-low overflow-hidden"><div class="h-full bg-primary-container" style="width:${Math.min(100, h.position_pct)}%"></div></div>
+                </div>
+                <div class="flex items-center gap-1.5">
+                  <button type="button" data-action="buy" class="px-3 py-1 rounded-lg bg-up-bg text-up text-[12px] font-semibold">买</button>
+                  <button type="button" data-action="sell" class="px-3 py-1 rounded-lg bg-down-bg text-down text-[12px] font-semibold">卖</button>
+                  <button type="button" data-action="kline" class="px-3 py-1 rounded-lg bg-primary-fixed text-primary text-[12px] font-semibold">K线 ›</button>
+                </div>
+              </div>
+            </div>`;
+        }).join('');
+      }
+    }
+
+    function renderPortfolioRecentTrades(items) {
+      const tbody = document.getElementById('pf-recent-trades-tbody');
+      if (!tbody) return;
+      if (!items.length) {
+        tbody.innerHTML = '<tr><td colspan="8" class="py-8 text-center text-on-surface-variant">暂无交易流水</td></tr>';
+        return;
+      }
+      tbody.innerHTML = items.map(t => {
+        const noteTitle = escapeHtml(t.note || t.strategy_tag || '');
+        return `
+        <tr class="hover:bg-surface-container-low/40">
+          <td class="py-2.5 px-4">${tradeTypeBadge(t.trade_type)}</td>
+          <td class="py-2.5 px-3 font-mono text-on-surface-variant tabular-nums">${escapeHtml(t.trade_date)}</td>
+          <td class="py-2.5 px-3 font-medium text-on-surface">${escapeHtml(t.stock_name || '--')} <span class="text-[11px] font-mono text-on-surface-variant">${escapeHtml(t.symbol || '')}</span></td>
+          <td class="py-2.5 px-3 text-right font-mono tabular-nums">${fmtNum(t.price)}</td>
+          <td class="py-2.5 px-3 text-right font-mono tabular-nums">${t.quantity ? fmtInt(t.quantity) : '--'}</td>
+          <td class="py-2.5 px-3 text-right font-mono tabular-nums text-on-surface-variant">${fmtNum(t.fee)}</td>
+          <td class="py-2.5 px-3 text-right font-mono tabular-nums font-semibold ${t.realized_pnl !== null ? pnlColorCls(t.realized_pnl) : 'text-on-surface-variant'}">${t.realized_pnl !== null ? fmtMoney(t.realized_pnl, true) : '--'}</td>
+          <td class="py-2.5 px-4 text-on-surface-variant truncate max-w-[180px]" title="${noteTitle}">${t.strategy_tag ? `<span class="px-1.5 py-0.5 rounded bg-surface-container-low text-[10px] mr-1">${escapeHtml(t.strategy_tag)}</span>` : ''}${escapeHtml(t.note || '')}</td>
+        </tr>`;
+      }).join('');
+    }
+
+    function setPortfolioAllocMode(mode) {
+      state.portfolio.allocMode = mode;
+      const bInd = document.getElementById('pf-alloc-btn-industry');
+      const bBrd = document.getElementById('pf-alloc-btn-board');
+      const active = 'px-2 py-0.5 rounded text-[11px] font-semibold bg-surface-container-lowest text-primary shadow-sm';
+      const inactive = 'px-2 py-0.5 rounded text-[11px] font-medium text-on-surface-variant';
+      if (bInd) bInd.className = mode === 'industry' ? active : inactive;
+      if (bBrd) bBrd.className = mode === 'board' ? active : inactive;
+      renderPortfolioAllocation();
+    }
+
+    function renderPortfolioAllocation() {
+      const container = document.getElementById('pf-alloc-content');
+      if (!container) return;
+      const alloc = state.portfolio.overview?.allocation || {};
+      const items = alloc[state.portfolio.allocMode] || [];
+      const posRatio = Number(state.portfolio.overview?.summary?.position_ratio_pct || 0);
+      if (!items.length) {
+        container.innerHTML = '<div class="py-6 w-full text-center text-[12px] text-on-surface-variant">暂无持仓分布数据</div>';
+        return;
+      }
+      // Build SVG donut arcs
+      const r = 42;
+      const circ = 2 * Math.PI * r;
+      let offset = 0;
+      const arcs = items.map((item, idx) => {
+        const dash = (item.pct / 100) * circ;
+        const color = item.name === '可用现金' ? '#94a3b8' : PF_ALLOC_COLORS[idx % PF_ALLOC_COLORS.length];
+        const seg = `<circle cx="54" cy="54" r="${r}" fill="none" stroke="${color}" stroke-width="14" stroke-dasharray="${dash} ${circ - dash}" stroke-dashoffset="${-offset}" transform="rotate(-90 54 54)" />`;
+        offset += dash;
+        return seg;
+      }).join('');
+
+      const legend = items.map((item, idx) => {
+        const color = item.name === '可用现金' ? '#94a3b8' : PF_ALLOC_COLORS[idx % PF_ALLOC_COLORS.length];
+        return `
+          <div class="flex items-center justify-between text-[12px] gap-2">
+            <span class="flex items-center gap-1.5 min-w-0">
+              <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${color}"></span>
+              <span class="truncate text-on-surface">${escapeHtml(item.name)}</span>
+            </span>
+            <span class="font-mono font-semibold tabular-nums text-on-surface shrink-0">${Number(item.pct).toFixed(1)}%</span>
+          </div>`;
+      }).join('');
+
+      container.innerHTML = `
+        <div class="relative w-[108px] h-[108px] shrink-0">
+          <svg viewBox="0 0 108 108" class="w-full h-full">${arcs}</svg>
+          <div class="absolute inset-0 flex flex-col items-center justify-center text-center pointer-events-none">
+            <span class="text-[10px] text-on-surface-variant">总仓位</span>
+            <span class="text-[13px] font-bold font-mono tabular-nums text-on-surface">${posRatio.toFixed(1)}%</span>
+          </div>
+        </div>
+        <div class="flex-1 space-y-2 min-w-0">${legend}</div>`;
+    }
+
+    function setPortfolioCurveRange(range) {
+      state.portfolio.curveRange = range;
+      document.querySelectorAll('.pf-curve-btn').forEach(btn => {
+        const active = btn.dataset.curve === range;
+        btn.className = active
+          ? 'pf-curve-btn px-2 py-0.5 rounded text-[11px] font-semibold bg-surface-container-lowest text-primary shadow-sm'
+          : 'pf-curve-btn px-2 py-0.5 rounded text-[11px] font-medium text-on-surface-variant';
+      });
+      loadPortfolioWorkspace();
+    }
+
+    function renderPortfolioEquityCurve(curve) {
+      const retEl = document.getElementById('pf-curve-ret');
+      const mddEl = document.getElementById('pf-curve-mdd');
+      const emptyEl = document.getElementById('pf-equity-empty');
+      const host = document.getElementById('pf-equity-chart');
+      const pts = curve.points || [];
+      if (retEl) {
+        retEl.textContent = fmtSignedPct(curve.return_pct || 0);
+        retEl.className = `font-mono font-bold tabular-nums ${pnlColorCls(curve.return_pct)}`;
+      }
+      if (mddEl) mddEl.textContent = `${Number(curve.max_drawdown_pct || 0).toFixed(2)}%`;
+
+      if (!host || typeof LightweightCharts === 'undefined') return;
+      if (!pts.length) {
+        if (emptyEl) emptyEl.classList.remove('hidden');
+        if (pfEquitySeries) pfEquitySeries.setData([]);
+        return;
+      }
+      if (emptyEl) emptyEl.classList.add('hidden');
+      if (!pfEquityChart) {
+        pfEquityChart = LightweightCharts.createChart(host, {
+          width: host.clientWidth || 320,
+          height: 180,
+          layout: { background: { color: '#ffffff' }, textColor: '#64748b', fontSize: 11 },
+          grid: { vertLines: { visible: false }, horzLines: { color: '#f1f5f9' } },
+          rightPriceScale: { borderVisible: false },
+          timeScale: { borderVisible: false },
+        });
+        pfEquitySeries = pfEquityChart.addAreaSeries({
+          lineColor: '#2563eb',
+          topColor: 'rgba(37, 99, 235, 0.18)',
+          bottomColor: 'rgba(37, 99, 235, 0.01)',
+          lineWidth: 2,
+          priceFormat: { type: 'custom', formatter: p => `${p > 0 ? '+' : ''}${p.toFixed(1)}%` }
+        });
+      }
+      pfEquityChart.applyOptions({ width: host.clientWidth || 320 });
+      pfEquitySeries.setData(pts.map(p => ({ time: p.date, value: p.return_pct })));
+      pfEquityChart.timeScale().fitContent();
+    }
+
+    function renderPortfolioAlerts(alerts) {
+      const list = document.getElementById('pf-alerts-list');
+      if (!list) return;
+      const borderMap = {
+        warning: 'border-l-amber-500 bg-amber-50/50',
+        danger: 'border-l-up bg-up-bg/40',
+        info: 'border-l-secondary bg-secondary-container/40',
+        link: 'border-l-primary bg-primary-fixed/40'
+      };
+      list.innerHTML = alerts.map(a => `
+        <div class="p-2.5 rounded-lg border border-outline-variant/60 border-l-4 ${borderMap[a.level] || borderMap.link}">
+          <div class="font-semibold text-on-surface">${escapeHtml(a.title)}</div>
+          <div class="text-[11px] text-on-surface-variant mt-0.5">${escapeHtml(a.detail)}</div>
+        </div>`).join('');
+    }
+
+    // Holding rows carry data-* attributes instead of inline onclick handlers, so a
+    // crafted stock name or symbol can never be parsed as markup or script.
+    function handlePortfolioHoldingsClick(event) {
+      const button = event.target.closest('button[data-action]');
+      if (!button) return;
+      const row = button.closest('[data-symbol]');
+      if (!row) return;
+      const { action } = button.dataset;
+      const symbol = row.dataset.symbol;
+      if (action === 'buy' || action === 'sell') {
+        openTradeModal({ trade_type: action, symbol });
+      } else if (action === 'kline') {
+        jumpToStockKline(symbol, row.dataset.name);
+      }
+    }
+
+    function jumpToStockKline(symbol, name) {
+      switchPage('kline');
+      selectSymbol(symbol, { symbol, name: name || symbol });
+    }
+
+    // Quick actions in the holdings table and mobile cards share one delegated
+    // listener on the page, so re-rendered rows need no per-row handlers.
+    ['pf-holdings-tbody', 'pf-holdings-mobile'].forEach(id => {
+      document.getElementById(id)?.addEventListener('click', handlePortfolioHoldingsClick);
+    });
+
+    // ---------- Trade Modal (+ 记一笔交易) ----------
+    function openTradeModal(preset = {}) {
+      const modal = document.getElementById('trade-modal');
+      if (!modal) return;
+      document.getElementById('tm-edit-id').value = preset.id ? String(preset.id) : '';
+      document.getElementById('tm-title').textContent = preset.id ? '编辑交易记录' : '记一笔交易';
+      const todayStr = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+      document.getElementById('tm-date').value = preset.trade_date || todayStr;
+      document.getElementById('tm-price').value = preset.price !== undefined ? String(preset.price) : '';
+      document.getElementById('tm-qty').value = preset.quantity !== undefined ? String(preset.quantity) : '';
+      document.getElementById('tm-fee').value = preset.fee !== undefined ? String(preset.fee) : '0';
+      document.getElementById('tm-note').value = preset.note || '';
+      document.getElementById('tm-sync-cash').checked = preset.sync_cash !== undefined ? Boolean(preset.sync_cash) : true;
+      setTradeStrategyTag(preset.strategy_tag || '');
+
+      const tType = preset.trade_type || 'buy';
+      setTradeModalType(tType);
+
+      state.portfolio.modalSelectedSymbol = preset.symbol || '';
+      document.getElementById('tm-symbol-input').value = preset.symbol || '';
+      document.getElementById('tm-symbol-dropdown').classList.add('hidden');
+      if (preset.symbol) {
+        syncTradeModalSymbolContext(preset.symbol);
+      } else {
+        state.portfolio.modalLivePrice = null;
+        state.portfolio.modalHoldingQty = 0;
+        state.portfolio.modalAvgCost = 0;
+        document.getElementById('tm-symbol-hint').textContent = '';
+      }
+
+      modal.classList.remove('hidden');
+      updateTradePreview();
+    }
+
+    function closeTradeModal() {
+      const modal = document.getElementById('trade-modal');
+      if (modal) modal.classList.add('hidden');
+    }
+
+    function setTradeModalType(tType) {
+      state.portfolio.modalType = tType;
+      const tabKey = (tType === 'cash_in' || tType === 'cash_out') ? 'cash_in' : tType;
+      document.querySelectorAll('.tm-type-btn').forEach(btn => {
+        const active = btn.dataset.tt === tabKey;
+        let cls = 'tm-type-btn py-1.5 rounded-lg text-[13px] font-medium text-on-surface-variant transition-all';
+        if (active) {
+          if (tabKey === 'buy') cls = 'tm-type-btn py-1.5 rounded-lg text-[13px] font-semibold bg-up-bg text-up shadow-sm transition-all';
+          else if (tabKey === 'sell') cls = 'tm-type-btn py-1.5 rounded-lg text-[13px] font-semibold bg-down-bg text-down shadow-sm transition-all';
+          else cls = 'tm-type-btn py-1.5 rounded-lg text-[13px] font-semibold bg-surface-container-lowest text-primary shadow-sm transition-all';
+        }
+        btn.className = cls;
+      });
+
+      const isCash = (tType === 'cash_in' || tType === 'cash_out');
+      const isDiv = tType === 'dividend';
+      document.getElementById('tm-cash-dir-wrap').classList.toggle('hidden', !isCash);
+      document.getElementById('tm-symbol-wrap').classList.toggle('hidden', isCash);
+      document.getElementById('tm-qty-wrap').classList.toggle('hidden', isCash);
+      document.getElementById('tm-qty-presets').classList.toggle('hidden', isCash || isDiv);
+      document.getElementById('tm-fill-price-btn').classList.toggle('hidden', isCash || isDiv);
+
+      document.getElementById('tm-price-label').textContent = isCash ? '转账金额 (元)' : (isDiv ? '现金分红总额 (元)' : '成交价格 (元)');
+      document.getElementById('tm-qty-label').textContent = isDiv ? '送转股数 (选填)' : '成交数量 (股)';
+      if (isCash) setCashTransferDir(tType === 'cash_out' ? 'cash_out' : 'cash_in');
+      updateTradePreview();
+    }
+
+    function setCashTransferDir(dir) {
+      state.portfolio.modalType = dir;
+      const bIn = document.getElementById('tm-cash-in-btn');
+      const bOut = document.getElementById('tm-cash-out-btn');
+      if (bIn) bIn.className = dir === 'cash_in'
+        ? 'flex-1 py-1.5 rounded-lg text-[12px] font-semibold bg-primary-fixed text-primary border border-primary/20'
+        : 'flex-1 py-1.5 rounded-lg text-[12px] font-medium bg-surface-container-low text-on-surface-variant border border-outline-variant';
+      if (bOut) bOut.className = dir === 'cash_out'
+        ? 'flex-1 py-1.5 rounded-lg text-[12px] font-semibold bg-primary-fixed text-primary border border-primary/20'
+        : 'flex-1 py-1.5 rounded-lg text-[12px] font-medium bg-surface-container-low text-on-surface-variant border border-outline-variant';
+      updateTradePreview();
+    }
+
+    function syncTradeModalSymbolContext(symbol) {
+      const holdings = state.portfolio.overview?.holdings || [];
+      const h = holdings.find(x => x.symbol === symbol);
+      state.portfolio.modalSelectedSymbol = symbol;
+      if (h) {
+        state.portfolio.modalLivePrice = h.current_price;
+        state.portfolio.modalHoldingQty = h.quantity;
+        state.portfolio.modalAvgCost = h.avg_cost;
+        document.getElementById('tm-symbol-hint').textContent = `现价 ¥${fmtNum(h.current_price)} (${fmtSignedPct(h.pct_change)}) · 当前持仓 ${fmtInt(h.quantity)} 股 · 成本 ¥${fmtNum(h.avg_cost)}`;
+        if (!document.getElementById('tm-price').value && (state.portfolio.modalType === 'buy' || state.portfolio.modalType === 'sell')) {
+          document.getElementById('tm-price').value = String(h.current_price);
+        }
+      } else {
+        state.portfolio.modalHoldingQty = 0;
+        state.portfolio.modalAvgCost = 0;
+        fetch(`/api/stocks?search=${encodeURIComponent(symbol)}&limit=1`).then(r => r.json()).then(d => {
+          const item = (d.items || [])[0];
+          if (item && item.latest_close) {
+            state.portfolio.modalLivePrice = item.latest_close;
+            document.getElementById('tm-symbol-hint').textContent = `最新收盘 ¥${fmtNum(item.latest_close)} (${fmtSignedPct(item.latest_pct_change)}) · 当前未持仓`;
+            if (!document.getElementById('tm-price').value && (state.portfolio.modalType === 'buy' || state.portfolio.modalType === 'sell')) {
+              document.getElementById('tm-price').value = String(item.latest_close);
+              updateTradePreview();
+            }
+          }
+        }).catch(() => {});
+      }
+      updateTradePreview();
+    }
+
+    function onTradeSymbolInput(val) {
+      const q = (val || '').trim();
+      state.portfolio.modalSelectedSymbol = q;
+      const dd = document.getElementById('tm-symbol-dropdown');
+      clearTimeout(tmSearchTimer);
+      if (!q) {
+        dd.classList.add('hidden');
+        return;
+      }
+      tmSearchTimer = setTimeout(async () => {
+        try {
+          const res = await fetch(`/api/stocks?search=${encodeURIComponent(q)}&limit=8`);
+          const data = await res.json();
+          const items = data.items || [];
+          if (!items.length) {
+            dd.classList.add('hidden');
+            return;
+          }
+          dd.innerHTML = items.map(s => `
+            <button type="button" data-symbol="${escapeHtml(s.symbol)}" data-name="${escapeHtml(s.name || '')}" data-latest-close="${Number(s.latest_close) || 0}"
+              class="w-full px-3 py-2 text-left hover:bg-surface-container-low flex items-center justify-between text-[12px]">
+              <span><strong class="text-on-surface">${escapeHtml(s.name)}</strong> <span class="font-mono text-on-surface-variant ml-1">${escapeHtml(s.symbol)}</span></span>
+              <span class="font-mono tabular-nums ${pnlColorCls(s.latest_pct_change)}">${s.latest_close ? fmtNum(s.latest_close) : '--'}</span>
+            </button>`).join('');
+          dd.classList.remove('hidden');
+        } catch {
+          dd.classList.add('hidden');
+        }
+      }, 200);
+    }
+
+    function pickTradeSymbol(symbol, name, latestClose) {
+      document.getElementById('tm-symbol-input').value = `${symbol} ${name}`;
+      document.getElementById('tm-symbol-dropdown').classList.add('hidden');
+      if (latestClose > 0) state.portfolio.modalLivePrice = latestClose;
+      syncTradeModalSymbolContext(symbol);
+    }
+    document.getElementById('tm-symbol-dropdown')?.addEventListener('click', event => {
+      const button = event.target.closest('button[data-symbol]');
+      if (button) pickTradeSymbol(button.dataset.symbol, button.dataset.name, Number(button.dataset.latestClose));
+    });
+
+    function fillTradeModalLivePrice() {
+      if (state.portfolio.modalLivePrice) {
+        document.getElementById('tm-price').value = String(state.portfolio.modalLivePrice);
+        autoCalcTradeFee();
+        updateTradePreview();
+      }
+    }
+
+    function adjustTradeQty(delta) {
+      const el = document.getElementById('tm-qty');
+      const cur = Math.max(0, Number(el.value || 0));
+      el.value = String(cur + delta);
+      autoCalcTradeFee();
+      updateTradePreview();
+    }
+
+    function setTradeQtyRatio(ratio) {
+      const tType = state.portfolio.modalType;
+      const el = document.getElementById('tm-qty');
+      if (tType === 'sell') {
+        const avail = state.portfolio.modalHoldingQty || 0;
+        const raw = ratio >= 1 ? avail : Math.floor((avail * ratio) / 100) * 100;
+        el.value = String(Math.max(0, raw));
+      } else if (tType === 'buy') {
+        const cash = Math.max(0, Number(state.portfolio.overview?.summary?.cash || 0));
+        const price = Number(document.getElementById('tm-price').value || state.portfolio.modalLivePrice || 0);
+        if (price > 0 && cash > 0) {
+          const lots = Math.floor((cash * ratio) / (price * 100));
+          el.value = String(Math.max(0, lots * 100));
+        }
+      }
+      autoCalcTradeFee();
+      updateTradePreview();
+    }
+
+    function autoCalcTradeFee(force = false) {
+      const tType = state.portfolio.modalType;
+      if (tType !== 'buy' && tType !== 'sell') return;
+      const price = Number(document.getElementById('tm-price').value || 0);
+      const qty = Number(document.getElementById('tm-qty').value || 0);
+      const amt = price * qty;
+      if (amt <= 0) return;
+      const comm = Math.max(5, amt * 0.00025);
+      const stamp = tType === 'sell' ? amt * 0.0005 : 0;
+      const feeEl = document.getElementById('tm-fee');
+      if (force || !feeEl.dataset.manual) {
+        feeEl.value = (comm + stamp).toFixed(2);
+      }
+    }
+
+    function setTradeStrategyTag(tag) {
+      document.getElementById('tm-strategy-tag').value = tag || '';
+      document.querySelectorAll('.tm-tag-chip').forEach(btn => {
+        const active = btn.dataset.tag === tag;
+        btn.className = active
+          ? 'tm-tag-chip px-2.5 py-0.5 rounded-md border border-primary bg-primary-fixed text-primary font-semibold text-[11px]'
+          : 'tm-tag-chip px-2.5 py-0.5 rounded-md border border-outline-variant text-[11px] text-on-surface-variant hover:border-primary';
+      });
+    }
+
+    function toggleTradeStrategyTag(tag) {
+      const cur = document.getElementById('tm-strategy-tag').value;
+      setTradeStrategyTag(cur === tag ? '' : tag);
+    }
+
+    function updateTradePreview() {
+      const tType = state.portfolio.modalType;
+      const price = Number(document.getElementById('tm-price').value || 0);
+      const qty = Number(document.getElementById('tm-qty').value || 0);
+      const fee = Number(document.getElementById('tm-fee').value || 0);
+      const syncCash = document.getElementById('tm-sync-cash').checked;
+      const curCash = Number(state.portfolio.overview?.summary?.cash || 0);
+      const oldQty = state.portfolio.modalHoldingQty || 0;
+      const oldCost = state.portfolio.modalAvgCost || 0;
+
+      let amount = (tType === 'buy' || tType === 'sell') ? price * qty : price;
+      let nextQtyTxt = '--';
+      let nextCostTxt = '--';
+      let nextCash = curCash;
+
+      if (tType === 'buy') {
+        const newQty = oldQty + qty;
+        const newCost = newQty > 0 ? (oldQty * oldCost + amount + fee) / newQty : 0;
+        nextQtyTxt = `${fmtInt(newQty)} 股`;
+        nextCostTxt = `¥${fmtNum(newCost)}`;
+        if (syncCash) nextCash = curCash - (amount + fee);
+      } else if (tType === 'sell') {
+        const newQty = Math.max(0, oldQty - qty);
+        const estPnl = (price - oldCost) * qty - fee;
+        nextQtyTxt = `${fmtInt(newQty)} 股`;
+        nextCostTxt = `${estPnl >= 0 ? '+' : ''}¥${fmtNum(estPnl)}`;
+        if (syncCash) nextCash = curCash + (amount - fee);
+      } else if (tType === 'dividend') {
+        nextQtyTxt = qty > 0 ? `+${fmtInt(qty)} 股` : '现金分红';
+        nextCostTxt = `+¥${fmtNum(Math.max(0, amount - fee))}`;
+        if (syncCash) nextCash = curCash + (amount - fee);
+      } else if (tType === 'cash_in') {
+        nextQtyTxt = '转入资金';
+        nextCostTxt = `+¥${fmtNum(amount)}`;
+        nextCash = curCash + amount - fee;
+      } else if (tType === 'cash_out') {
+        nextQtyTxt = '转出资金';
+        nextCostTxt = `-¥${fmtNum(amount)}`;
+        nextCash = curCash - amount - fee;
+      }
+
+      document.getElementById('tm-prev-amount').textContent = `¥${fmtNum(amount)}`;
+      document.getElementById('tm-prev-qty').textContent = nextQtyTxt;
+      document.getElementById('tm-prev-cost').textContent = nextCostTxt;
+      document.getElementById('tm-prev-cash').textContent = `¥${fmtNum(nextCash)}`;
+
+      const btn = document.getElementById('tm-submit-btn');
+      if (btn) {
+        const labelMap = {
+          buy: `确认买入 (¥${fmtNum(amount + fee)})`,
+          sell: `确认卖出 (¥${fmtNum(Math.max(0, amount - fee))})`,
+          cash_in: `确认转入 (¥${fmtNum(amount)})`,
+          cash_out: `确认转出 (¥${fmtNum(amount)})`,
+          dividend: `确认分红 (¥${fmtNum(amount)})`
+        };
+        btn.textContent = labelMap[tType] || '确认保存';
+        const colorCls = tType === 'buy' ? 'bg-up' : (tType === 'sell' ? 'bg-down' : 'bg-primary-container');
+        btn.className = `h-9 px-5 rounded-xl ${colorCls} text-white text-[13px] font-semibold hover:opacity-95 shadow-sm transition-all`;
+      }
+    }
+
+    async function submitTradeForm(e) {
+      e.preventDefault();
+      const editId = document.getElementById('tm-edit-id').value;
+      const tType = state.portfolio.modalType;
+      const rawSymInput = (document.getElementById('tm-symbol-input').value || '').trim();
+      const symToken = state.portfolio.modalSelectedSymbol || rawSymInput.split(/\s+/)[0] || null;
+
+      const payload = {
+        trade_type: tType,
+        symbol: (tType === 'cash_in' || tType === 'cash_out') ? null : symToken,
+        trade_date: document.getElementById('tm-date').value,
+        price: Number(document.getElementById('tm-price').value || 0),
+        quantity: (tType === 'cash_in' || tType === 'cash_out') ? 0 : Number(document.getElementById('tm-qty').value || 0),
+        fee: Number(document.getElementById('tm-fee').value || 0),
+        sync_cash: document.getElementById('tm-sync-cash').checked,
+        strategy_tag: document.getElementById('tm-strategy-tag').value || null,
+        note: document.getElementById('tm-note').value.trim() || null
+      };
+
+      const url = editId ? `/api/portfolio/trades/${editId}` : '/api/portfolio/trades';
+      const method = editId ? 'PUT' : 'POST';
+      try {
+        const res = await fetch(url, {
+          method,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(typeof errData.detail === 'string' ? errData.detail : JSON.stringify(errData.detail || res.status));
+        }
+        closeTradeModal();
+        showPortfolioToast(editId ? '交易记录已更新' : '交易已记录并重算持仓', 'success');
+        await loadPortfolioWorkspace();
+        if (!document.getElementById('trade-drawer').classList.contains('hidden')) {
+          await loadTradeDrawer(state.portfolio.drawerOffset);
+        }
+      } catch (err) {
+        showPortfolioToast(`保存失败: ${err.message}`, 'error');
+      }
+    }
+
+    // ---------- Trade History Drawer (全部交易流水) ----------
+    function openTradeDrawer() {
+      document.getElementById('trade-drawer').classList.remove('hidden');
+      loadTradeDrawer(0);
+    }
+
+    function closeTradeDrawer() {
+      document.getElementById('trade-drawer').classList.add('hidden');
+    }
+
+    function setTradeDrawerType(tType) {
+      state.portfolio.drawerType = tType;
+      document.querySelectorAll('.td-type-btn').forEach(btn => {
+        const active = btn.dataset.tdType === tType;
+        btn.className = active
+          ? 'td-type-btn px-2.5 py-1 rounded text-[12px] font-semibold bg-surface-container-lowest text-primary shadow-sm'
+          : 'td-type-btn px-2.5 py-1 rounded text-[12px] font-medium text-on-surface-variant';
+      });
+      loadTradeDrawer(0);
+    }
+
+    function debouncedLoadTradeDrawer() {
+      clearTimeout(tdSearchTimer);
+      tdSearchTimer = setTimeout(() => loadTradeDrawer(0), 220);
+    }
+
+    async function loadTradeDrawer(offset = 0) {
+      state.portfolio.drawerOffset = offset;
+      const search = (document.getElementById('td-search')?.value || '').trim();
+      const dateRange = document.getElementById('td-date-range')?.value || 'all';
+      const tag = document.getElementById('td-tag-filter')?.value || 'all';
+      const qs = new URLSearchParams({
+        limit: String(state.portfolio.drawerLimit),
+        offset: String(offset),
+        trade_type: state.portfolio.drawerType,
+        date_range: dateRange,
+        strategy_tag: tag
+      });
+      if (search) qs.set('search', search);
+      try {
+        const res = await fetch(`/api/portfolio/trades?${qs.toString()}`);
+        const data = await res.json();
+        state.portfolio.drawerTotal = data.total || 0;
+        state.portfolio.drawerItems = data.items || [];
+
+        const tagSel = document.getElementById('td-tag-filter');
+        if (tagSel && data.strategy_tags) {
+          const prevVal = tagSel.value;
+          tagSel.innerHTML = '<option value="all">全部策略标签</option>' +
+            data.strategy_tags.map(t => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join('');
+          tagSel.value = data.strategy_tags.includes(prevVal) ? prevVal : 'all';
+        }
+
+        const sum = data.summary || {};
+        document.getElementById('td-total-badge').textContent = `共 ${data.total || 0} 笔`;
+        document.getElementById('td-kpi-count').textContent = `${sum.count || 0} 笔`;
+        const kReal = document.getElementById('td-kpi-realized');
+        kReal.textContent = fmtMoney(sum.realized_pnl || 0, true);
+        kReal.className = `text-[14px] font-bold font-mono tabular-nums mt-0.5 ${pnlColorCls(sum.realized_pnl)}`;
+        document.getElementById('td-kpi-fee').textContent = fmtMoney(sum.total_fee || 0);
+        document.getElementById('td-kpi-winrate').textContent = `${Number(sum.win_rate_pct || 0).toFixed(1)}% (${sum.win_count || 0}胜/${sum.loss_count || 0}负)`;
+
+        const tbody = document.getElementById('td-tbody');
+        if (!state.portfolio.drawerItems.length) {
+          tbody.innerHTML = '<tr><td colspan="9" class="py-10 text-center text-on-surface-variant">暂无匹配的交易记录</td></tr>';
+        } else {
+          tbody.innerHTML = state.portfolio.drawerItems.map(t => {
+            const noteTitle = escapeHtml(t.note || t.strategy_tag || '');
+            return `
+            <tr class="hover:bg-surface-container-low/40">
+              <td class="py-2.5 px-4">${tradeTypeBadge(t.trade_type)}</td>
+              <td class="py-2.5 px-2.5 font-mono text-on-surface-variant tabular-nums whitespace-nowrap">${escapeHtml(t.trade_date)}</td>
+              <td class="py-2.5 px-2.5">
+                <div class="font-medium text-on-surface">${escapeHtml(t.stock_name || '--')}</div>
+                <div class="text-[11px] font-mono text-on-surface-variant">${escapeHtml(t.symbol || '')}</div>
+              </td>
+              <td class="py-2.5 px-2.5 text-right font-mono tabular-nums">${fmtNum(t.price)}</td>
+              <td class="py-2.5 px-2.5 text-right font-mono tabular-nums">${t.quantity ? fmtInt(t.quantity) : '--'}</td>
+              <td class="py-2.5 px-2.5 text-right font-mono tabular-nums">
+                <div>${fmtNum(t.amount)}</div>
+                <div class="text-[10px] text-on-surface-variant">费 ${fmtNum(t.fee)}</div>
+              </td>
+              <td class="py-2.5 px-2.5 text-right font-mono tabular-nums font-semibold ${t.realized_pnl !== null ? pnlColorCls(t.realized_pnl) : 'text-on-surface-variant'}">${t.realized_pnl !== null ? fmtMoney(t.realized_pnl, true) : '--'}</td>
+              <td class="py-2.5 px-2.5 text-on-surface-variant max-w-[140px] truncate" title="${noteTitle}">${t.strategy_tag ? `<span class="px-1.5 py-0.5 rounded bg-surface-container-low text-[10px] mr-1">${escapeHtml(t.strategy_tag)}</span>` : ''}${escapeHtml(t.note || '')}</td>
+              <td class="py-2.5 px-3 text-right whitespace-nowrap">
+                <button type="button" onclick="editTradeFromDrawer(${t.id})" title="编辑" class="p-1 rounded hover:bg-surface-container-low text-on-surface-variant hover:text-primary"><span class="material-symbols-outlined text-[16px]">edit</span></button>
+                <button type="button" onclick="deleteTradeRecord(${t.id})" title="删除" class="p-1 rounded hover:bg-up-bg text-on-surface-variant hover:text-up"><span class="material-symbols-outlined text-[16px]">delete</span></button>
+              </td>
+            </tr>`;
+          }).join('');
+        }
+
+        const startIdx = data.total ? offset + 1 : 0;
+        const endIdx = Math.min(offset + state.portfolio.drawerLimit, data.total || 0);
+        document.getElementById('td-page-info').textContent = `显示第 ${startIdx}–${endIdx} 条，共 ${data.total || 0} 条记录`;
+        document.getElementById('td-prev-btn').disabled = offset <= 0;
+        document.getElementById('td-next-btn').disabled = endIdx >= (data.total || 0);
+      } catch (err) {
+        showPortfolioToast(`加载交易流水失败: ${err.message}`, 'error');
+      }
+    }
+
+    function editTradeFromDrawer(tradeId) {
+      const item = state.portfolio.drawerItems.find(x => x.id === tradeId);
+      if (item) openTradeModal(item);
+    }
+
+    async function deleteTradeRecord(tradeId) {
+      if (!confirm('确认删除该条交易记录？删除后将自动重算持仓与盈亏。')) return;
+      try {
+        const res = await fetch(`/api/portfolio/trades/${tradeId}`, { method: 'DELETE' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        showPortfolioToast('已删除交易记录', 'success');
+        await Promise.all([loadPortfolioWorkspace(), loadTradeDrawer(state.portfolio.drawerOffset)]);
+      } catch (err) {
+        showPortfolioToast(`删除失败: ${err.message}`, 'error');
+      }
+    }
+
+    function exportPortfolioCsv() {
+      window.location.href = '/api/portfolio/trades/export';
+    }
+
+    async function handlePortfolioCsvFile(event) {
+      const file = event.target.files && event.target.files[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const res = await fetch('/api/portfolio/trades/import', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ csv_text: text })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+        showPortfolioToast(`导入完成：成功 ${data.imported} 笔，失败 ${data.failed} 笔`, data.failed ? 'info' : 'success');
+        await loadPortfolioWorkspace();
+      } catch (err) {
+        showPortfolioToast(`CSV 导入失败: ${err.message}`, 'error');
+      } finally {
+        event.target.value = '';
+      }
+    }
+
     // ==================== SEARCH DEBOUNCE & INIT ====================
     let searchTimer = null;
     document.getElementById('stock-search').addEventListener('input', e => {
@@ -3884,9 +5365,13 @@
       }
     });
 
-    // Close mobile stock sheet on Escape
+    // Close mobile stock sheet / portfolio overlays on Escape
     window.addEventListener('keydown', e => {
-      if (e.key === 'Escape') closeStockSheet();
+      if (e.key === 'Escape') {
+        closeStockSheet();
+        closeTradeModal();
+        closeTradeDrawer();
+      }
     });
 
     // Initial load
