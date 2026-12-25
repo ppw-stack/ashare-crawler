@@ -1571,6 +1571,58 @@ async def test_eastmoney_auction_handles_missing_or_unusable_source_data():
                 await ths.fetch_board_members("BK0475", BoardType.INDUSTRY)
 
 
+@pytest.mark.asyncio
+async def test_ths_clid_cache_persists_across_instances(tmp_path):
+    """Resolved concept clid mappings persist to disk and avoid repeat detail page fetches."""
+    cache_path = tmp_path / "ths_clid_cache.json"
+    with respx.mock(assert_all_called=True) as mock:
+        detail_route = mock.get("https://q.10jqka.com.cn/gn/detail/code/309121/").mock(
+            return_value=httpx.Response(
+                200,
+                content=b'<input type="hidden" id="clid" value="886071">',
+            )
+        )
+        blockrank_route = mock.get("https://d.10jqka.com.cn/v2/blockrank/886071/199112/d2000.js").mock(
+            return_value=httpx.Response(
+                200,
+                text=(
+                    'quotebridge_v2_blockrank_886071_199112_d2000({"block":{"name":"AI PC"},'
+                    '"items":[{"5":"600536","55":"中国软件"}]})'
+                ),
+            )
+        )
+        async with httpx.AsyncClient() as client:
+            ths1 = THSProvider(
+                client=client,
+                rate_per_sec=100.0,
+                retry_backoff=0.0,
+                clid_cache_path=cache_path,
+            )
+            members1 = await ths1.fetch_board_members("ths_309121", BoardType.CONCEPT)
+            assert len(members1) == 1
+            assert detail_route.call_count == 1
+            assert cache_path.exists()
+
+            # A fresh provider instance loads the cache from disk and skips the detail HTML request.
+            ths2 = THSProvider(
+                client=client,
+                rate_per_sec=100.0,
+                retry_backoff=0.0,
+                clid_cache_path=cache_path,
+            )
+            members2 = await ths2.fetch_board_members("ths_309121", BoardType.CONCEPT)
+            assert len(members2) == 1
+            assert detail_route.call_count == 1
+            assert blockrank_route.call_count == 2
+
+    # Corrupted cache file falls back cleanly without crashing initialization.
+    corrupt_path = tmp_path / "corrupt_clid.json"
+    corrupt_path.write_text("{not-json", encoding="utf-8")
+    async with httpx.AsyncClient() as client:
+        ths3 = THSProvider(client=client, clid_cache_path=corrupt_path)
+        assert ths3._clid_cache == {}
+
+
 def test_eastmoney_provider_rejects_non_positive_auction_rate():
     """A zero or negative auction rate must fail fast instead of misbehaving at request time."""
     client = httpx.AsyncClient()

@@ -695,6 +695,44 @@ async def test_sync_board_klines_fails_when_no_ths_boards_can_be_loaded(tmp_path
 
 
 @pytest.mark.asyncio
+async def test_sync_board_klines_skips_up_to_date_incremental(tmp_path):
+    """Incremental board K-line sync skips boards already checkpointed through end_date."""
+    pq_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "ashare.duckdb", pq_store)
+    try:
+        async with httpx.AsyncClient() as client:
+            provider = _FakeBoardKlineProvider(client, boards_fail=False)
+            service = SyncService(
+                router=FailoverRouter(providers={"ths": provider}),
+                parquet_store=pq_store,
+                duckdb_store=db_store,
+            )
+            target_day = date(2025, 1, 2)
+            # First run populates boards and writes checkpoint=2025-01-02.
+            first = await service.sync_board_klines(end_date=target_day, incremental=True)
+            assert first["status"] == "completed"
+            assert first["skipped"] == 0
+            assert provider.kline_calls == ["ths_881155"]
+
+            # Second incremental run for the same closed end_date skips the network request.
+            provider.kline_calls.clear()
+            second = await service.sync_board_klines(end_date=target_day, incremental=True)
+            assert second["status"] == "completed"
+            assert second["completed"] == 1
+            assert second["skipped"] == 1
+            assert second["bars_written"] == 0
+            assert provider.kline_calls == []
+
+            # Non-incremental run still forces a fresh fetch.
+            forced = await service.sync_board_klines(end_date=target_day, incremental=False)
+            assert forced["status"] == "completed"
+            assert forced["skipped"] == 0
+            assert provider.kline_calls == ["ths_881155"]
+    finally:
+        db_store.close()
+
+
+@pytest.mark.asyncio
 async def test_retry_failed_items_clamps_non_positive_max_attempts(tmp_path):
     """A caller passing max_attempts <= 0 must not silently treat every failure as capped."""
 
