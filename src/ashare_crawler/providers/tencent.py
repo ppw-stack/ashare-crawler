@@ -63,6 +63,14 @@ class TencentProvider(BaseProvider):
         rate_per_sec: float = 4.0,
         intraday_client: AsyncHttpClient | None = None,
     ) -> None:
+        """Initialize the Tencent provider.
+
+        Args:
+            client: Default HTTP client for K-line and realtime requests.
+            rate_per_sec: Token-bucket rate limit (requests per second).
+            intraday_client: Optional HTTP client used only by ``fetch_intraday``;
+                falls back to ``client`` when omitted.
+        """
         super().__init__(client=client, rate_per_sec=rate_per_sec)
         self._intraday_client = intraday_client
 

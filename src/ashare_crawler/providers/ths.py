@@ -313,6 +313,10 @@ class THSProvider(BaseProvider):
 
         Retries only HTTP 502/503/504, timeouts, and transport failures (never 401/403/404).
 
+        Args:
+            url: Absolute THS request URL.
+            client: Optional HTTP client override; defaults to ``self.client``.
+
         Raises:
             ProviderError: On timeout or transport-level failure after retries are exhausted.
         """
@@ -475,8 +479,15 @@ class THSProvider(BaseProvider):
             )
         return members
 
-    async def _resolve_ths_clid(self, raw_code: str) -> str:
+    async def _resolve_ths_clid(
+        self, raw_code: str, *, client: AsyncHttpClient | None = None
+    ) -> str:
         """Resolve a THS board page ID (e.g. `309121`) to its 88xxxx index code (`886071`).
+
+        Args:
+            raw_code: THS board page code.
+            client: Optional HTTP client override for the detail page request; defaults to
+                ``self.client``.
 
         Raises:
             AuthRequiredError: If THS blocks the concept detail page (401/403).
@@ -489,7 +500,7 @@ class THSProvider(BaseProvider):
             return cached
 
         url = f"https://q.10jqka.com.cn/gn/detail/code/{raw_code}/"
-        resp = await self._get(url)
+        resp = await self._get(url, client=client)
         if resp.status_code in (401, 403):
             raise AuthRequiredError(f"THS blocked concept detail ({resp.status_code}); set ASHARE_THS_COOKIE")
         if resp.status_code == 404:
@@ -619,7 +630,7 @@ class THSProvider(BaseProvider):
                 raise UnsupportedProviderError(
                     f"THS intraday only supports stock symbols or ths_* board codes, got: {symbol}"
                 )
-            clid = await self._resolve_ths_clid(norm_symbol[4:])
+            clid = await self._resolve_ths_clid(norm_symbol[4:], client=self._intraday_client)
             data_key = f"bk_{clid}"
             url = f"https://d.10jqka.com.cn/v4/time/{data_key}/last.js"
         else:
