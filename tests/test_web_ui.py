@@ -1180,6 +1180,39 @@ if (testCase === 'sidebar_fallback') {
   results.isIdxSzStock = vm.runInContext("isIndexSymbol('000001.SZ')", ctx);
   results.isIdxBj = vm.runInContext("isIndexSymbol('899050.BJ')", ctx);
   console.log(JSON.stringify(results));
+} else if (testCase === 'market_request_guards') {
+  const pending = [];
+  sandbox.URLSearchParams = URLSearchParams;
+  sandbox.fetch = (url) => new Promise((resolve) => {
+    const range = new URL('http://localhost' + url).searchParams.get('range');
+    pending.push(() => resolve({ ok: true, status: 200, json: async () => ({ range, indices: [] }) }));
+  });
+  sandbox.settleMarketRequest = (index) => pending[index]();
+
+  (async () => {
+    const outcome = await vm.runInContext(`
+      (async () => {
+        switchPage = () => {};
+        openIndexInKline('000001.SH', '上证指数', 'SH');
+        const tabs = { sidebarTab: state.sidebarTab, sidebarStateTab: state.sidebarState.tab };
+        // Range 3m request in flight; the user switches to 1y before it answers.
+        const stale = loadMarketWorkspace();
+        state.market.range = '1y';
+        const latest = loadMarketWorkspace();
+        // The newer request answers first, then the stale one arrives late.
+        settleMarketRequest(1);
+        await latest;
+        const afterLatest = state.market.overview.range;
+        settleMarketRequest(0);
+        await stale;
+        return { tabs, afterLatest, afterStale: state.market.overview.range };
+      })()
+    `, ctx);
+    console.log(JSON.stringify(outcome));
+  })().catch(err => {
+    console.error(err);
+    process.exit(1);
+  });
 } else {
   throw new Error('Unknown testCase: ' + testCase);
 }
@@ -1631,3 +1664,12 @@ def test_market_dashboard_renders_safely_and_supports_index_sidebar():
     assert out["isIdxSh"] is True
     assert out["isIdxSzStock"] is False
     assert out["isIdxBj"] is True
+
+
+def test_market_workspace_ignores_stale_responses_and_syncs_index_sidebar_tab():
+    """A late response for an old range must not overwrite the newest one, and opening an index
+    from the dashboard must switch the sidebar list state to the index tab."""
+    out = _run_ui_case("market_request_guards")
+    assert out["tabs"] == {"sidebarTab": "index", "sidebarStateTab": "index"}
+    assert out["afterLatest"] == "1y"
+    assert out["afterStale"] == "1y"

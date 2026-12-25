@@ -24,8 +24,8 @@ from ashare_crawler.models.market_overview import (
     MarketCapitalFlowDaily,
     MarketMarginDaily,
 )
-from ashare_crawler.providers.base import UnsupportedProviderError
-from ashare_crawler.providers.eastmoney import EastmoneyProvider
+from ashare_crawler.providers.base import ProviderError, UnsupportedProviderError
+from ashare_crawler.providers.eastmoney import MARKET_MARGIN_MAX_LIMIT, EastmoneyProvider
 from ashare_crawler.providers.market_valuation import MarketValuationProvider
 from ashare_crawler.services.market_overview_service import MarketOverviewService
 from ashare_crawler.storage.duckdb_store import DuckDBStore
@@ -200,6 +200,52 @@ async def test_eastmoney_index_intraday_capital_flow_and_margin():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [0, -1, MARKET_MARGIN_MAX_LIMIT + 1])
+async def test_eastmoney_market_margin_rejects_out_of_range_limit(limit):
+    async with httpx.AsyncClient() as client:
+        provider = EastmoneyProvider(client=client, rate_per_sec=100.0)
+        with pytest.raises(ValueError, match=f"limit must be between 1 and {MARKET_MARGIN_MAX_LIMIT}"):
+            await provider.fetch_market_margin(limit=limit)
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_eastmoney_market_capital_flow_maps_single_leg_failure_to_provider_error():
+    sh_route = respx.get(
+        "https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get",
+        params__contains={"secid": "1.000001"},
+    ).mock(return_value=httpx.Response(502))
+    sz_route = respx.get(
+        "https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get",
+        params__contains={"secid": "0.399001"},
+    ).mock(return_value=httpx.Response(200, json={"data": {"klines": []}}))
+
+    async with httpx.AsyncClient() as client:
+        provider = EastmoneyProvider(client=client, rate_per_sec=100.0)
+        with pytest.raises(ProviderError, match=r"daily market capital flow failed \(SH: ") as exc_info:
+            await provider.fetch_market_capital_flow(limit=10)
+
+    # The other leg is still awaited instead of being abandoned, and the cause is chained.
+    assert sh_route.call_count == 1
+    assert sz_route.call_count == 1
+    assert isinstance(exc_info.value.__cause__, httpx.HTTPStatusError)
+
+
+@pytest.mark.asyncio
+async def test_eastmoney_market_capital_flow_does_not_wrap_unexpected_errors():
+    async with httpx.AsyncClient() as client:
+        provider = EastmoneyProvider(client=client, rate_per_sec=100.0)
+
+        async def _buggy_leg(secid, limit):
+            raise TypeError("bug")
+
+        provider._fetch_single_market_fflow_daily = _buggy_leg  # type: ignore[method-assign]
+
+        with pytest.raises(TypeError, match="bug"):
+            await provider.fetch_market_capital_flow(limit=10)
+
+
+@pytest.mark.asyncio
 @respx.mock
 async def test_market_valuation_provider_danjuan_and_csindex_fallback():
     respx.get("https://danjuanfunds.com/djapi/index_eva/pe_history/SH000300").mock(
@@ -258,6 +304,40 @@ async def test_market_valuation_provider_danjuan_and_csindex_fallback():
     assert items[-1].pb == 1.35
     assert items[-1].dividend_yield == 2.95
     assert items[-1].roe == 11.2
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_market_valuation_provider_accepts_bare_index_code_and_keeps_fraction_units():
+    """The summary row is matched with or without the exchange prefix, and `yeild`/`roe` are
+    always treated as decimal fractions (ROE of 1.05 means 105%, not 1.05%)."""
+    respx.get(url__startswith="https://danjuanfunds.com/djapi/index_eva/pe_history/").mock(
+        return_value=httpx.Response(200, json={"data": {"index_eva_pe_growths": [{"ts": "2026-12-25", "pe": 12.1}]}}),
+    )
+    respx.get(url__startswith="https://danjuanfunds.com/djapi/index_eva/pb_history/").mock(
+        return_value=httpx.Response(200, json={"data": {"index_eva_pb_growths": [{"ts": "2026-12-25", "pb": 1.35}]}}),
+    )
+    respx.get("https://danjuanfunds.com/djapi/index_eva/dj").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "data": {
+                    "items": [
+                        {"index_code": "399006", "ts": "2026-12-25", "pe": 25.4, "pb": 3.6, "yeild": 0.014, "roe": 0.1434},
+                        {"index_code": "000300", "ts": "2026-12-25", "pe": 13.1, "pb": 1.36, "yeild": 0.0283, "roe": 1.05},
+                    ]
+                }
+            },
+        )
+    )
+
+    async with httpx.AsyncClient() as client:
+        provider = MarketValuationProvider(client=client, rate_per_sec=100.0)
+        items = await provider.fetch_index_valuation("000300.SH")
+
+    assert len(items) == 1
+    assert items[0].dividend_yield == 2.83
+    assert items[0].roe == 105.0
 
 
 @pytest.mark.asyncio

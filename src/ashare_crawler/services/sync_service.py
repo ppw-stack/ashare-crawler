@@ -72,6 +72,18 @@ _RETRY_SUB_SYNC_ERRORS = (
 # or cancellation, propagates instead of being hidden behind a "failed" item count.
 _INTRADAY_SYNC_ERRORS = (ProviderError, TimeoutError, OSError, ValueError)
 
+# Failures that are expected while syncing one market index (upstream errors surfaced by the
+# router, timeouts, disk/Parquet/DuckDB errors, invalid data). Anything else, such as a
+# programming error or cancellation, propagates instead of being hidden behind a "failed" count.
+_MARKET_ITEM_SYNC_ERRORS = (
+    ProviderError,
+    TimeoutError,
+    OSError,
+    ValueError,
+    RuntimeError,
+    duckdb.Error,
+)
+
 
 def _realtime_quotes_to_daily_bars(quotes: Sequence[RealtimeQuote]) -> list[KlineBar]:
     """Convert active real-time quotes into same-day `1d` K-line bars (`qfq` and `none`).
@@ -2645,7 +2657,7 @@ class SyncService:
                         "index_kline", sym, period=period.value, adjust=AdjustType.NONE.value
                     )
                     completed += 1
-                except Exception as exc:
+                except _MARKET_ITEM_SYNC_ERRORS as exc:
                     failed += 1
                     errors.append(f"{sym}({period.value}): {exc}")
                     self.duckdb_store.record_sync_failure(
@@ -2894,7 +2906,7 @@ class SyncService:
                         self.duckdb_store.upsert_index_valuation, items
                     )
                 completed += 1
-            except Exception as exc:
+            except _MARKET_ITEM_SYNC_ERRORS as exc:
                 failed += 1
                 errors.append(f"{sym}: {exc}")
                 logger.warning(f"Failed index valuation sync for {sym}: {exc}")

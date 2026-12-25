@@ -165,16 +165,22 @@ class MarketValuationProvider(BaseProvider):
             for item in eva_items:
                 if not isinstance(item, dict):
                     continue
-                if str(item.get("index_code") or "").strip().upper() != dj_code:
+                # Danjuan identifies indices by the exchange-prefixed code (e.g. SH000300); the bare
+                # code is accepted too so a format change cannot silently drop dividend yield / ROE.
+                raw_index_code = str(item.get("index_code") or "").strip().upper()
+                if raw_index_code not in (dj_code, sym.code.upper()):
                     continue
                 snap_dt = _parse_ts_date(item.get("ts") or item.get("date")) or datetime.now(tz=_MARKET_TZ).date()
                 pe = _safe_float(item.get("pe"))
                 pb = _safe_float(item.get("pb"))
                 raw_div = _safe_float(item.get("yeild") if "yeild" in item else item.get("yield"))
                 raw_roe = _safe_float(item.get("roe"))
-                # Danjuan returns yield & roe as decimals (e.g. 0.0285) -> store as percentage (2.85)
-                div_pct = round(raw_div * 100.0, 2) if raw_div is not None and raw_div <= 1.0 else (round(raw_div, 2) if raw_div is not None else None)
-                roe_pct = round(raw_roe * 100.0, 2) if raw_roe is not None and raw_roe <= 1.0 else (round(raw_roe, 2) if raw_roe is not None else None)
+                # Danjuan's summary table returns `yeild` and `roe` as decimal fractions
+                # (e.g. SH000300: yeild=0.0283, roe=0.1038), so they are always converted to
+                # percent. No "<= 1.0 means fraction" heuristic: it would misread a value that is
+                # already in percent as a fraction and inflate it 100x.
+                div_pct = round(raw_div * 100.0, 2) if raw_div is not None else None
+                roe_pct = round(raw_roe * 100.0, 2) if raw_roe is not None else None
                 if pe is not None and pe > 0:
                     pe_map.setdefault(snap_dt, round(pe, 4))
                 if pb is not None and pb > 0:

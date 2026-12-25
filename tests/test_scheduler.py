@@ -271,3 +271,20 @@ async def test_intraday_sync_logs_expected_failures_with_traceback_and_reraises_
     sync_service.sync_intraday = AsyncMock(side_effect=RuntimeError("bug"))
     with pytest.raises(RuntimeError, match="bug"):
         await scheduler._run_intraday_sync()
+
+
+@pytest.mark.asyncio
+async def test_market_overview_syncs_log_expected_failures_and_reraise_unexpected() -> None:
+    scheduler, sync_service, _ = _make_scheduler()
+
+    sync_service.sync_market_overview = AsyncMock(side_effect=httpx.ConnectError("down"))
+    await scheduler._run_post_market_sync()
+    sync_service.sync_market_overview.assert_awaited_once()
+
+    sync_service.sync_market_indices_kline = AsyncMock(side_effect=ProviderError("All providers failed"))
+    await scheduler._run_weekly_sync()
+    sync_service.sync_market_indices_kline.assert_awaited_once()
+
+    sync_service.sync_market_overview = AsyncMock(side_effect=RuntimeError("bug"))
+    with pytest.raises(RuntimeError, match="bug"):
+        await scheduler._run_post_market_sync()

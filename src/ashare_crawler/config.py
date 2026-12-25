@@ -172,7 +172,8 @@ class Settings(BaseSettings):
 
         Returns:
             De-duplicated index symbols in configured order, or the built-in
-            ``DEFAULT_MARKET_INDICES`` symbols when the setting is empty.
+            ``DEFAULT_MARKET_INDICES`` symbols when the setting is empty or
+            contains no index tokens (only whitespace/separators).
 
         Raises:
             ValueError: If any configured token is not a valid market index symbol.

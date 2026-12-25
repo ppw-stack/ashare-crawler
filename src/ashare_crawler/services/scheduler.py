@@ -194,7 +194,7 @@ class SyncScheduler:
                     include_intraday=self.post_market_intraday_enabled,
                 )
             except (httpx.HTTPError, TimeoutError, OSError, ValueError) as exc:
-                logger.warning(f"Post-market market_overview sync failed: {exc}")
+                logger.exception(f"Post-market market_overview sync failed: {exc}")
 
     async def _sync_periodic_klines(self, period: KlinePeriod, label: str) -> None:
         stocks = self.duckdb_store.query_stocks(limit=10000)
@@ -225,7 +225,7 @@ class SyncScheduler:
                     incremental=True,
                 )
             except (ProviderError, httpx.HTTPError, TimeoutError, OSError, ValueError) as exc:
-                logger.warning(f"Scheduled {label} market index kline sync failed: {exc}")
+                logger.exception(f"Scheduled {label} market index kline sync failed: {exc}")
 
     async def _run_realtime_sync(
         self,

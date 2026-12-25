@@ -1885,7 +1885,8 @@
         valuationDetailMetric: 'pe_ttm',
         valuationDetailData: null,
         overview: null,
-        intradayFlow: null
+        intradayFlow: null,
+        requestSeq: 0
       }
     };
 
@@ -6056,6 +6057,8 @@
 
     function openIndexInKline(symbol, name, market) {
       state.sidebarTab = 'index';
+      // The sidebar footer and list state read `sidebarState.tab`; keep it in sync with the tab.
+      state.sidebarState.tab = 'index';
       state.currentSymbol = symbol;
       state.currentStockMeta = { symbol, name: name || symbol, market: market || '', isIndex: true };
       document.querySelectorAll('.sidebar-tab-btn').forEach(btn => {
@@ -6073,6 +6076,10 @@
 
     async function loadMarketWorkspace() {
       const m = state.market;
+      // Guard against stale responses: a slow earlier request must not overwrite the data of a
+      // later range/valuation-window switch.
+      m.requestSeq += 1;
+      const seq = m.requestSeq;
       try {
         const params = new URLSearchParams({
           range: m.range || '3m',
@@ -6081,6 +6088,7 @@
         const res = await fetch(`/api/market/overview?${params.toString()}`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
+        if (seq !== m.requestSeq) return;
         m.overview = data;
         const updEl = document.getElementById('market-updated-at');
         if (updEl) {
@@ -6094,12 +6102,14 @@
         } else {
           renderMarketCapitalFlow(data.latest_capital_flow, data.capital_flow_series || [], 'daily');
         }
+        if (seq !== m.requestSeq) return;
         renderMarketMargin(data.latest_margin, data.margin_series || []);
         renderMarketValuations(data.valuations || []);
         if (m.valuationDetailSymbol) {
           await openValuationDetail(m.valuationDetailSymbol);
         }
       } catch (err) {
+        if (seq !== state.market.requestSeq) return;
         showMarketToast(`加载大盘指标失败: ${err.message}`, 'error');
       }
     }

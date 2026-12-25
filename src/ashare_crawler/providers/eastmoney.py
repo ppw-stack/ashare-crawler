@@ -2,6 +2,7 @@
 
 import asyncio
 import random
+from collections.abc import Awaitable
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
@@ -61,6 +62,14 @@ _ADJUST_MAP = {
     AdjustType.QFQ: "1",
     AdjustType.HFQ: "2",
 }
+
+# Upper bound for ``fetch_market_margin(limit=...)`` trading days; larger values only add
+# meaningless pages (the upstream returns at most 200 rows per page).
+MARKET_MARGIN_MAX_LIMIT = 5000
+
+# Upstream failures expected from one SH/SZ capital-flow leg. Anything else is a programming
+# error and propagates unwrapped.
+_MARKET_FLOW_ERRORS = (httpx.HTTPError, ProviderError, ValueError, asyncio.TimeoutError)
 
 
 def _safe_float(val: Any, default: float | None = None) -> float | None:
@@ -742,11 +751,51 @@ class EastmoneyProvider(BaseProvider):
 
         return [bars_by_time[t] for t in sorted(bars_by_time.keys())]
 
+    async def _gather_market_flow_parts(
+        self,
+        what: str,
+        sh_coro: Awaitable[Any],
+        sz_coro: Awaitable[Any],
+    ) -> tuple[Any, Any]:
+        """Run the SH and SZ legs of a market capital-flow request and map failures to a domain error.
+
+        Both legs always run to completion, so a slow leg is never left running detached
+        after the other one fails. Per-request timeouts come from the shared HTTP client.
+
+        Raises:
+            ProviderError: Either leg fails with an expected upstream error (transport/HTTP
+                failure, timeout, rate limit, invalid payload). The message names the failing
+                market(s) and the first cause is chained.
+        """
+        results = await asyncio.gather(sh_coro, sz_coro, return_exceptions=True)
+        errors: list[str] = []
+        first_exc: Exception | None = None
+        for market, res in zip(("SH", "SZ"), results, strict=True):
+            if not isinstance(res, BaseException):
+                continue
+            if not isinstance(res, _MARKET_FLOW_ERRORS):
+                raise res
+            logger.warning("Eastmoney {} failed for {}: {!r}", what, market, res)
+            errors.append(f"{market}: {res}")
+            if first_exc is None:
+                first_exc = res
+        if errors:
+            raise ProviderError(f"Eastmoney {what} failed ({'; '.join(errors)})") from first_exc
+        return results[0], results[1]
+
     async def _fetch_single_market_fflow_daily(
         self,
         secid: str,
         limit: int,
     ) -> dict[date, tuple[float, float, float, float, float, float | None]]:
+        """Fetch one market's daily capital-flow klines.
+
+        Raises:
+            RateLimitError: The server responded with HTTP 429.
+            ProviderError: The response body is not a JSON object.
+            httpx.HTTPError: The request failed (including timeout) or returned a non-2xx status.
+            ValueError: The response body is not valid JSON.
+        """
         url = "https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get"
         params = {
             "lmt": max(1, min(limit, 500)),
@@ -783,8 +832,13 @@ class EastmoneyProvider(BaseProvider):
         end_date: date | None = None,
         limit: int = 120,
     ) -> list[MarketCapitalFlowDaily]:
-        """Fetch combined SH + SZ daily market capital flow from Eastmoney."""
-        sh_map, sz_map = await asyncio.gather(
+        """Fetch combined SH + SZ daily market capital flow from Eastmoney.
+
+        Raises:
+            ProviderError: The SH or SZ leg fails; the message names the failing market(s).
+        """
+        sh_map, sz_map = await self._gather_market_flow_parts(
+            "daily market capital flow",
             self._fetch_single_market_fflow_daily("1.000001", limit),
             self._fetch_single_market_fflow_daily("0.399001", limit),
         )
@@ -825,6 +879,14 @@ class EastmoneyProvider(BaseProvider):
         self,
         secid: str,
     ) -> dict[tuple[date, str], tuple[float, float, float, float, float]]:
+        """Fetch one market's 1-minute cumulative capital-flow klines.
+
+        Raises:
+            RateLimitError: The server responded with HTTP 429.
+            ProviderError: The response body is not a JSON object.
+            httpx.HTTPError: The request failed (including timeout) or returned a non-2xx status.
+            ValueError: The response body is not valid JSON.
+        """
         url = "https://push2.eastmoney.com/api/qt/stock/fflow/kline/get"
         params = {
             "lmt": "0",
@@ -860,8 +922,13 @@ class EastmoneyProvider(BaseProvider):
         return out
 
     async def fetch_market_capital_flow_intraday(self) -> list[MarketCapitalFlowIntraday]:
-        """Fetch current trading-day 1-minute cumulative SH + SZ market capital flows."""
-        sh_map, sz_map = await asyncio.gather(
+        """Fetch current trading-day 1-minute cumulative SH + SZ market capital flows.
+
+        Raises:
+            ProviderError: The SH or SZ leg fails; the message names the failing market(s).
+        """
+        sh_map, sz_map = await self._gather_market_flow_parts(
+            "intraday market capital flow",
             self._fetch_single_market_fflow_intraday("1.000001"),
             self._fetch_single_market_fflow_intraday("0.399001"),
         )
@@ -890,7 +957,16 @@ class EastmoneyProvider(BaseProvider):
         end_date: date | None = None,
         limit: int = 250,
     ) -> list[MarketMarginDaily]:
-        """Fetch daily SH + SZ margin trading & securities lending summary from Eastmoney Datacenter."""
+        """Fetch daily SH + SZ margin trading & securities lending summary from Eastmoney Datacenter.
+
+        Raises:
+            ValueError: ``limit`` is outside ``[1, MARKET_MARGIN_MAX_LIMIT]``.
+            RateLimitError: The server responded with HTTP 429.
+            ProviderError: The response body is not a JSON object.
+            httpx.HTTPError: The request failed (including timeout) or returned a non-2xx status.
+        """
+        if not 1 <= limit <= MARKET_MARGIN_MAX_LIMIT:
+            raise ValueError(f"limit must be between 1 and {MARKET_MARGIN_MAX_LIMIT}, got {limit}")
         url = "https://datacenter-web.eastmoney.com/api/data/v1/get"
         page = 1
         page_size = min(max(limit, 50), 200)
