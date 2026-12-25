@@ -1257,6 +1257,57 @@ async def test_ths_fetch_intraday_stock_and_boards():
                 await ths.fetch_intraday("600519.SZ")
 
 
+class _RecordingClient:
+    """Minimal ``AsyncHttpClient`` that records each request URL and delegates to a real client."""
+
+    def __init__(self, inner: httpx.AsyncClient) -> None:
+        self._inner = inner
+        self.urls: list[str] = []
+
+    async def get(self, url: str, **kwargs: object) -> httpx.Response:
+        self.urls.append(url)
+        response: httpx.Response = await self._inner.get(url, **kwargs)  # type: ignore[arg-type]
+        return response
+
+
+@pytest.mark.asyncio
+async def test_ths_board_intraday_uses_intraday_client_for_clid_resolution():
+    """Board intraday sends both the clid lookup and the last.js request through ``intraday_client``."""
+    detail_url = "https://q.10jqka.com.cn/gn/detail/code/309121/"
+    bars_url = "https://d.10jqka.com.cn/v4/time/bk_886071/last.js"
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get(detail_url).mock(
+            return_value=httpx.Response(
+                200,
+                content='<input type="hidden" id="clid" value="886071"/>'.encode("gbk"),
+            )
+        )
+        mock.get(bars_url).mock(
+            return_value=httpx.Response(
+                200,
+                text=(
+                    'quotebridge_v4_time_bk_886071_last({"bk_886071":{"name":"低空经济",'
+                    '"pre":"1000.000","date":"20261221",'
+                    '"data":"0930,1010.000,50000000,,500000"}})'
+                ),
+            )
+        )
+        direct = _RecordingClient(httpx.AsyncClient())
+        proxied = _RecordingClient(httpx.AsyncClient())
+        try:
+            ths = THSProvider(client=direct, rate_per_sec=100.0, intraday_client=proxied)
+
+            bars = await ths.fetch_intraday("ths_309121")
+
+            assert len(bars) == 1
+            # Neither the clid lookup nor the last.js request may fall back to the direct client.
+            assert direct.urls == []
+            assert proxied.urls == [detail_url, bars_url]
+        finally:
+            await direct._inner.aclose()
+            await proxied._inner.aclose()
+
+
 @pytest.mark.asyncio
 async def test_ths_retries_transient_gateway_and_transport_errors():
     payload = (
