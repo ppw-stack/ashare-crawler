@@ -19,6 +19,7 @@ from ashare_crawler.providers.cookie_store import (
 )
 from ashare_crawler.providers.eastmoney import EastmoneyProvider
 from ashare_crawler.providers.exchange import ExchangeProvider
+from ashare_crawler.providers.market_valuation import MarketValuationProvider
 from ashare_crawler.providers.proxy_pool import (
     ClashSubscriptionManager,
     ProxyPoolClient,
@@ -40,6 +41,7 @@ __all__ = [
     "EastmoneyProvider",
     "ExchangeProvider",
     "FailoverRouter",
+    "MarketValuationProvider",
     "ProviderCapabilities",
     "ProviderError",
     "ProxyPoolClient",

@@ -28,9 +28,11 @@ from ashare_crawler.models.market import (
     KlinePeriod,
     RealtimeQuote,
 )
+from ashare_crawler.models.market_overview import DEFAULT_MARKET_INDICES
 from ashare_crawler.models.symbol import (
     Symbol,
     is_board_code,
+    is_index_symbol,
     normalize_board_code,
     normalize_kline_symbol,
 )
@@ -49,6 +51,7 @@ from ashare_crawler.services.indicators import (
     build_indicator_rows_from_series,
     compute_indicators_from_series,
 )
+from ashare_crawler.services.market_overview_service import MarketOverviewService
 from ashare_crawler.storage.duckdb_store import DuckDBStore
 from ashare_crawler.storage.parquet_store import ParquetStore, cyq_bucket
 
@@ -112,7 +115,12 @@ def _realtime_quotes_to_daily_bars(quotes: Sequence[RealtimeQuote]) -> list[Klin
             pct_change = q.pct_change
             amplitude = None
 
-        for adj in (AdjustType.QFQ, AdjustType.NONE):
+        adjust_targets = (
+            (AdjustType.NONE,)
+            if is_index_symbol(q.symbol)
+            else (AdjustType.QFQ, AdjustType.NONE)
+        )
+        for adj in adjust_targets:
             bars.append(
                 KlineBar(
                     symbol=q.symbol,
@@ -2037,6 +2045,7 @@ class SyncService:
         self.duckdb_store.create_job(job_id, "retry_failed", len(pending))
 
         kline_groups: dict[tuple[str, str], list[str]] = {}
+        index_kline_groups: dict[str, list[str]] = {}
         bkline_groups: dict[str, list[str]] = {}
         bmem_codes: list[str] = []
         intraday_stocks: list[str] = []
@@ -2050,6 +2059,8 @@ class SyncService:
             adjust_val = str(row.get("adjust") or "")
             if jtype == "kline":
                 kline_groups.setdefault((period_val or KlinePeriod.DAILY.value, adjust_val or AdjustType.QFQ.value), []).append(target)
+            elif jtype == "index_kline":
+                index_kline_groups.setdefault(period_val or KlinePeriod.DAILY.value, []).append(target)
             elif jtype == "board_kline":
                 bkline_groups.setdefault(period_val or KlinePeriod.DAILY.value, []).append(target)
             elif jtype == "board_members":
@@ -2096,6 +2107,31 @@ class SyncService:
             total_completed += int(res.get("completed", 0))
             total_failed += int(res.get("failed", 0))
             sub_jobs[f"kline:{period_val}:{adjust_val}"] = res["job_id"]
+
+        for period_val, syms in index_kline_groups.items():
+            try:
+                period_enum = KlinePeriod(period_val)
+            except ValueError as exc:
+                logger.warning(
+                    "retry_failed: skipping invalid index_kline group period={} ({} items): {}",
+                    period_val,
+                    len(syms),
+                    exc,
+                )
+                continue
+            res = await self._run_retry_sub_job(
+                job_id,
+                f"index_kline:{period_val}",
+                len(syms),
+                self.sync_market_indices_kline,
+                symbols=syms,
+                periods=[period_enum],
+                incremental=True,
+                preferred_provider=preferred_provider,
+            )
+            total_completed += int(res.get("completed", 0))
+            total_failed += int(res.get("failed", 0))
+            sub_jobs[f"index_kline:{period_val}"] = res["job_id"]
 
         for period_val, codes in bkline_groups.items():
             try:
@@ -2533,3 +2569,435 @@ class SyncService:
                 target_count,
             )
             return {"job_id": None, "completed": 0, "failed": target_count}
+
+    def _default_index_symbols(self) -> list[str]:
+        if hasattr(self.duckdb_store, "query_market_indices"):
+            rows = self.duckdb_store.query_market_indices(enabled_only=True)
+            if rows:
+                return [str(r["symbol"]) for r in rows]
+        return [idx.symbol for idx in DEFAULT_MARKET_INDICES]
+
+    async def sync_market_indices_kline(
+        self,
+        symbols: list[str] | None = None,
+        periods: list[KlinePeriod] | None = None,
+        start_date: date | None = None,
+        end_date: date | None = None,
+        incremental: bool = True,
+        preferred_provider: str | None = None,
+    ) -> dict[str, Any]:
+        """Sync unadjusted (`none`) daily/weekly/monthly K-lines and indicators for market indices."""
+        raw_targets = symbols if symbols else self._default_index_symbols()
+        targets: list[str] = []
+        for s in raw_targets:
+            norm = Symbol.from_any(s).standard
+            if not is_index_symbol(norm):
+                raise ValueError(f"Invalid market index symbol: {s!r}")
+            if norm not in targets:
+                targets.append(norm)
+
+        target_periods = periods or [KlinePeriod.DAILY]
+        end_dt = end_date or date.today()
+        default_start = start_date or (end_dt - timedelta(days=365 * 3))
+        tasks_spec: list[tuple[str, KlinePeriod]] = [
+            (sym, period) for sym in targets for period in target_periods
+        ]
+
+        job_id = f"idxk-{uuid.uuid4().hex[:8]}"
+        self.duckdb_store.create_job(job_id, "index_kline", len(tasks_spec))
+
+        sem = asyncio.Semaphore(self.max_concurrency)
+        completed = 0
+        failed = 0
+        bars_written = 0
+        errors: list[str] = []
+        updated_targets: set[tuple[str, KlinePeriod, AdjustType]] = set()
+        latest_bars: list[KlineBar] = []
+
+        async def _sync_one(sym: str, period: KlinePeriod) -> None:
+            nonlocal completed, failed, bars_written
+            async with sem:
+                eff_start = default_start
+                if incremental and start_date is None:
+                    ckpt = self.duckdb_store.get_checkpoint(sym, period, AdjustType.NONE)
+                    if ckpt is not None:
+                        overlap_days = 7 if period == KlinePeriod.DAILY else 35
+                        eff_start = max(default_start, ckpt - timedelta(days=overlap_days))
+                try:
+                    bars = await self.router.execute(
+                        "kline",
+                        lambda p: p.fetch_kline(sym, period, eff_start, end_dt, AdjustType.NONE),
+                        preferred_provider=preferred_provider,
+                        load_balance=(preferred_provider is None),
+                    )
+                    if bars:
+                        bars_written += await asyncio.to_thread(self.parquet_store.save_klines, bars)
+                        max_dt = max(b.trade_date for b in bars)
+                        self.duckdb_store.update_checkpoint(sym, period, AdjustType.NONE, max_dt)
+                        updated_targets.add((sym, period, AdjustType.NONE))
+                        if period == KlinePeriod.DAILY:
+                            latest_bars.extend(bars[-2:])
+                    self.duckdb_store.clear_sync_failure(
+                        "index_kline", sym, period=period.value, adjust=AdjustType.NONE.value
+                    )
+                    completed += 1
+                except Exception as exc:
+                    failed += 1
+                    errors.append(f"{sym}({period.value}): {exc}")
+                    self.duckdb_store.record_sync_failure(
+                        "index_kline",
+                        sym,
+                        str(exc),
+                        period=period.value,
+                        adjust=AdjustType.NONE.value,
+                    )
+                    logger.warning(f"Failed index kline sync for {sym} {period.value}: {exc}")
+
+        await asyncio.gather(*(_sync_one(sym, period) for sym, period in tasks_spec))
+
+        if latest_bars and hasattr(self.duckdb_store, "upsert_stock_latest_klines"):
+            await asyncio.to_thread(self.duckdb_store.upsert_stock_latest_klines, latest_bars)
+        if bars_written > 0:
+            await asyncio.to_thread(self.duckdb_store.refresh_views)
+
+        indicator_rows = 0
+        if (
+            updated_targets
+            and hasattr(self.parquet_store, "save_indicators")
+            and hasattr(self.parquet_store, "kline_files")
+        ):
+            try:
+                indicator_rows = await asyncio.to_thread(
+                    self._compute_and_store_indicators_for_targets,
+                    updated_targets,
+                )
+                if indicator_rows > 0:
+                    await asyncio.to_thread(self.duckdb_store.refresh_views)
+            except (OSError, ValueError, RuntimeError) as exc:
+                logger.warning(f"Post-index-kline indicator calculation failed: {exc}")
+
+        status = "completed" if failed == 0 else ("partial" if completed > 0 else "failed")
+        msg = f"bars={bars_written}, indicators={indicator_rows}, ok={completed}, failed={failed}"
+        if errors:
+            msg += f" | {'; '.join(errors[:3])}"
+        self.duckdb_store.update_job(
+            job_id,
+            status=status,
+            completed_items=completed,
+            failed_items=failed,
+            message=msg,
+            finished=True,
+        )
+        return {
+            "job_id": job_id,
+            "status": status,
+            "indices_processed": len(targets),
+            "bars_written": bars_written,
+            "indicator_rows": indicator_rows,
+            "completed": completed,
+            "failed": failed,
+        }
+
+    async def sync_market_indices_realtime(
+        self,
+        symbols: list[str] | None = None,
+        preferred_provider: str | None = None,
+    ) -> dict[str, object]:
+        """Sync live quotes and same-day unadjusted daily K-lines for tracked market indices."""
+        targets = symbols if symbols else self._default_index_symbols()
+        return await self.sync_realtime(symbols=targets, preferred_provider=preferred_provider)
+
+    async def sync_market_indices_intraday(
+        self,
+        symbols: list[str] | None = None,
+        preferred_provider: str | None = None,
+    ) -> dict[str, Any]:
+        """Sync 1-minute intraday time-sharing bars for tracked market indices."""
+        targets = symbols if symbols else self._default_index_symbols()
+        return await self.sync_intraday(
+            symbols=targets,
+            include_stocks=False,
+            include_boards=False,
+            preferred_provider=preferred_provider,
+        )
+
+    async def sync_market_breadth(
+        self,
+        *,
+        mode: str = "auto",
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> dict[str, Any]:
+        """Compute and persist daily/live market breadth from local DuckDB/Parquet data."""
+        job_id = f"breadth-{uuid.uuid4().hex[:8]}"
+        self.duckdb_store.create_job(job_id, "market_breadth", 1)
+        svc = MarketOverviewService(self.duckdb_store)
+        try:
+            written_days = 0
+            if mode in ("history", "auto"):
+                hist = await asyncio.to_thread(
+                    svc.compute_historical_breadth,
+                    start_date=start_date,
+                    end_date=end_date,
+                    persist=True,
+                )
+                written_days += len(hist)
+            rt_item = None
+            if mode in ("realtime", "auto"):
+                rt_item = await asyncio.to_thread(svc.compute_realtime_breadth, persist=True)
+                if rt_item is not None:
+                    written_days = max(written_days, 1)
+            msg = f"mode={mode}, days={written_days}"
+            if rt_item is not None:
+                msg += f", latest={rt_item.trade_date.isoformat()}({rt_item.up_count}↑/{rt_item.down_count}↓)"
+            self.duckdb_store.update_job(
+                job_id,
+                status="completed",
+                completed_items=1,
+                message=msg,
+                finished=True,
+            )
+            return {
+                "job_id": job_id,
+                "status": "completed",
+                "mode": mode,
+                "days_written": written_days,
+                "latest_trade_date": rt_item.trade_date.isoformat() if rt_item else None,
+            }
+        except Exception as exc:
+            self.duckdb_store.update_job(
+                job_id,
+                status="failed",
+                failed_items=1,
+                message=str(exc),
+                finished=True,
+            )
+            raise
+
+    async def sync_market_capital_flow(
+        self,
+        *,
+        start_date: date | None = None,
+        end_date: date | None = None,
+        limit: int = 120,
+        preferred_provider: str | None = None,
+    ) -> dict[str, Any]:
+        """Fetch and persist daily SH+SZ broad market capital flow."""
+        job_id = f"mflow-{uuid.uuid4().hex[:8]}"
+        self.duckdb_store.create_job(job_id, "market_capital_flow", 1)
+        try:
+            items = await self.router.execute(
+                "market_capital_flow",
+                lambda p: p.fetch_market_capital_flow(
+                    start_date=start_date,
+                    end_date=end_date,
+                    limit=limit,
+                ),
+                preferred_provider=preferred_provider,
+            )
+            written = await asyncio.to_thread(self.duckdb_store.upsert_market_capital_flow, items)
+            self.duckdb_store.update_job(
+                job_id,
+                status="completed",
+                completed_items=1,
+                message=f"days={written}",
+                finished=True,
+            )
+            return {"job_id": job_id, "status": "completed", "days_written": written}
+        except Exception as exc:
+            self.duckdb_store.update_job(
+                job_id,
+                status="failed",
+                failed_items=1,
+                message=str(exc),
+                finished=True,
+            )
+            raise
+
+    async def sync_market_margin(
+        self,
+        *,
+        start_date: date | None = None,
+        end_date: date | None = None,
+        limit: int = 250,
+        preferred_provider: str | None = None,
+    ) -> dict[str, Any]:
+        """Fetch and persist daily SH+SZ margin trading & securities lending balances."""
+        job_id = f"mmargin-{uuid.uuid4().hex[:8]}"
+        self.duckdb_store.create_job(job_id, "market_margin", 1)
+        try:
+            items = await self.router.execute(
+                "market_margin",
+                lambda p: p.fetch_market_margin(
+                    start_date=start_date,
+                    end_date=end_date,
+                    limit=limit,
+                ),
+                preferred_provider=preferred_provider,
+            )
+            written = await asyncio.to_thread(self.duckdb_store.upsert_market_margin, items)
+            self.duckdb_store.update_job(
+                job_id,
+                status="completed",
+                completed_items=1,
+                message=f"days={written}",
+                finished=True,
+            )
+            return {"job_id": job_id, "status": "completed", "days_written": written}
+        except Exception as exc:
+            self.duckdb_store.update_job(
+                job_id,
+                status="failed",
+                failed_items=1,
+                message=str(exc),
+                finished=True,
+            )
+            raise
+
+    async def sync_index_valuation(
+        self,
+        *,
+        symbols: list[str] | None = None,
+        start_date: date | None = None,
+        end_date: date | None = None,
+        preferred_provider: str | None = None,
+    ) -> dict[str, Any]:
+        """Fetch and persist daily PE-TTM, PB, dividend yield, and ROE for market indices."""
+        targets = symbols if symbols else self._default_index_symbols()
+        job_id = f"idxval-{uuid.uuid4().hex[:8]}"
+        self.duckdb_store.create_job(job_id, "index_valuation", len(targets))
+        completed = 0
+        failed = 0
+        rows_written = 0
+        errors: list[str] = []
+
+        for sym in targets:
+            async def _fetch_val(provider: BaseProvider, target_sym: str = sym) -> Any:
+                return await provider.fetch_index_valuation(
+                    target_sym,
+                    start_date=start_date,
+                    end_date=end_date,
+                )
+
+            try:
+                items = await self.router.execute(
+                    "index_valuation",
+                    _fetch_val,
+                    preferred_provider=preferred_provider,
+                )
+                if items:
+                    rows_written += await asyncio.to_thread(
+                        self.duckdb_store.upsert_index_valuation, items
+                    )
+                completed += 1
+            except Exception as exc:
+                failed += 1
+                errors.append(f"{sym}: {exc}")
+                logger.warning(f"Failed index valuation sync for {sym}: {exc}")
+
+        status = "completed" if failed == 0 else ("partial" if completed > 0 else "failed")
+        msg = f"rows={rows_written}, ok={completed}, failed={failed}"
+        if errors:
+            msg += f" | {'; '.join(errors[:3])}"
+        self.duckdb_store.update_job(
+            job_id,
+            status=status,
+            completed_items=completed,
+            failed_items=failed,
+            message=msg,
+            finished=True,
+        )
+        return {
+            "job_id": job_id,
+            "status": status,
+            "rows_written": rows_written,
+            "completed": completed,
+            "failed": failed,
+        }
+
+    async def sync_market_overview(
+        self,
+        *,
+        symbols: list[str] | None = None,
+        include_intraday: bool = False,
+        preferred_provider: str | None = None,
+    ) -> dict[str, Any]:
+        """Run all broad-market sync sub-tasks with fault isolation."""
+        job_id = f"mkt-{uuid.uuid4().hex[:8]}"
+        steps = [
+            "index_realtime",
+            "index_kline",
+            *(["index_intraday"] if include_intraday else []),
+            "market_breadth",
+            "market_capital_flow",
+            "market_margin",
+            "index_valuation",
+        ]
+        self.duckdb_store.create_job(job_id, "market_overview", len(steps))
+        results: dict[str, Any] = {}
+        completed = 0
+        failed = 0
+        errors: list[str] = []
+
+        async def _run_step(name: str, coro: Any) -> None:
+            nonlocal completed, failed
+            try:
+                results[name] = await coro
+                completed += 1
+            except Exception as exc:
+                failed += 1
+                errors.append(f"{name}: {exc}")
+                results[name] = {"status": "failed", "error": str(exc)}
+                logger.warning(f"market_overview step {name} failed: {exc}")
+
+        await _run_step(
+            "index_realtime",
+            self.sync_market_indices_realtime(symbols=symbols, preferred_provider=preferred_provider),
+        )
+        await _run_step(
+            "index_kline",
+            self.sync_market_indices_kline(
+                symbols=symbols,
+                periods=[KlinePeriod.DAILY],
+                incremental=True,
+                preferred_provider=preferred_provider,
+            ),
+        )
+        if include_intraday:
+            await _run_step(
+                "index_intraday",
+                self.sync_market_indices_intraday(symbols=symbols, preferred_provider=preferred_provider),
+            )
+        await _run_step("market_breadth", self.sync_market_breadth(mode="auto"))
+        await _run_step(
+            "market_capital_flow",
+            self.sync_market_capital_flow(preferred_provider=preferred_provider),
+        )
+        await _run_step(
+            "market_margin",
+            self.sync_market_margin(preferred_provider=preferred_provider),
+        )
+        await _run_step(
+            "index_valuation",
+            self.sync_index_valuation(symbols=symbols),
+        )
+
+        status = "completed" if failed == 0 else ("partial" if completed > 0 else "failed")
+        msg = f"ok={completed}/{len(steps)}, failed={failed}"
+        if errors:
+            msg += f" | {'; '.join(errors[:3])}"
+        self.duckdb_store.update_job(
+            job_id,
+            status=status,
+            completed_items=completed,
+            failed_items=failed,
+            message=msg,
+            finished=True,
+        )
+        return {
+            "job_id": job_id,
+            "status": status,
+            "completed": completed,
+            "failed": failed,
+            "steps": results,
+        }

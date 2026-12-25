@@ -7,6 +7,8 @@ from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from ashare_crawler.models.market import ALL_ADJUST_TYPES, AdjustType
+from ashare_crawler.models.market_overview import DEFAULT_MARKET_INDICES
+from ashare_crawler.models.symbol import Symbol, is_index_symbol
 
 ALL_PROXY_PROVIDERS: tuple[str, ...] = (
     "eastmoney",
@@ -14,6 +16,7 @@ ALL_PROXY_PROVIDERS: tuple[str, ...] = (
     "xueqiu",
     "ths",
     "exchange",
+    "market_valuation",
 )
 PROXY_SCOPES: tuple[str, ...] = ("auction", "intraday")
 _DEFAULT_CLASH_EXCLUDE_FILTER = (
@@ -69,6 +72,8 @@ class Settings(BaseSettings):
     ths_cookie_file: Path | None = None
 
     scheduler_enabled: bool = True
+    market_sync_enabled: bool = True
+    market_indices: str = ""
     post_market_intraday_enabled: bool = True
     realtime_sync_enabled: bool = True
     realtime_sync_cron: str = "*/5 9-11,13-15 * * mon-fri"
@@ -161,6 +166,23 @@ class Settings(BaseSettings):
             if adj not in result:
                 result.append(adj)
         return result or list(ALL_ADJUST_TYPES)
+
+    def parsed_market_indices(self) -> list[str]:
+        """Parse configured market index symbols, falling back to DEFAULT_MARKET_INDICES."""
+        raw = (self.market_indices or "").strip()
+        if not raw:
+            return [idx.symbol for idx in DEFAULT_MARKET_INDICES]
+        result: list[str] = []
+        for token in raw.replace("\n", ",").split(","):
+            item = token.strip()
+            if not item:
+                continue
+            sym = Symbol.from_any(item).standard
+            if not is_index_symbol(sym):
+                raise ValueError(f"invalid index symbol in market_indices: {item!r}")
+            if sym not in result:
+                result.append(sym)
+        return result or [idx.symbol for idx in DEFAULT_MARKET_INDICES]
 
     def ensure_dirs(self) -> None:
         """Create required data and parquet directories."""

@@ -21,6 +21,12 @@ from ashare_crawler.models.market import (
     RealtimeQuote,
     StockInfo,
 )
+from ashare_crawler.models.market_overview import (
+    IndexValuationDaily,
+    MarketCapitalFlowDaily,
+    MarketCapitalFlowIntraday,
+    MarketMarginDaily,
+)
 
 
 class ProviderError(Exception):
@@ -52,6 +58,9 @@ class ProviderCapabilities:
     board_kline: bool = False
     intraday: bool = False
     auction: bool = False
+    market_capital_flow: bool = False
+    market_margin: bool = False
+    index_valuation: bool = False
 
 
 class TokenBucketRateLimiter:
@@ -181,6 +190,39 @@ class BaseProvider:
             NotImplementedError: The provider does not support auction data.
         """
         raise NotImplementedError(f"{self.name} does not support fetch_auction")
+
+    async def fetch_market_capital_flow(
+        self,
+        start_date: date | None = None,
+        end_date: date | None = None,
+        limit: int = 120,
+    ) -> list[MarketCapitalFlowDaily]:
+        """Fetch daily broad-market main & tiered capital flow records."""
+        raise NotImplementedError(f"{self.name} does not support fetch_market_capital_flow")
+
+    async def fetch_market_capital_flow_intraday(self) -> list[MarketCapitalFlowIntraday]:
+        """Fetch current trading-day 1-minute cumulative market capital flow records."""
+        raise NotImplementedError(
+            f"{self.name} does not support fetch_market_capital_flow_intraday"
+        )
+
+    async def fetch_market_margin(
+        self,
+        start_date: date | None = None,
+        end_date: date | None = None,
+        limit: int = 250,
+    ) -> list[MarketMarginDaily]:
+        """Fetch daily SH+SZ margin trading & securities lending summary records."""
+        raise NotImplementedError(f"{self.name} does not support fetch_market_margin")
+
+    async def fetch_index_valuation(
+        self,
+        symbol: str,
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> list[IndexValuationDaily]:
+        """Fetch daily PE-TTM, PB, dividend yield, and ROE records for a market index."""
+        raise NotImplementedError(f"{self.name} does not support fetch_index_valuation")
 
 
 def resample_daily_bars(bars: list[KlineBar], period: KlinePeriod) -> list[KlineBar]:

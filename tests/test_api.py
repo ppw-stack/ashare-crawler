@@ -121,7 +121,15 @@ def test_api_endpoints_and_kline_ma(tmp_path):
             r_prov = client.get("/api/providers/status")
             assert r_prov.status_code == 200
             names = {p["name"] for p in r_prov.json()["providers"]}
-            assert names == {"eastmoney", "tencent", "xueqiu", "ths", "baostock", "exchange"}
+            assert names == {
+                "eastmoney",
+                "tencent",
+                "xueqiu",
+                "ths",
+                "baostock",
+                "exchange",
+                "market_valuation",
+            }
 
             r_kline = client.get("/api/kline?symbol=000001.SZ&period=1w&adjust=qfq&ma=2,5")
             assert r_kline.status_code == 200
