@@ -1643,16 +1643,36 @@ class SyncService:
         sem = asyncio.Semaphore(self.max_concurrency)
         completed = 0
         failed = 0
+        skipped_up_to_date = 0
         bars_written = 0
         errors: list[str] = []
+        now_sh = datetime.now(timezone(timedelta(hours=8)))
+        market_closed_for_end = end_dt < now_sh.date() or (
+            end_dt == now_sh.date() and (now_sh.weekday() >= 5 or now_sh.hour >= 15)
+        )
 
         async def _sync_one(code: str, period: KlinePeriod) -> None:
-            nonlocal completed, failed, bars_written
+            nonlocal completed, failed, skipped_up_to_date, bars_written
             async with sem:
                 eff_start = default_start
                 if incremental and start_date is None:
                     ckpt = self.duckdb_store.get_checkpoint(code, period, AdjustType.NONE)
                     if ckpt is not None:
+                        if ckpt >= end_dt and market_closed_for_end:
+                            self.duckdb_store.clear_sync_failure("board_kline", code, period=period.value)
+                            skipped_up_to_date += 1
+                            completed += 1
+                            if (completed + failed) % 30 == 0:
+                                self.duckdb_store.update_job(
+                                    job_id,
+                                    completed_items=completed,
+                                    failed_items=failed,
+                                    message=(
+                                        f"progress: bars={bars_written}, ok={completed}, "
+                                        f"skipped={skipped_up_to_date}, failed={failed}"
+                                    ),
+                                )
+                            return
                         overlap_days = 7 if period == KlinePeriod.DAILY else 35
                         eff_start = max(default_start, ckpt - timedelta(days=overlap_days))
 
@@ -1682,14 +1702,18 @@ class SyncService:
                         job_id,
                         completed_items=completed,
                         failed_items=failed,
-                        message=f"progress: bars={bars_written}, ok={completed}, failed={failed}",
+                        message=(
+                            f"progress: bars={bars_written}, ok={completed}, "
+                            f"skipped={skipped_up_to_date}, failed={failed}"
+                        ),
                     )
 
         await asyncio.gather(*(_sync_one(code, period) for code, period in tasks_spec))
-        self.duckdb_store.refresh_views()
+        if bars_written > 0:
+            self.duckdb_store.refresh_views()
 
         status = "completed" if failed == 0 else ("partial" if completed > 0 else "failed")
-        msg = f"bars={bars_written}, ok={completed}, failed={failed}"
+        msg = f"bars={bars_written}, ok={completed}, skipped={skipped_up_to_date}, failed={failed}"
         if errors:
             msg += f" | {'; '.join(errors[:3])}"
         self.duckdb_store.update_job(
@@ -1706,6 +1730,7 @@ class SyncService:
             "boards_processed": len(targets),
             "bars_written": bars_written,
             "completed": completed,
+            "skipped": skipped_up_to_date,
             "failed": failed,
         }
 

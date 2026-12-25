@@ -2,8 +2,11 @@
 
 import asyncio
 import json
+import os
 import re
+import threading
 from datetime import date, datetime
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -240,6 +243,7 @@ class THSProvider(BaseProvider):
         max_retries: int = _DEFAULT_MAX_RETRIES,
         retry_backoff: float = _DEFAULT_RETRY_BACKOFF,
         intraday_client: AsyncHttpClient | None = None,
+        clid_cache_path: Path | None = None,
     ) -> None:
         super().__init__(client=client, rate_per_sec=rate_per_sec)
         self._cookie_store = cookie_store
@@ -247,7 +251,48 @@ class THSProvider(BaseProvider):
         self._intraday_client = intraday_client
         self.max_retries = max(0, max_retries)
         self.retry_backoff = max(0.0, retry_backoff)
-        self._clid_cache: dict[str, str] = {}
+        self._clid_cache_path = clid_cache_path
+        self._clid_cache_lock = threading.Lock()
+        self._clid_cache: dict[str, str] = self._load_clid_cache()
+
+    def _load_clid_cache(self) -> dict[str, str]:
+        """Load persisted concept-code -> 88xxxx clid mappings from disk if available."""
+        path = self._clid_cache_path
+        if path is None or not path.exists():
+            return {}
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            logger.warning("Failed to load THS clid cache from {}: {}", path, exc)
+            return {}
+        if not isinstance(raw, dict):
+            return {}
+        loaded = {
+            str(k).strip(): str(v).strip()
+            for k, v in raw.items()
+            if isinstance(k, str) and isinstance(v, str) and k.strip() and v.strip()
+        }
+        if loaded:
+            logger.info("Loaded {} THS concept clid mappings from {}", len(loaded), path)
+        return loaded
+
+    def _save_clid_cache(self) -> None:
+        """Atomically persist the in-memory clid cache to disk when a cache path is configured."""
+        path = self._clid_cache_path
+        if path is None:
+            return
+        with self._clid_cache_lock:
+            snapshot = dict(self._clid_cache)
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                tmp_path = path.with_suffix(f"{path.suffix}.tmp")
+                tmp_path.write_text(
+                    json.dumps(snapshot, ensure_ascii=False, sort_keys=True),
+                    encoding="utf-8",
+                )
+                os.replace(tmp_path, path)
+            except OSError as exc:
+                logger.warning("Failed to persist THS clid cache to {}: {}", path, exc)
 
     @property
     def cookie(self) -> str | None:
@@ -513,6 +558,7 @@ class THSProvider(BaseProvider):
             raise ProviderError(f"Could not resolve THS index code (clid) for concept {raw_code}")
         clid = match.group(1)
         self._clid_cache[raw_code] = clid
+        self._save_clid_cache()
         return clid
 
     async def _fetch_kline_js(self, clid: str, period_code: str, suffix: str) -> dict[str, Any] | None:

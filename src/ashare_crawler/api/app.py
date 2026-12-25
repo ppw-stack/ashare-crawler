@@ -218,6 +218,7 @@ def build_container(settings: Settings) -> AppContainer:
                 and ("intraday" in proxy_providers or "ths" in proxy_providers)
                 else None
             ),
+            clid_cache_path=settings.data_dir / "ths_clid_cache.json",
         ),
         "baostock": BaoStockProvider(
             client=client,
