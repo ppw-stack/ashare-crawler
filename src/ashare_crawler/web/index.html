@@ -4682,17 +4682,20 @@
         tbody.innerHTML = '<tr><td colspan="8" class="py-8 text-center text-on-surface-variant">暂无交易流水</td></tr>';
         return;
       }
-      tbody.innerHTML = items.map(t => `
+      tbody.innerHTML = items.map(t => {
+        const noteTitle = escapeHtml(t.note || t.strategy_tag || '');
+        return `
         <tr class="hover:bg-surface-container-low/40">
           <td class="py-2.5 px-4">${tradeTypeBadge(t.trade_type)}</td>
-          <td class="py-2.5 px-3 font-mono text-on-surface-variant tabular-nums">${t.trade_date}</td>
-          <td class="py-2.5 px-3 font-medium text-on-surface">${t.stock_name || '--'} <span class="text-[11px] font-mono text-on-surface-variant">${t.symbol || ''}</span></td>
+          <td class="py-2.5 px-3 font-mono text-on-surface-variant tabular-nums">${escapeHtml(t.trade_date)}</td>
+          <td class="py-2.5 px-3 font-medium text-on-surface">${escapeHtml(t.stock_name || '--')} <span class="text-[11px] font-mono text-on-surface-variant">${escapeHtml(t.symbol || '')}</span></td>
           <td class="py-2.5 px-3 text-right font-mono tabular-nums">${fmtNum(t.price)}</td>
           <td class="py-2.5 px-3 text-right font-mono tabular-nums">${t.quantity ? fmtInt(t.quantity) : '--'}</td>
           <td class="py-2.5 px-3 text-right font-mono tabular-nums text-on-surface-variant">${fmtNum(t.fee)}</td>
           <td class="py-2.5 px-3 text-right font-mono tabular-nums font-semibold ${t.realized_pnl !== null ? pnlColorCls(t.realized_pnl) : 'text-on-surface-variant'}">${t.realized_pnl !== null ? fmtMoney(t.realized_pnl, true) : '--'}</td>
-          <td class="py-2.5 px-4 text-on-surface-variant truncate max-w-[180px]" title="${(t.note || t.strategy_tag || '').replace(/"/g, '&quot;')}">${t.strategy_tag ? `<span class="px-1.5 py-0.5 rounded bg-surface-container-low text-[10px] mr-1">${t.strategy_tag}</span>` : ''}${t.note || ''}</td>
-        </tr>`).join('');
+          <td class="py-2.5 px-4 text-on-surface-variant truncate max-w-[180px]" title="${noteTitle}">${t.strategy_tag ? `<span class="px-1.5 py-0.5 rounded bg-surface-container-low text-[10px] mr-1">${escapeHtml(t.strategy_tag)}</span>` : ''}${escapeHtml(t.note || '')}</td>
+        </tr>`;
+      }).join('');
     }
 
     function setPortfolioAllocMode(mode) {
@@ -5189,7 +5192,7 @@
         if (tagSel && data.strategy_tags) {
           const prevVal = tagSel.value;
           tagSel.innerHTML = '<option value="all">全部策略标签</option>' +
-            data.strategy_tags.map(t => `<option value="${t}">${t}</option>`).join('');
+            data.strategy_tags.map(t => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join('');
           tagSel.value = data.strategy_tags.includes(prevVal) ? prevVal : 'all';
         }
 
@@ -5206,13 +5209,15 @@
         if (!state.portfolio.drawerItems.length) {
           tbody.innerHTML = '<tr><td colspan="9" class="py-10 text-center text-on-surface-variant">暂无匹配的交易记录</td></tr>';
         } else {
-          tbody.innerHTML = state.portfolio.drawerItems.map(t => `
+          tbody.innerHTML = state.portfolio.drawerItems.map(t => {
+            const noteTitle = escapeHtml(t.note || t.strategy_tag || '');
+            return `
             <tr class="hover:bg-surface-container-low/40">
               <td class="py-2.5 px-4">${tradeTypeBadge(t.trade_type)}</td>
-              <td class="py-2.5 px-2.5 font-mono text-on-surface-variant tabular-nums whitespace-nowrap">${t.trade_date}</td>
+              <td class="py-2.5 px-2.5 font-mono text-on-surface-variant tabular-nums whitespace-nowrap">${escapeHtml(t.trade_date)}</td>
               <td class="py-2.5 px-2.5">
-                <div class="font-medium text-on-surface">${t.stock_name || '--'}</div>
-                <div class="text-[11px] font-mono text-on-surface-variant">${t.symbol || ''}</div>
+                <div class="font-medium text-on-surface">${escapeHtml(t.stock_name || '--')}</div>
+                <div class="text-[11px] font-mono text-on-surface-variant">${escapeHtml(t.symbol || '')}</div>
               </td>
               <td class="py-2.5 px-2.5 text-right font-mono tabular-nums">${fmtNum(t.price)}</td>
               <td class="py-2.5 px-2.5 text-right font-mono tabular-nums">${t.quantity ? fmtInt(t.quantity) : '--'}</td>
@@ -5221,12 +5226,13 @@
                 <div class="text-[10px] text-on-surface-variant">费 ${fmtNum(t.fee)}</div>
               </td>
               <td class="py-2.5 px-2.5 text-right font-mono tabular-nums font-semibold ${t.realized_pnl !== null ? pnlColorCls(t.realized_pnl) : 'text-on-surface-variant'}">${t.realized_pnl !== null ? fmtMoney(t.realized_pnl, true) : '--'}</td>
-              <td class="py-2.5 px-2.5 text-on-surface-variant max-w-[140px] truncate" title="${(t.note || t.strategy_tag || '').replace(/"/g, '&quot;')}">${t.strategy_tag ? `<span class="px-1.5 py-0.5 rounded bg-surface-container-low text-[10px] mr-1">${t.strategy_tag}</span>` : ''}${t.note || ''}</td>
+              <td class="py-2.5 px-2.5 text-on-surface-variant max-w-[140px] truncate" title="${noteTitle}">${t.strategy_tag ? `<span class="px-1.5 py-0.5 rounded bg-surface-container-low text-[10px] mr-1">${escapeHtml(t.strategy_tag)}</span>` : ''}${escapeHtml(t.note || '')}</td>
               <td class="py-2.5 px-3 text-right whitespace-nowrap">
                 <button type="button" onclick="editTradeFromDrawer(${t.id})" title="编辑" class="p-1 rounded hover:bg-surface-container-low text-on-surface-variant hover:text-primary"><span class="material-symbols-outlined text-[16px]">edit</span></button>
                 <button type="button" onclick="deleteTradeRecord(${t.id})" title="删除" class="p-1 rounded hover:bg-up-bg text-on-surface-variant hover:text-up"><span class="material-symbols-outlined text-[16px]">delete</span></button>
               </td>
-            </tr>`).join('');
+            </tr>`;
+          }).join('');
         }
 
         const startIdx = data.total ? offset + 1 : 0;

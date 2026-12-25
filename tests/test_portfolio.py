@@ -2,6 +2,7 @@
 
 from datetime import date
 
+import pytest
 from fastapi.testclient import TestClient
 
 from ashare_crawler.api.app import build_container, create_app
@@ -235,5 +236,98 @@ def test_portfolio_end_to_end_accounting_and_api(tmp_path):
             assert imp.status_code == 200
             assert imp.json()["imported"] == 1
             assert imp.json()["failed"] == 0
+    finally:
+        container.duckdb_store.close()
+
+
+def _post_trades(client: TestClient, rows: list[dict]) -> None:
+    for row in rows:
+        resp = client.post("/api/portfolio/trades", json=row)
+        assert resp.status_code == 200, resp.text
+
+
+def test_sell_over_held_quantity_books_pnl_for_held_shares_only(tmp_path):
+    container = _make_portfolio_container(tmp_path)
+    app = create_app(custom_container=container)
+    try:
+        with TestClient(app) as client:
+            _post_trades(
+                client,
+                [
+                    {"trade_type": "cash_in", "trade_date": "2026-12-20", "price": 100000.0},
+                    {"trade_type": "buy", "symbol": "600519", "trade_date": "2026-12-22", "price": 100.0, "quantity": 100},
+                    # Selling 300 against 100 held: only 100 shares carry a cost basis.
+                    {"trade_type": "sell", "symbol": "600519", "trade_date": "2026-12-23", "price": 110.0, "quantity": 300, "fee": 30.0},
+                ],
+            )
+            summary = client.get("/api/portfolio/overview").json()["summary"]
+            # (110 - 100) * 100 = 1000, minus the fee share of the held shares (30 * 100 / 300).
+            assert summary["realized_pnl"] == 990.0
+            assert summary["win_count"] == 1
+            assert summary["loss_count"] == 0
+            assert summary["holding_count"] == 0
+    finally:
+        container.duckdb_store.close()
+
+
+def test_equity_curve_return_uses_capital_still_deployed(tmp_path):
+    container = _make_portfolio_container(tmp_path)
+    app = create_app(custom_container=container)
+    try:
+        with TestClient(app) as client:
+            # Fixture closes: 1510 on 12-23 and 1550 on 12-24. With sync_cash=False the sale
+            # proceeds leave the tracked account, so the cost basis they replace (755000) must
+            # leave the denominator as well; otherwise the sale reads as a ~49% loss.
+            _post_trades(
+                client,
+                [
+                    {"trade_type": "buy", "symbol": "600519", "trade_date": "2026-12-23", "price": 1510.0, "quantity": 1000, "sync_cash": False},
+                    {"trade_type": "sell", "symbol": "600519", "trade_date": "2026-12-24", "price": 1550.0, "quantity": 500, "sync_cash": False},
+                ],
+            )
+            curve = client.get("/api/portfolio/overview").json()["equity_curve"]
+            by_date = {point["date"]: point for point in curve["points"]}
+            assert by_date["2026-12-23"]["return_pct"] == 0.0
+            assert by_date["2026-12-24"]["return_pct"] == pytest.approx(20000.0 / 755000.0 * 100.0, abs=0.01)
+            assert curve["max_drawdown_pct"] == 0.0
+    finally:
+        container.duckdb_store.close()
+
+
+def test_trades_endpoint_rejects_unknown_trade_type(tmp_path):
+    container = _make_portfolio_container(tmp_path)
+    app = create_app(custom_container=container)
+    try:
+        with TestClient(app) as client:
+            bad = client.get("/api/portfolio/trades", params={"trade_type": "nonsense"})
+            assert bad.status_code == 422
+            assert client.get("/api/portfolio/trades", params={"trade_type": "other"}).status_code == 200
+    finally:
+        container.duckdb_store.close()
+
+
+def test_csv_import_reports_row_errors_and_lets_storage_errors_propagate(tmp_path):
+    container = _make_portfolio_container(tmp_path)
+    app = create_app(custom_container=container)
+    try:
+        with TestClient(app) as client:
+            resp = client.post(
+                "/api/portfolio/trades/import",
+                json={"csv_text": "trade_date,trade_type,symbol,price,quantity\n2026-12-22,buy,600519,10,100\n2026-12-22,nope,,1,0\n"},
+            )
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["imported"] == 1
+            assert body["failed"] == 1
+            assert body["errors"] == ["line 3: 'nope' is not a valid PortfolioTradeType"]
+
+            # A storage failure is not a row-level error: it must surface instead of being
+            # reported in ``errors``.
+            container.duckdb_store.close()
+            with pytest.raises(Exception, match="Connection already closed"):
+                client.post(
+                    "/api/portfolio/trades/import",
+                    json={"csv_text": "trade_date,trade_type,symbol,price,quantity\n2026-12-22,buy,600519,10,100\n"},
+                )
     finally:
         container.duckdb_store.close()

@@ -933,7 +933,7 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
     @api.get("/api/portfolio/trades")
     async def list_portfolio_trades(
         search: str | None = Query(default=None),
-        trade_type: str | None = Query(default=None),
+        trade_type: str | None = Query(default=None, pattern="^(all|buy|sell|cash_in|cash_out|dividend|other)$"),
         date_range: str | None = Query(default=None),
         strategy_tag: str | None = Query(default=None),
         limit: int = Query(default=20, ge=1, le=500),
@@ -978,7 +978,18 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
 
     @api.post("/api/portfolio/trades/import")
     async def import_portfolio_trades_csv(req: PortfolioCsvImportRequest) -> dict[str, Any]:
-        return await asyncio.to_thread(_portfolio().import_trades_csv, req.csv_text)
+        try:
+            result = await asyncio.to_thread(_portfolio().import_trades_csv, req.csv_text)
+        except Exception:
+            # csv_text is deliberately not logged: it holds the user's full trade history.
+            logger.exception("portfolio_trades_import_failed operation=portfolio_trades_import")
+            raise
+        logger.bind(operation="portfolio_trades_import").info(
+            "portfolio_trades_imported imported={} failed={}",
+            result["imported"],
+            result["failed"],
+        )
+        return result
 
     return api
 

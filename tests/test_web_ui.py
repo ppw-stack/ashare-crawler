@@ -972,6 +972,28 @@ if (testCase === 'sidebar_fallback') {
     console.error(err);
     process.exit(1);
   });
+} else if (testCase === 'portfolio_trade_xss') {
+  const hostile = {
+    id: 7,
+    trade_type: 'buy',
+    trade_date: '2026-12-22',
+    symbol: '600519.SH',
+    stock_name: '<img src=x onerror=alert(1)>',
+    price: 10,
+    quantity: 100,
+    amount: 1000,
+    fee: 5,
+    sync_cash: true,
+    realized_pnl: null,
+    strategy_tag: '"><script>alert(2)</script>',
+    note: '"><img src=x onerror=alert(3)>',
+  };
+  // The renderer is block-scoped inside the page script, so call it inside the VM context.
+  ctx.__hostileTrades = [hostile];
+  vm.runInContext('renderPortfolioRecentTrades(__hostileTrades)', ctx);
+  const recent = getEl('pf-recent-trades-tbody').innerHTML;
+
+  console.log(JSON.stringify({ recent }));
 } else {
   throw new Error('Unknown testCase: ' + testCase);
 }
@@ -1340,3 +1362,15 @@ def test_sidebar_pct_change_header_sort():
     assert any("sort_by=pct_change&sort_dir=desc" in u for u in out["fetched"] if "/api/stocks" in u)
     assert any("sort_by=pct_change&sort_dir=asc" in u for u in out["fetched"] if "/api/stocks" in u)
     assert any("sort_by=pct_change&sort_dir=asc" in u for u in out["fetched"] if "/api/boards" in u)
+
+
+def test_portfolio_recent_trades_escapes_user_supplied_text():
+    out = _run_ui_case("portfolio_trade_xss")
+    html = out["recent"]
+    # Raw markup from note / strategy_tag / stock_name must never reach the DOM.
+    assert "<img" not in html
+    assert "<script>" not in html
+    assert "&lt;img src=x onerror=alert(1)&gt;" in html
+    assert "&lt;script&gt;alert(2)&lt;/script&gt;" in html
+    # The title attribute stays intact: its quotes are escaped rather than stripped.
+    assert 'title="&quot;&gt;&lt;img src=x onerror=alert(3)&gt;"' in html

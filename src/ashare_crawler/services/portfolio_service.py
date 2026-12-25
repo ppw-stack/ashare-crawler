@@ -94,7 +94,9 @@ class PortfolioService:
                 pos = positions.setdefault(sym, {"quantity": 0.0, "avg_cost": 0.0, "total_cost": 0.0})
                 avg_cost = pos["avg_cost"]
                 sell_qty = min(qty, pos["quantity"]) if pos["quantity"] > 0 else qty
-                realized = (price - avg_cost) * qty - fee
+                # Realized P&L only covers shares that were actually held; an oversold
+                # remainder has no cost basis, so it is excluded from P&L and win/loss stats.
+                realized = (price - avg_cost) * sell_qty - fee * (sell_qty / qty) if qty > 0 else 0.0
                 total_realized_pnl += realized
                 if realized > 0:
                     win_count += 1
@@ -222,6 +224,7 @@ class PortfolioService:
         for t in raw_trades:
             trades_by_date[t["trade_date"]].append(t)
 
+        # Keep opening holdings/cash/cost basis consistent with the main ledger replay.
         # Replay up to eff_start - 1 day to establish opening holdings/cash/cost basis.
         pos_qty: dict[str, float] = defaultdict(float)
         pos_cost: dict[str, float] = defaultdict(float)
@@ -249,13 +252,19 @@ class PortfolioService:
             elif tt == PortfolioTradeType.SELL and sym:
                 amt = p * q - f
                 old_q = pos_qty[sym]
+                cost_out = 0.0
                 if old_q > 0:
                     ratio = min(1.0, q / old_q)
+                    cost_out = pos_cost[sym] * ratio
                     pos_cost[sym] *= (1.0 - ratio)
                 pos_qty[sym] = max(0.0, old_q - q)
                 last_close[sym] = p
                 if sc:
                     cash += amt
+                else:
+                    # Unsynced sale proceeds leave the tracked account, so the cost basis they
+                    # replace leaves the denominator too; otherwise a sale looks like a loss.
+                    net_invested = max(0.0, net_invested - cost_out)
             elif tt == PortfolioTradeType.DIVIDEND and sym:
                 if q > 0:
                     pos_qty[sym] += q
@@ -644,6 +653,11 @@ class PortfolioService:
         }
 
     def create_trade(self, payload: PortfolioTradeCreate) -> dict[str, Any]:
+        """Insert one trade into the ledger and return a small confirmation record.
+
+        Returns:
+            Dict with the new record ``id`` plus the normalized ``trade_type`` and ``symbol``.
+        """
         trade_id = self.duckdb_store.insert_portfolio_trade(payload)
         return {"id": trade_id, "trade_type": payload.trade_type.value, "symbol": payload.symbol}
 
@@ -694,7 +708,14 @@ class PortfolioService:
         return buf.getvalue()
 
     def import_trades_csv(self, csv_text: str) -> dict[str, Any]:
-        """Parse and insert trades from a CSV string."""
+        """Parse and insert trades from a CSV string.
+
+        Rows that fail validation or parsing are skipped and reported in ``errors``;
+        storage failures abort the import so partial writes are not mistaken for row errors.
+
+        Raises:
+            Exception: Any error raised by the storage layer while inserting a valid row.
+        """
         cleaned = csv_text.lstrip("\ufeff")
         reader = csv.DictReader(io.StringIO(cleaned))
         imported = 0
@@ -717,6 +738,6 @@ class PortfolioService:
                 )
                 self.duckdb_store.insert_portfolio_trade(payload)
                 imported += 1
-            except Exception as exc:
+            except (ValueError, KeyError, TypeError) as exc:
                 errors.append(f"line {idx}: {exc}")
         return {"imported": imported, "failed": len(errors), "errors": errors[:10]}

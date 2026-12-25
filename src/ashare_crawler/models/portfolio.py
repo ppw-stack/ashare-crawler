@@ -33,6 +33,15 @@ class PortfolioTradeCreate(BaseModel):
 
     @model_validator(mode="after")
     def _validate_by_type(self) -> "PortfolioTradeCreate":
+        """Validate fields against ``trade_type`` and normalize the symbol and text fields.
+
+        Raises:
+            ValueError: If a required field is missing or not positive for the trade type:
+                ``symbol``, ``price`` and ``quantity`` for buy/sell, a cash amount (``price``)
+                or bonus shares (``quantity``) for dividend, or a positive amount (``price``)
+                for cash_in/cash_out. Also raised when ``symbol`` is not a recognized
+                A-share code format.
+        """
         if self.trade_type in (PortfolioTradeType.BUY, PortfolioTradeType.SELL):
             if not self.symbol or not self.symbol.strip():
                 raise ValueError("symbol is required for buy/sell trades")
