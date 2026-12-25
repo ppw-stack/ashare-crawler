@@ -1,7 +1,7 @@
 import asyncio
 import io
 import zipfile
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from unittest.mock import patch
 
 import httpx
@@ -1867,6 +1867,54 @@ async def test_eltdx_fetch_auction_same_day_series_and_snapshot():
     assert ticks[2].amount == 61205600.0
     assert ticks[2].bs_flag == "N"
     assert ticks[2].pct_change == round((1518.75 - 1526.75) / 1526.75 * 100.0, 2)
+
+
+@pytest.mark.asyncio
+async def test_eltdx_fetch_auction_explicit_today_still_falls_back_to_live_session(monkeypatch):
+    """An explicit today trade_date keeps the live-session fallback when today is not yet indexed."""
+    from types import SimpleNamespace
+
+    from ashare_crawler.providers import eltdx as eltdx_module
+    from ashare_crawler.providers.eltdx import EltdxProvider
+
+    today = date(2026, 12, 25)  # Friday
+    fixed_now = datetime(2026, 12, 25, 9, 40, tzinfo=eltdx_module._SHANGHAI_TZ)
+
+    class _FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed_now
+
+    monkeypatch.setattr(eltdx_module, "datetime", _FixedDatetime)
+
+    series_calls: list[date | None] = []
+
+    class _FakeAuctions:
+        def series(self, code: str, date: date | None = None):
+            series_calls.append(date)
+            # Today is not indexed under YYYYMMDD yet; only the live session has points.
+            points = (
+                []
+                if date is not None
+                else [SimpleNamespace(time_label="09:20:00", price_milli=1520000, matched_volume=5)]
+            )
+            return SimpleNamespace(points=points)
+
+    class _FakeQuotes:
+        def get_snapshots(self, codes: list[str]):
+            return [SimpleNamespace(pre_close_price=1520.0, open_price=1520.0, open_amount_yuan=1000.0)]
+
+    async with httpx.AsyncClient() as client:
+        provider = EltdxProvider(
+            client=client,
+            rate_per_sec=100.0,
+            tdx_client=SimpleNamespace(auctions=_FakeAuctions(), quotes=_FakeQuotes()),
+        )
+        ticks = await provider.fetch_auction("600519.SH", trade_date=today)
+
+    assert series_calls == [today, None]
+    assert [t.trade_time for t in ticks] == ["09:20:00", "09:25:00"]
+    assert all(t.trade_date == today for t in ticks)
 
 
 @pytest.mark.asyncio

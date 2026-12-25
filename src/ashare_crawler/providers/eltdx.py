@@ -207,16 +207,15 @@ class EltdxProvider(BaseProvider):
         tdx_code: str,
         eff_date: date,
         now_sh: datetime,
-        explicit_date: bool,
     ) -> list[AuctionTick]:
         series = tdx.auctions.series(tdx_code, date=eff_date)
         points = list(getattr(series, "points", None) or [])
 
         # During active trading hours (09:15-15:05) on weekdays, if the server has not
         # yet indexed today's date under YYYYMMDD, fall back to date=None (live session).
+        # Whether today's date was passed explicitly makes no difference: eff_date is the same.
         if (
             not points
-            and not explicit_date
             and now_sh.weekday() < 5
             and _LIVE_AUCTION_START <= now_sh.time() <= _LIVE_MARKET_END
         ):
@@ -372,7 +371,6 @@ class EltdxProvider(BaseProvider):
                 tdx_code,
                 eff_date,
                 now_sh,
-                explicit_date=(trade_date is not None),
             )
 
         try:

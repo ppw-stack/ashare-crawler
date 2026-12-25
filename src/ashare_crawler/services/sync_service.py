@@ -2455,8 +2455,10 @@ class SyncService:
                     continue
 
                 async def _fetch_auction(provider: BaseProvider, target_sym: str = sym) -> list[AuctionTick]:
+                    # Historical backfill must never be served by a same-day-only provider,
+                    # even when the caller pinned one via ``preferred_provider``.
                     if (
-                        restrict_to_historical
+                        is_historical_auction
                         and not getattr(provider, "supports_historical_auction", False)
                     ):
                         raise UnsupportedProviderError(

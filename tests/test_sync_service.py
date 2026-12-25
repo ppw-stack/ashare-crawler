@@ -1,5 +1,5 @@
 import asyncio
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 
 import duckdb
@@ -1157,6 +1157,8 @@ async def test_sync_auction_skips_already_stored_symbols_on_full_market_resume(t
     """Full-market sync_auction skips symbols already stored for the target trade date."""
     from ashare_crawler.models.market import AuctionTick, StockInfo
 
+    # A same-day sync: the date must be today, otherwise the same-day-only provider below is refused.
+    today = datetime.now(tz=timezone(timedelta(hours=8))).date()
     fetched: list[str] = []
 
     class _TrackingProvider(BaseProvider):
@@ -1168,7 +1170,7 @@ async def test_sync_auction_skips_already_stored_symbols_on_full_market_resume(t
             return [
                 AuctionTick(
                     symbol=symbol,
-                    trade_date=date(2026, 12, 24),
+                    trade_date=today,
                     trade_time="09:15:00",
                     price=12.08,
                     prev_close=12.10,
@@ -1193,7 +1195,7 @@ async def test_sync_auction_skips_already_stored_symbols_on_full_market_resume(t
         [
             AuctionTick(
                 symbol="000001.SZ",
-                trade_date=date(2026, 12, 24),
+                trade_date=today,
                 trade_time="09:15:00",
                 price=12.08,
                 prev_close=12.10,
@@ -1210,7 +1212,7 @@ async def test_sync_auction_skips_already_stored_symbols_on_full_market_resume(t
     router = FailoverRouter({"eastmoney": provider})
     service = SyncService(router=router, parquet_store=parquet_store, duckdb_store=db_store)
     try:
-        res = await service.sync_auction(trade_date=date(2026, 12, 24))
+        res = await service.sync_auction(trade_date=today)
         assert res["status"] == "completed"
         # completed counts only symbols fetched in this run; stored ones are reported separately.
         assert res["completed"] == 1
@@ -1231,6 +1233,8 @@ async def test_sync_auction_falls_back_to_full_sync_when_existing_lookup_fails(t
     """A failed existing-symbols lookup must not abort the job; it falls back to syncing everything."""
     from ashare_crawler.models.market import AuctionTick, StockInfo
 
+    # A same-day sync: the date must be today, otherwise the same-day-only provider below is refused.
+    today = datetime.now(tz=timezone(timedelta(hours=8))).date()
     fetched: list[str] = []
 
     class _TrackingProvider(BaseProvider):
@@ -1255,7 +1259,7 @@ async def test_sync_auction_falls_back_to_full_sync_when_existing_lookup_fails(t
     try:
         with patch.object(parquet_store, "auction_symbols_for_date", side_effect=exc):
             res = await asyncio.wait_for(
-                service.sync_auction(trade_date=date(2026, 12, 24)), timeout=10
+                service.sync_auction(trade_date=today), timeout=10
             )
         assert res["status"] == "completed"
         assert res["skipped_existing"] == 0
@@ -1368,6 +1372,84 @@ async def test_sync_auction_aborts_early_when_provider_trips_cooldown(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_sync_auction_pinned_same_day_provider_refuses_historical_date(tmp_path):
+    """A preferred_provider without historical support is skipped for a historical trade_date."""
+    from ashare_crawler.models.market import AuctionTick
+
+    em_dates: list[date | None] = []
+    eltdx_dates: list[date | None] = []
+
+    class _HistoricalEltdx(BaseProvider):
+        name = "eltdx"
+        capabilities = ProviderCapabilities(auction=True)
+        supports_historical_auction = True
+
+        async def fetch_auction(self, symbol: str, trade_date: date | None = None) -> list[AuctionTick]:
+            eltdx_dates.append(trade_date)
+            return []
+
+    class _SameDayEastmoney(BaseProvider):
+        name = "eastmoney"
+        capabilities = ProviderCapabilities(auction=True)
+        supports_historical_auction = False
+
+        async def fetch_auction(self, symbol: str, trade_date: date | None = None) -> list[AuctionTick]:
+            em_dates.append(trade_date)
+            return []
+
+    parquet_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "test.duckdb", parquet_store)
+    client = httpx.AsyncClient()
+    router = FailoverRouter(
+        {"eltdx": _HistoricalEltdx(client=client), "eastmoney": _SameDayEastmoney(client=client)}
+    )
+    service = SyncService(router=router, parquet_store=parquet_store, duckdb_store=db_store)
+    target_date = date(2025, 12, 1)
+    try:
+        res = await service.sync_auction(
+            symbols=["600519.SH"], preferred_provider="eastmoney", trade_date=target_date
+        )
+        assert res["status"] == "completed"
+        assert em_dates == []
+        assert eltdx_dates == [target_date]
+        # Refusing an out-of-scope request must not trip the provider's circuit breaker.
+        assert router.health["eastmoney"].failure_count == 0
+    finally:
+        db_store.close()
+        await client.aclose()
+
+
+async def test_sync_auction_historical_date_without_historical_provider_fails(tmp_path):
+    """With no historical-capable provider, a historical trade_date fails instead of storing same-day data."""
+    from ashare_crawler.models.market import AuctionTick
+
+    class _SameDayEastmoney(BaseProvider):
+        name = "eastmoney"
+        capabilities = ProviderCapabilities(auction=True)
+        supports_historical_auction = False
+
+        async def fetch_auction(self, symbol: str, trade_date: date | None = None) -> list[AuctionTick]:
+            raise AssertionError("same-day-only provider must not be called for a historical date")
+
+    parquet_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "test.duckdb", parquet_store)
+    client = httpx.AsyncClient()
+    router = FailoverRouter({"eastmoney": _SameDayEastmoney(client=client)})
+    service = SyncService(router=router, parquet_store=parquet_store, duckdb_store=db_store)
+    target_date = date(2025, 12, 1)
+    try:
+        res = await service.sync_auction(symbols=["600519.SH"], trade_date=target_date)
+        assert res["status"] == "failed"
+        assert res["failed"] == 1
+        failures = db_store.query_sync_failures(job_type="auction")
+        assert len(failures) == 1
+        assert "does not support historical auction date 2025-12-01" in failures[0]["last_error"]
+        assert router.health["eastmoney"].failure_count == 0
+    finally:
+        db_store.close()
+        await client.aclose()
+
+
 async def test_sync_auction_forwards_trade_date_and_skips_non_historical_fallback(tmp_path):
     """Historical sync_auction forwards trade_date to eltdx and refuses to fall back to same-day-only eastmoney."""
     from ashare_crawler.models.market import AuctionTick
