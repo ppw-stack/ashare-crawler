@@ -246,7 +246,9 @@ async def test_router_default_load_balance_pool_skips_unsafe_providers():
     assert FailoverRouter.LOAD_BALANCE_POOLS["board_members"] == ["ths"]
     assert FailoverRouter.LOAD_BALANCE_POOLS["board_kline"] == ["ths"]
     assert FailoverRouter.LOAD_BALANCE_POOLS["intraday"] == ["tencent"]
+    assert FailoverRouter.LOAD_BALANCE_POOLS["auction"] == ["eltdx"]
     assert FailoverRouter.DEFAULT_PRIORITIES["intraday"] == ["tencent", "ths"]
+    assert FailoverRouter.DEFAULT_PRIORITIES["auction"] == ["eltdx", "eastmoney"]
     assert FailoverRouter.DEFAULT_PRIORITIES["board_kline"] == ["ths"]
     assert "ths" in FailoverRouter.DEFAULT_PRIORITIES["boards"]
 

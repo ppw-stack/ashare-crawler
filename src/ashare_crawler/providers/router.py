@@ -24,6 +24,7 @@ _LOAD_BALANCE_EXCLUSIONS: dict[str, frozenset[str]] = {
     "kline": frozenset({"baostock", "eastmoney"}),
     "realtime": frozenset({"exchange"}),
     "intraday": frozenset({"ths"}),
+    "auction": frozenset({"eastmoney"}),
 }
 
 
@@ -74,7 +75,7 @@ class FailoverRouter:
         "board_members": ["ths"],
         "board_kline": ["ths"],
         "intraday": ["tencent", "ths"],
-        "auction": ["eastmoney"],
+        "auction": ["eltdx", "eastmoney"],
     }
 
     LOAD_BALANCE_POOLS: dict[str, list[str]] = {

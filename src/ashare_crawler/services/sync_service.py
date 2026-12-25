@@ -34,7 +34,7 @@ from ashare_crawler.models.symbol import (
     normalize_board_code,
     normalize_kline_symbol,
 )
-from ashare_crawler.providers.base import BaseProvider, ProviderError
+from ashare_crawler.providers.base import BaseProvider, ProviderError, UnsupportedProviderError
 from ashare_crawler.providers.router import FailoverRouter
 from ashare_crawler.services.cyq import (
     DEFAULT_CYQ_BINS,
@@ -2223,7 +2223,9 @@ class SyncService:
             ]
 
         should_skip_existing = (symbols is None) if skip_existing is None else skip_existing
-        eff_date = trade_date or datetime.now(tz=timezone(timedelta(hours=8))).date()
+        today_sh = datetime.now(tz=timezone(timedelta(hours=8))).date()
+        eff_date = trade_date or today_sh
+        is_historical_auction = trade_date is not None and trade_date != today_sh
         already_synced = 0
         if should_skip_existing and target_symbols and hasattr(self.parquet_store, "auction_symbols_for_date"):
             try:
@@ -2287,13 +2289,36 @@ class SyncService:
         cooldown_waits = 0
         max_cooldown_waits = 2
 
+        all_auction_candidates = [
+            name
+            for name in self.router.priorities.get("auction", [])
+            if name in self.router.providers
+            and getattr(self.router.providers[name].capabilities, "auction", False)
+        ]
+        has_historical_auction_provider = any(
+            getattr(self.router.providers[name], "supports_historical_auction", False)
+            for name in all_auction_candidates
+        )
+        restrict_to_historical = (
+            is_historical_auction
+            and preferred_provider is None
+            and has_historical_auction_provider
+        )
+
         def _auction_candidates() -> list[str]:
-            return [
+            candidates = [
                 name
                 for name in self.router.priorities.get("auction", [])
                 if name in self.router.providers
                 and getattr(self.router.providers[name].capabilities, "auction", False)
             ]
+            if restrict_to_historical:
+                return [
+                    name
+                    for name in candidates
+                    if getattr(self.router.providers[name], "supports_historical_auction", False)
+                ]
+            return candidates
 
         def _all_cooling(candidates: list[str]) -> bool:
             return bool(candidates) and all(self.router.health[name].is_open for name in candidates)
@@ -2430,7 +2455,14 @@ class SyncService:
                     continue
 
                 async def _fetch_auction(provider: BaseProvider, target_sym: str = sym) -> list[AuctionTick]:
-                    return await provider.fetch_auction(target_sym)
+                    if (
+                        restrict_to_historical
+                        and not getattr(provider, "supports_historical_auction", False)
+                    ):
+                        raise UnsupportedProviderError(
+                            f"{provider.name} does not support historical auction date {eff_date}"
+                        )
+                    return await provider.fetch_auction(target_sym, trade_date=trade_date)
 
                 try:
                     ticks = await self.router.execute(

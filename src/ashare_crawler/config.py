@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     default_rate_limit: float = 4.0
     max_concurrency: int = 4
     auction_rate_limit: float = Field(default=1.5, gt=0.0)
+    eltdx_rate_limit: float = Field(default=10.0, gt=0.0)
     auction_max_concurrency: int = Field(default=2, ge=1)
     auction_jitter_sec: float = Field(default=0.15, ge=0.0, le=5.0)
     load_balance_enabled: bool = True
