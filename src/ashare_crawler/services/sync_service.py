@@ -1660,6 +1660,12 @@ class SyncService:
                     if ckpt is not None:
                         if ckpt >= end_dt and market_closed_for_end:
                             self.duckdb_store.clear_sync_failure("board_kline", code, period=period.value)
+                            logger.bind(board_code=code, period=period.value, end_date=end_dt).info(
+                                "board_kline_skipped_up_to_date board_code={} period={} end_date={}",
+                                code,
+                                period.value,
+                                end_dt,
+                            )
                             skipped_up_to_date += 1
                             completed += 1
                             if (completed + failed) % 30 == 0:
