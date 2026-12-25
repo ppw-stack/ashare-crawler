@@ -304,20 +304,24 @@ class THSProvider(BaseProvider):
 
         A mapping resolved after a quiet period is written immediately. Resolutions that
         follow within ``clid_cache_flush_interval`` of a write share one trailing write,
-        so resolving N new concepts no longer rewrites the whole file N times.
+        so resolving N new concepts no longer rewrites the whole file N times. While that
+        trailing write is pending nothing is written to disk.
         """
         if self._clid_cache_path is None:
             return
-        timer: threading.Timer | None = None
         with self._clid_cache_lock:
+            if self._clid_cache_flush_timer is not None:
+                return
             wait = self._clid_cache_flush_interval - (time.monotonic() - self._clid_cache_saved_at)
-            if wait <= 0 and self._clid_cache_flush_timer is None:
+            if wait <= 0:
                 self._clid_cache_saved_at = time.monotonic()
-            elif self._clid_cache_flush_timer is None:
+                write_now = True
+            else:
                 timer = threading.Timer(wait, self._flush_clid_cache)
                 timer.daemon = True
                 self._clid_cache_flush_timer = timer
-        if timer is None:
+                write_now = False
+        if write_now:
             self._save_clid_cache()
         else:
             timer.start()

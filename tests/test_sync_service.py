@@ -699,7 +699,7 @@ async def test_sync_board_klines_fails_when_no_ths_boards_can_be_loaded(tmp_path
 async def test_sync_board_klines_skips_up_to_date_incremental(tmp_path):
     """Incremental board K-line sync skips boards already checkpointed through end_date."""
     pq_store = ParquetStore(tmp_path / "parquet")
-    db_store = DuckDBStore(tmp_path / "ths_board.duckdb", pq_store)
+    db_store = DuckDBStore(tmp_path / "ashare.duckdb", pq_store)
     try:
         async with httpx.AsyncClient() as client:
             provider = _FakeBoardKlineProvider(client, boards_fail=False)

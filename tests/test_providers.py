@@ -1855,7 +1855,7 @@ async def test_ths_clid_cache_write_is_coalesced(tmp_path, monkeypatch):
 
     monkeypatch.setattr(THSProvider, "_save_clid_cache", counting_save)
     with respx.mock(assert_all_called=True) as mock:
-        for code in ("309121", "309122", "309123"):
+        for code in ("309121", "309122", "309123", "309124"):
             mock.get(f"https://q.10jqka.com.cn/gn/detail/code/{code}/").mock(
                 return_value=httpx.Response(200, content=b'<input type="hidden" id="clid" value="886071">')
             )
@@ -1867,14 +1867,20 @@ async def test_ths_clid_cache_write_is_coalesced(tmp_path, monkeypatch):
                 clid_cache_path=cache_path,
                 clid_cache_flush_interval=60.0,
             )
-            clids = [await ths._resolve_ths_clid(code) for code in ("309121", "309122", "309123")]
+            codes = ("309121", "309122", "309123", "309124")
+            clids = [await ths._resolve_ths_clid(code) for code in codes]
 
-    assert clids == ["886071", "886071", "886071"]
-    # First resolution writes immediately; the next two are merged into the trailing write.
-    assert calls == 2
+    assert clids == ["886071"] * 4
+    # First resolution writes immediately; every later one joins the single trailing write.
+    assert calls == 1
+    assert ths._clid_cache_flush_timer is not None
     ths.flush_clid_cache()
-    assert calls == 3
-    assert json.loads(cache_path.read_text(encoding="utf-8")) == {c: "886071" for c in ("309121", "309122", "309123")}
+    assert calls == 2
+    try:
+        cached_clids = json.loads(cache_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        pytest.fail(f"cannot read or parse clid cache: {exc}")
+    assert cached_clids == {c: "886071" for c in codes}
 
 
 async def test_ths_clid_cache_not_configured_never_writes(tmp_path, monkeypatch):
