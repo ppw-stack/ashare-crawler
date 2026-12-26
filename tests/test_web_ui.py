@@ -1403,7 +1403,6 @@ if (testCase === 'sidebar_fallback') {
 """
 
 
-
 def _run_ui_case(case_name: str, *script_args: str) -> dict:
     node = shutil.which("node")
     if not node:
