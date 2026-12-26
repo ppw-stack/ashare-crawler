@@ -145,7 +145,8 @@ class _FakeTdxClient:
             ]
         )
 
-    def _theme_strength_rank(self, *, count: int = 30):
+    def _theme_strength_rank(self, *, codes=None, count: int = 30):
+        self.last_theme_codes = codes
         return SimpleNamespace(
             rows=[
                 SimpleNamespace(
@@ -329,3 +330,54 @@ def test_shortline_ui_section_present():
     assert "function loadShortlineOverview(" in html
     assert "function triggerShortlineSync()" in html
     assert "tdx_" in html
+
+
+@pytest.mark.asyncio
+async def test_eltdx_shortline_uses_two_stage_prefilter_and_dedicated_client():
+    """fetch_shortline_snapshot uses realtime_rank -> limit_ladder(codes) -> theme_strength_rank(sealed)
+    on a dedicated TDX client that is closed after the fetch."""
+    calls: dict[str, object] = {"closed": False}
+
+    class _DedicatedTdx(_FakeTdxClient):
+        def __init__(self) -> None:
+            super().__init__()
+            self.helpers = SimpleNamespace(
+                market_stat=self._market_stat,
+                realtime_rank=self._realtime_rank,
+                limit_ladder=self._limit_ladder_checked,
+                theme_strength_rank=self._theme_checked,
+            )
+
+        def _realtime_rank(self, *, category: str, sort_by: str, count: int):
+            calls["rank_count"] = count
+            return SimpleNamespace(
+                rows=[
+                    SimpleNamespace(full_code="sz002101", change_pct=10.0),
+                    SimpleNamespace(full_code="sh600519", change_pct=4.2),
+                    SimpleNamespace(full_code="sz000001", change_pct=1.0),
+                ]
+            )
+
+        def _limit_ladder_checked(self, *, codes=None, include_touched: bool = True):
+            calls["ladder_codes"] = codes
+            return self._limit_ladder(include_touched=include_touched)
+
+        def _theme_checked(self, *, codes=None, count: int = 30):
+            calls["theme_codes"] = codes
+            return self._theme_strength_rank(codes=codes, count=count)
+
+        def close(self) -> None:
+            calls["closed"] = True
+
+    async with httpx.AsyncClient() as client:
+        provider = EltdxProvider(
+            client=client,
+            rate_per_sec=100.0,
+            tdx_client_factory=_DedicatedTdx,
+        )
+        snap = await provider.fetch_shortline_snapshot(include_touched=True, theme_count=10)
+        assert snap.trade_date == date(2026, 12, 25)
+        assert calls["rank_count"] == 300
+        assert calls["ladder_codes"] == ["sz002101", "sh600519", "sz000001"]
+        assert calls["theme_codes"] == ["sz002101"]
+        assert calls["closed"] is True
