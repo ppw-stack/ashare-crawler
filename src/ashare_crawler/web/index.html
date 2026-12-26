@@ -3236,6 +3236,7 @@
     async function loadKlineWorkspace() {
       const shouldAutoSelect = Boolean(state.pendingPctFilterAutoSelect);
       state.pendingPctFilterAutoSelect = false;
+      const startSelectionSeq = state.selectionSeq;
       const tasks = [
         loadBoards(),
         loadSidebarItems(document.getElementById('stock-search').value.trim(), false, shouldAutoSelect),
@@ -3244,6 +3245,21 @@
         tasks.push(selectSymbol(state.currentSymbol, state.currentStockMeta));
       }
       await Promise.all(tasks);
+      // 自动选中依赖侧栏列表非空才触发 selectSymbol：当 pct_filter 命中 0 只
+      // 或请求失败时列表为空，显式重置图表，避免图表与标题仍停留在上一只股票，
+      // 与侧栏空列表不一致。期间若用户已手动改选（selectionSeq 变化）则不重置。
+      if (shouldAutoSelect && state.selectionSeq === startSelectionSeq && state.stocksCache.length === 0) {
+        state.klineItems = [];
+        state.klineByDate = {};
+        updateChartSeries([]);
+        renderKlineTable([]);
+        updateQuoteHeader(null, null);
+        updateQuoteBasicHeader('--', { name: '无匹配个股' }, null, false);
+        showChartEmpty(
+          '当前筛选无匹配个股',
+          `涨跌分布筛选「${state.stockPctFilter || '-'}」未命中任何个股，请调整筛选条件或返回市场页重新选择。`
+        );
+      }
     }
 
     function setSidebarTab(tab) {
@@ -6906,9 +6922,11 @@
       const cur = state.market.pinnedDistTarget;
       if (cur && cur.type === 'group' && cur.key === group) {
         state.market.pinnedDistTarget = null;
-      } else {
-        state.market.pinnedDistTarget = { type: 'group', key: group };
+        state.market.hoveredDistTarget = null;
+        applyBreadthDistHighlight();
+        return;
       }
+      state.market.pinnedDistTarget = { type: 'group', key: group };
       state.market.hoveredDistTarget = null;
       applyBreadthDistHighlight();
       jumpToKlineByPctFilter(group);
@@ -6925,9 +6943,11 @@
       const cur = state.market.pinnedDistTarget;
       if (cur && cur.type === 'bucket' && cur.bucket === bucket) {
         state.market.pinnedDistTarget = null;
-      } else {
-        state.market.pinnedDistTarget = { type: 'bucket', bucket };
+        state.market.hoveredDistTarget = null;
+        applyBreadthDistHighlight();
+        return;
       }
+      state.market.pinnedDistTarget = { type: 'bucket', bucket };
       state.market.hoveredDistTarget = null;
       applyBreadthDistHighlight();
       jumpToKlineByPctFilter(bucket);
