@@ -1245,10 +1245,163 @@ if (testCase === 'sidebar_fallback') {
     console.error(err);
     process.exit(1);
   });
+} else if (testCase === 'pct_axis_scale_sync') {
+  // Fake Lightweight Charts: record setData / applyOptions / fitContent so axis alignment can be
+  // asserted without a canvas. Every series option is captured so autoscaleInfoProvider results
+  // can be read back.
+  const calls = { fitContent: 0, setData: {} };
+  const seriesList = [];
+  const mkSeries = opts => {
+    const series = {
+      options: Object.assign({}, opts || {}),
+      data: [],
+      setData(d) { calls.setData[this.tag] = (calls.setData[this.tag] || 0) + 1; this.data = d; },
+      applyOptions(o) { Object.assign(this.options, o); },
+      createPriceLine() { return {}; },
+      removePriceLine() {},
+      priceToCoordinate() { return null; },
+    };
+    seriesList.push(series);
+    return series;
+  };
+  const priceScales = {};
+  sandbox.requestAnimationFrame = fn => setTimeout(fn, 0);
+  sandbox.LightweightCharts = {
+    ColorType: { Solid: 'solid' },
+    CrosshairMode: { Normal: 0 },
+    LineStyle: { Dashed: 2, Dotted: 1 }
+  };
+  sandbox.LightweightCharts.createChart = () => {
+    const chart = {
+      range: null,
+      addCandlestickSeries: o => mkSeries(o),
+      addLineSeries: o => mkSeries(o),
+      addAreaSeries: o => mkSeries(o),
+      addHistogramSeries: o => mkSeries(o),
+      timeScale() {
+        return {
+          getVisibleLogicalRange: () => chart.range,
+          setVisibleLogicalRange(r) { chart.range = r; },
+          applyOptions() {},
+          subscribeVisibleLogicalRangeChange() {},
+          fitContent() { calls.fitContent += 1; },
+        };
+      },
+      priceScale(id) {
+        return priceScales[id] || (priceScales[id] = { options: {}, applyOptions(o) { Object.assign(this.options, o); } });
+      },
+      applyOptions() {},
+      subscribeCrosshairMove() {},
+    };
+    return chart;
+  };
+
+  sandbox.uiCalls = calls;
+  sandbox.priceScales = priceScales;
+
+  const outcome = vm.runInContext(`
+    (() => {
+      initTVChart();
+      const pct = pctAxisSeries;
+      pct.tag = 'pct';
+      intradayPriceSeries.tag = 'price';
+      const out = {};
+      state.pctAxisVisible = true;
+      state.klinePeriod = 'day';
+
+      // 200 daily bars around 10; MA20 and the BOLL bands sit far outside the candle range.
+      const items = [];
+      for (let i = 0; i < 200; i++) {
+        const month = String(Math.floor(i / 28) + 1).padStart(2, '0');
+        const day = String((i % 28) + 1).padStart(2, '0');
+        items.push({
+          trade_date: \`2025-\${month}-\${day}\`, open: 10, high: 10.5, low: 9.5, close: 10,
+          volume: 1, ma5: 10, ma10: 10, ma20: 14, ma60: 10, boll_upper: 15, boll_lower: 5
+        });
+      }
+      const setDataCalls = () => uiCalls.setData.pct || 0;
+
+      updateChartSeries(items);
+      out.loaded = { bounds: { ...klineZeroBounds } };
+
+      // 1. Same first visible bar => same base => the percentage series is not rebuilt.
+      tvChart.range = { from: 0, to: 80 };
+      let before = setDataCalls();
+      updateKlinePctAxis();
+      out.panSameBase = { bounds: { ...klineZeroBounds }, rebuilt: setDataCalls() > before };
+
+      // 2. A different first visible bar is the same price here, so use a pan whose base differs.
+      items[100].close = 12; items[100].high = 12.5; items[100].low = 11.5;
+      updateChartSeries(items);
+      before = setDataCalls();
+      tvChart.range = { from: 100, to: 170 };
+      updateKlinePctAxis();
+      out.panNewBase = { base: klineZeroBasePrice, rebuilt: setDataCalls() > before };
+
+      // 3. BOLL on => bounds widen to the bands; BOLL off => extra padding is dropped.
+      tvChart.range = { from: 0, to: 99 };
+      updateKlinePctAxis();
+      out.boll = { before: { ...klineZeroBounds } };
+      toggleBoll();
+      out.boll.on = { ...klineZeroBounds };
+      toggleBoll();
+      out.boll.off = { ...klineZeroBounds };
+
+      // 4. With no BOLL, a visible MA outside the candles is part of the bounds; hiding it
+      //    shrinks them again.
+      out.ma = {};
+      toggleMA(20);
+      out.ma.hidden = { ...klineZeroBounds };
+      toggleMA(20);
+      out.ma.visible = { ...klineZeroBounds };
+
+      // 5. Intraday ±% toggle must not re-render the price series or refit the view.
+      state.klinePeriod = 'intraday';
+      const intraday = items.map((b, i) => ({
+        trade_date: '2025-03-01', trade_time: \`09:\${String(30 + (i % 20)).padStart(2, '0')}\`,
+        price: 10 + (i % 5) * 0.1, avg_price: 10, volume: 1, prev_close: 10
+      }));
+      updateIntradayChartSeries(intraday);
+      out.intradayLoaded = { leftAxisVisible: priceScales.left.options.visible, pctVisible: pct.options.visible };
+      const priceBefore = uiCalls.setData.price;
+      const fitBefore = uiCalls.fitContent;
+      togglePctAxis();
+      out.intradayToggleOff = {
+        priceRedrawn: uiCalls.setData.price !== priceBefore,
+        fitContent: uiCalls.fitContent - fitBefore,
+        leftAxisVisible: priceScales.left.options.visible,
+        pctVisible: pct.options.visible
+      };
+      togglePctAxis();
+      out.intradayToggleOn = {
+        priceRedrawn: uiCalls.setData.price !== priceBefore,
+        fitContent: uiCalls.fitContent - fitBefore,
+        leftAxisVisible: priceScales.left.options.visible,
+        pctVisible: pct.options.visible
+      };
+
+      // 6. Switching K-line <-> intraday clears the percentage series before new data is set,
+      //    so business-day and timestamp points never coexist.
+      state.klinePeriod = 'day';
+      const order = [];
+      const origSetData = pct.setData.bind(pct);
+      pct.setData = function (d) { order.push(d.length ? 'data' : 'clear'); return origSetData(d); };
+      updateChartSeries(items);
+      const klineOrder = order.slice();
+      order.length = 0;
+      state.klinePeriod = 'intraday';
+      updateIntradayChartSeries([]);
+      out.modeSwitch = { kline: klineOrder.slice(0, 2), intraday: order.slice(0, 2) };
+      pct.setData = origSetData;
+      return out;
+    })()
+  `, ctx);
+  console.log(JSON.stringify(outcome));
 } else {
   throw new Error('Unknown testCase: ' + testCase);
 }
 """
+
 
 
 def _run_ui_case(case_name: str, *script_args: str) -> dict:
@@ -1717,6 +1870,29 @@ def test_kline_zero_axis_and_signed_pct_scale_present():
     assert "function updateKlinePctAxis()" in html
     assert "function updateIntradayPctAxis(" in html
     assert "function togglePctAxis()" in html
+
+
+def test_pct_axis_keeps_both_price_scales_aligned():
+    """±% left axis stays pixel-aligned with the right price scale.
+
+    Bounds must cover every visible right-axis overlay (BOLL, MA), the percentage series is only
+    rebuilt when its base changes, the intraday ±% toggle must not refit the view, and switching
+    K-line / intraday clears the percentage series before new points are written.
+    """
+    out = _run_ui_case("pct_axis_scale_sync")
+    assert out["panSameBase"]["rebuilt"] is False
+    assert out["panNewBase"] == {"base": 12, "rebuilt": True}
+    assert out["boll"]["on"]["minPrice"] == 5 and out["boll"]["on"]["maxPrice"] == 15
+    assert out["boll"]["off"] == out["boll"]["before"]
+    assert out["ma"]["visible"]["maxPrice"] == 14
+    assert out["ma"]["hidden"]["maxPrice"] == 10.5
+    for key, visible in (("intradayToggleOff", False), ("intradayToggleOn", True)):
+        assert out[key]["priceRedrawn"] is False
+        assert out[key]["fitContent"] == 0
+        assert out[key]["leftAxisVisible"] is visible
+        assert out[key]["pctVisible"] is visible
+    assert out["modeSwitch"]["kline"][0] == "clear"
+    assert out["modeSwitch"]["intraday"][0] == "clear"
 
 
 def test_sync_trigger_omits_periods_for_market_overview():

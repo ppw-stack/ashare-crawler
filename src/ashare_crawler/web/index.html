@@ -3703,6 +3703,11 @@
       if (!tvChart || !intradayPriceSeries || !intradayAvgSeries) return;
 
       // Clear all existing series data before switching time scale to numeric timestamps
+      if (pctAxisSeries) {
+        pctAxisSeries.__pctBase = null;
+        pctAxisSeries.__pctData = null;
+        pctAxisSeries.setData([]);
+      }
       if (volumeSeries) volumeSeries.setData([]);
       if (candleSeries) {
         candleSeries.setData([]);
@@ -4405,6 +4410,11 @@
 
       // Clear intraday & volume series before switching time scale back to date strings
       clearIntradayPrevCloseLine();
+      if (pctAxisSeries) {
+        pctAxisSeries.__pctBase = null;
+        pctAxisSeries.__pctData = null;
+        pctAxisSeries.setData([]);
+      }
       if (volumeSeries) volumeSeries.setData([]);
       if (intradayPriceSeries) {
         intradayPriceSeries.setData([]);
@@ -4513,14 +4523,31 @@
       if (pctAxisSeries) {
         pctAxisSeries.applyOptions({ visible: state.pctAxisVisible });
       }
+      // Toggling only rescales the axes; re-rendering the series would reset zoom.
       if (state.klinePeriod === 'intraday') {
-        if (state.intradayItems.length) {
-          updateIntradayChartSeries(state.intradayItems);
-        }
+        if (state.intradayItems.length) refreshIntradayPctAxis();
       } else {
         updateKlinePctAxis();
         applySubIndicatorVisibility();
       }
+    }
+
+    // Recomputes the intraday ±% scale from the loaded items without redrawing or refitting.
+    function refreshIntradayPctAxis() {
+      const enriched = [];
+      for (const b of state.intradayItems) {
+        const ts = intradayBarTimestamp(b);
+        if (ts !== null) enriched.push({ ts, bar: b });
+      }
+      enriched.sort((a, b) => a.ts - b.ts);
+      const dedup = [];
+      for (const entry of enriched) {
+        if (!dedup.length || dedup[dedup.length - 1].ts !== entry.ts) dedup.push(entry);
+      }
+      const refPrevClose = dedup.length
+        ? (dedup[dedup.length - 1].bar.prev_close ?? dedup[0].bar.prev_close)
+        : null;
+      updateIntradayPctAxis(dedup, refPrevClose);
     }
 
     function updateIntradayPctAxis(dedup, refPrevClose) {
@@ -4570,10 +4597,17 @@
 
     function updateKlinePctAxis() {
       if (!tvChart || !pctAxisSeries || state.klinePeriod === 'intraday') return;
+      // Drop the rebuild cache whenever the series is emptied, so the next real
+      // update always rebuilds instead of trusting a stale base.
+      const clearPctSeries = () => {
+        pctAxisSeries.__pctBase = null;
+        pctAxisSeries.__pctData = null;
+        pctAxisSeries.setData([]);
+      };
       if (!klineChartDedup.length) {
         klineZeroBasePrice = null;
         klineZeroBounds = null;
-        pctAxisSeries.setData([]);
+        clearPctSeries();
         return;
       }
 
@@ -4590,21 +4624,31 @@
       if (Number.isNaN(base) || base <= 0) {
         klineZeroBasePrice = null;
         klineZeroBounds = null;
-        pctAxisSeries.setData([]);
+        clearPctSeries();
         return;
       }
 
       let minPrice = Infinity;
       let maxPrice = -Infinity;
+      // The price scale unions every visible right-axis series, so the bounds must
+      // include visible MA / BOLL overlays or the right scale drifts off klineZeroBounds.
+      const overlayKeys = [];
+      [5, 10, 20, 60].forEach(p => {
+        if (state.maVisible[p]) overlayKeys.push(`ma${p}`);
+      });
+      if (state.bollVisible) overlayKeys.push('boll_upper', 'boll_lower');
       for (let i = fromIdx; i <= toIdx; i++) {
         const b = klineChartDedup[i];
         const lo = Number(b.low);
         const hi = Number(b.high);
         if (!Number.isNaN(lo)) minPrice = Math.min(minPrice, lo);
         if (!Number.isNaN(hi)) maxPrice = Math.max(maxPrice, hi);
-        if (state.bollVisible) {
-          if (b.boll_lower != null && !Number.isNaN(Number(b.boll_lower))) minPrice = Math.min(minPrice, Number(b.boll_lower));
-          if (b.boll_upper != null && !Number.isNaN(Number(b.boll_upper))) maxPrice = Math.max(maxPrice, Number(b.boll_upper));
+        for (const key of overlayKeys) {
+          const v = b[key] == null ? NaN : Number(b[key]);
+          if (!Number.isNaN(v)) {
+            minPrice = Math.min(minPrice, v);
+            maxPrice = Math.max(maxPrice, v);
+          }
         }
       }
       if (!Number.isFinite(minPrice) || !Number.isFinite(maxPrice)) {
@@ -4627,7 +4671,14 @@
         maxPct: ((maxPrice - base) / base) * 100
       };
 
+      // autoscaleInfoProvider is only re-queried when a series changes, so re-applying the
+      // (unchanged) visibility nudges both price scales to adopt the new bounds.
       pctAxisSeries.applyOptions({ visible: state.pctAxisVisible });
+
+      // Rebuilding the series is O(N); skip it when the base price and data are unchanged.
+      if (pctAxisSeries.__pctBase === base && pctAxisSeries.__pctData === klineChartDedup) return;
+      pctAxisSeries.__pctBase = base;
+      pctAxisSeries.__pctData = klineChartDedup;
       pctAxisSeries.setData(
         klineChartDedup.map(b => ({
           time: b.trade_date,
@@ -4705,6 +4756,7 @@
       const btn = document.getElementById('boll-toggle');
       if (btn) btn.classList.toggle('opacity-40', !state.bollVisible);
       Object.values(bollSeriesMap).forEach(s => s.applyOptions({ visible: state.bollVisible }));
+      if (state.klinePeriod !== 'intraday') updateKlinePctAxis();
       if (state.klineItems.length) {
         renderLegendForBar(state.klineItems[state.klineItems.length - 1]);
       }
@@ -4754,6 +4806,7 @@
       if (maSeriesMap[p]) {
         maSeriesMap[p].applyOptions({ visible: state.maVisible[p] });
       }
+      if (state.klinePeriod !== 'intraday') updateKlinePctAxis();
       if (state.klineItems.length) {
         renderLegendForBar(state.klineItems[state.klineItems.length - 1]);
       }
