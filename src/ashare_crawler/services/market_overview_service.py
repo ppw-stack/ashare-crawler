@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import statistics
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from ashare_crawler.models.market import AdjustType, KlinePeriod
@@ -38,6 +38,10 @@ _RANGE_DAYS: dict[str, int | None] = {
 }
 
 _OVERVIEW_SERIES_LIMIT = 5000
+
+# Trade dates are A-share (Asia/Shanghai) calendar dates; cutoffs must be derived from the same
+# clock, explicitly, rather than from the server's implicit local timezone.
+_SHANGHAI_TZ = timezone(timedelta(hours=8))
 
 _VALUATION_WINDOWS: dict[str, int | None] = {
     "3y": 365 * 3,
@@ -517,7 +521,9 @@ class MarketOverviewService:
         """Build the unified broad-market dashboard payload."""
         eff_range = range_key if range_key in _RANGE_DAYS else "3m"
         range_days = _RANGE_DAYS[eff_range]
-        cutoff = (date.today() - timedelta(days=range_days)) if range_days is not None else None
+        cutoff = (
+            datetime.now(tz=_SHANGHAI_TZ).date() - timedelta(days=range_days)
+        ) if range_days is not None else None
 
         indices = self.duckdb_store.query_market_indices()
         enriched_indices: list[dict[str, Any]] = []

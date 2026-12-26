@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -786,6 +786,31 @@ def test_market_overview_range_all_not_truncated_at_500(tmp_path):
         assert len(ov["margin_series"]) == 600
     finally:
         db_store.close()
+
+
+def test_market_overview_range_cutoff_uses_shanghai_trading_date(monkeypatch):
+    """The range cutoff must follow the A-share calendar date, not the server's local timezone or UTC."""
+    from unittest.mock import MagicMock
+
+    service_module = pytest.importorskip("ashare_crawler.services.market_overview_service")
+
+    # 2026-12-28 00:30 in Shanghai is still 2026-12-27 in UTC: the two calendars disagree here.
+    shanghai_tz = timezone(timedelta(hours=8))
+    requested_tz: list[object | None] = []
+
+    class _FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            requested_tz.append(tz)
+            return datetime(2026, 12, 28, 0, 30, tzinfo=shanghai_tz).astimezone(tz or shanghai_tz)
+
+    monkeypatch.setattr(service_module, "datetime", _FrozenDatetime)
+    svc = service_module.MarketOverviewService(MagicMock())
+    svc.get_overview(range_key="1m")
+    expected = date(2026, 12, 28) - timedelta(days=35)
+    for name in ("query_market_breadth", "query_market_capital_flow", "query_market_margin"):
+        assert getattr(svc.duckdb_store, name).call_args.kwargs["start_date"] == expected
+    assert shanghai_tz in requested_tz
 
 
 @pytest.mark.asyncio
