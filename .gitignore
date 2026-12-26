@@ -11,6 +11,10 @@
 tmp/
 temp/
 
+# Local scratch tooling & downloaded raw data (not part of the project)
+scratch/
+downloads/
+
 # Runtime data & databases
 data/
 *.duckdb
