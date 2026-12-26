@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -802,7 +802,8 @@ def test_market_overview_range_cutoff_uses_shanghai_trading_date(monkeypatch):
         @classmethod
         def now(cls, tz=None):
             requested_tz.append(tz)
-            return datetime(2026, 12, 28, 0, 30, tzinfo=shanghai_tz).astimezone(tz or shanghai_tz)
+            # 2026-12-28 00:30 Shanghai == 2026-12-27 16:30 UTC.
+            return datetime(2026, 12, 27, 16, 30, tzinfo=UTC).astimezone(tz or UTC)
 
     monkeypatch.setattr(service_module, "datetime", _FrozenDatetime)
     svc = service_module.MarketOverviewService(MagicMock())
