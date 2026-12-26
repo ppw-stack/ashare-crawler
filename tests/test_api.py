@@ -1018,6 +1018,75 @@ def test_api_stocks_board_filter(tmp_path):
         container.duckdb_store.close()
 
 
+def test_api_stocks_pct_filter(tmp_path):
+    """GET /api/stocks supports pct_filter for breadth groups and 11 distribution buckets."""
+    from datetime import datetime
+
+    from ashare_crawler.models.market import RealtimeQuote
+
+    settings = Settings(
+        data_dir=tmp_path,
+        duckdb_path=tmp_path / "test.duckdb",
+        parquet_dir=tmp_path / "parquet",
+        enable_scheduler=False,
+        _env_file=None,
+    )
+    container = build_container(settings)
+    container.duckdb_store.upsert_stocks(
+        [
+            StockInfo(symbol="600001.SH", code="600001", name="主板涨停", market="SH", source="exchange"),
+            StockInfo(symbol="600002.SH", code="600002", name="ST涨停", market="SH", source="exchange"),
+            StockInfo(symbol="600003.SH", code="600003", name="小涨股", market="SH", source="exchange"),
+            StockInfo(symbol="600004.SH", code="600004", name="平盘股", market="SH", source="exchange"),
+            StockInfo(symbol="600005.SH", code="600005", name="大跌股", market="SH", source="exchange"),
+            StockInfo(symbol="300001.SZ", code="300001", name="创业涨停", market="SZ", source="exchange"),
+        ]
+    )
+    now = datetime(2026, 12, 25, 15, 0, 0)
+    container.duckdb_store.upsert_realtime_quotes(
+        [
+            RealtimeQuote(symbol="600001.SH", name="主板涨停", price=11.0, volume=100, amount=1000, pct_change=10.0, quote_time=now, source="test"),
+            RealtimeQuote(symbol="600002.SH", name="ST涨停", price=5.25, volume=100, amount=1000, pct_change=5.0, quote_time=now, source="test"),
+            RealtimeQuote(symbol="600003.SH", name="小涨股", price=10.2, volume=100, amount=1000, pct_change=2.0, quote_time=now, source="test"),
+            RealtimeQuote(symbol="600004.SH", name="平盘股", price=10.0, volume=100, amount=1000, pct_change=0.0, quote_time=now, source="test"),
+            RealtimeQuote(symbol="600005.SH", name="大跌股", price=9.0, volume=100, amount=1000, pct_change=-10.0, quote_time=now, source="test"),
+            RealtimeQuote(symbol="300001.SZ", name="创业涨停", price=24.0, volume=100, amount=1000, pct_change=20.0, quote_time=now, source="test"),
+        ]
+    )
+    app = create_app(custom_container=container)
+    try:
+        with TestClient(app) as client:
+            r_up = client.get("/api/stocks", params={"pct_filter": "up"})
+            assert r_up.status_code == 200
+            assert r_up.json()["total"] == 4
+            assert {x["symbol"] for x in r_up.json()["items"]} == {"600001.SH", "600002.SH", "600003.SH", "300001.SZ"}
+
+            r_lu = client.get("/api/stocks", params={"pct_filter": "limit_up"})
+            assert r_lu.status_code == 200
+            assert {x["symbol"] for x in r_lu.json()["items"]} == {"600001.SH", "600002.SH", "300001.SZ"}
+
+            r_ld = client.get("/api/stocks", params={"pct_filter": "limit_down"})
+            assert r_ld.status_code == 200
+            assert [x["symbol"] for x in r_ld.json()["items"]] == ["600005.SH"]
+
+            r_flat = client.get("/api/stocks", params={"pct_filter": "flat"})
+            assert r_flat.status_code == 200
+            assert [x["symbol"] for x in r_flat.json()["items"]] == ["600004.SH"]
+
+            r_b = client.get("/api/stocks", params={"pct_filter": "0~3%"})
+            assert r_b.status_code == 200
+            assert [x["symbol"] for x in r_b.json()["items"]] == ["600003.SH"]
+
+            r_b_neg = client.get("/api/stocks", params={"pct_filter": "<-9%"})
+            assert r_b_neg.status_code == 200
+            assert [x["symbol"] for x in r_b_neg.json()["items"]] == ["600005.SH"]
+
+            r_bad = client.get("/api/stocks", params={"pct_filter": "invalid"})
+            assert r_bad.status_code == 400
+    finally:
+        container.duckdb_store.close()
+
+
 def test_api_proxy_status_routing_and_refresh(tmp_path):
     proxy_password = f"pw-{uuid.uuid4().hex}"
     settings = Settings(

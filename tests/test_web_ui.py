@@ -1404,6 +1404,9 @@ if (testCase === 'sidebar_fallback') {
   let lastLineData = [];
   let lastMarkers = [];
 
+  sandbox.requestAnimationFrame = () => {};
+  sandbox.initTVChart = () => {};
+  sandbox.resizeTVChart = () => {};
   sandbox.LightweightCharts = {
     createChart() {
       return {
@@ -1515,6 +1518,7 @@ if (testCase === 'sidebar_fallback') {
       clearBreadthDistHover();
       toggleBreadthDistBucket('<-9%');
       const readoutPinnedBucket = document.getElementById('mb-dist-readout').textContent;
+      const jumpedAfterBucket = { page: state.page, stockPctFilter: state.stockPctFilter, sidebarTab: state.sidebarTab };
       clearBreadthDistHover();
       const readoutAfterClearHover = document.getElementById('mb-dist-readout').textContent;
       toggleBreadthDistBucket('<-9%');
@@ -1540,6 +1544,7 @@ if (testCase === 'sidebar_fallback') {
         readoutHoverGroup,
         readoutPinnedBucket,
         readoutAfterClearHover,
+        jumpedAfterBucket,
         afterStepForward,
         afterStepBack,
         afterReset
@@ -2316,3 +2321,15 @@ def test_shortline_ladder_jump_displays_correct_stock_name():
     assert nameless["quoteName"] == "宁德时代"
     assert nameless["mobileName"] == "宁德时代"
     assert nameless["industry"] == "电池"
+
+
+def test_breadth_click_jumps_to_kline_with_pct_filter():
+    """Clicking breadth groups or distribution buckets jumps to K-line page with pct_filter."""
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    assert 'id="stock-pct-filter-bar"' in html
+    assert "function jumpToKlineByPctFilter(" in html
+    assert "function clearStockPctFilter(" in html
+    assert "params.set('pct_filter', pctFilter)" in html
+    assert "jumpToKlineByPctFilter(group);" in html
+    assert "jumpToKlineByPctFilter(bucket);" in html
+

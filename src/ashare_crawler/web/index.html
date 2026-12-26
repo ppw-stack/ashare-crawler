@@ -940,6 +940,10 @@
             <button type="button" data-board="bse" onclick="setStockBoardFilter('bse')"
               class="stock-board-pill py-1 rounded-md font-medium bg-surface-container-low text-on-surface-variant hover:text-on-surface text-center transition">北交所</button>
           </div>
+          <div id="stock-pct-filter-bar" class="hidden flex items-center justify-between gap-2 px-2 py-1 rounded-md bg-primary-fixed/60 border border-primary/25 text-[11px]">
+            <span class="truncate text-primary font-semibold">涨跌分类：<span id="stock-pct-filter-label">--</span></span>
+            <button type="button" onclick="clearStockPctFilter()" class="shrink-0 px-1.5 py-0.5 rounded bg-surface-container-lowest text-on-surface-variant hover:text-on-surface border border-outline-variant/80 text-[10px] font-medium transition">清除</button>
+          </div>
         </div>
         <div id="sidebar-list-header" class="grid grid-cols-12 items-center px-3 py-2 bg-surface-container-low/75 border-b border-outline-variant/80 text-[11px] font-semibold text-on-surface-variant shrink-0">
           <div class="col-span-6">名称 / 代码</div>
@@ -1955,6 +1959,7 @@
         loading: false,
         isFallback: false,
         board: '',
+        pctFilter: '',
         sortDir: '',
         requestSeq: 0
       },
@@ -1965,6 +1970,8 @@
         concept: 'desc'
       },
       stockBoardFilter: '',
+      stockPctFilter: '',
+      pendingPctFilterAutoSelect: false,
       sidebarIndicesCache: [],
       sidebarBoardsCache: [],
       activeBoardCode: null,
@@ -3227,11 +3234,16 @@
     }
 
     async function loadKlineWorkspace() {
-      await Promise.all([
+      const shouldAutoSelect = Boolean(state.pendingPctFilterAutoSelect);
+      state.pendingPctFilterAutoSelect = false;
+      const tasks = [
         loadBoards(),
-        loadSidebarItems(document.getElementById('stock-search').value.trim()),
-        selectSymbol(state.currentSymbol, state.currentStockMeta),
-      ]);
+        loadSidebarItems(document.getElementById('stock-search').value.trim(), false, shouldAutoSelect),
+      ];
+      if (!shouldAutoSelect) {
+        tasks.push(selectSymbol(state.currentSymbol, state.currentStockMeta));
+      }
+      await Promise.all(tasks);
     }
 
     function setSidebarTab(tab) {
@@ -3246,6 +3258,7 @@
       const col3 = document.getElementById('sidebar-col3-label');
       const boardFilterEl = document.getElementById('stock-board-filter');
       if (boardFilterEl) boardFilterEl.classList.toggle('hidden', tab !== 'stock');
+      renderStockPctFilterBar();
       if (tab === 'stock' || tab === 'index') {
         if (col2) col2.textContent = tab === 'index' ? '最新点位' : '最新价';
         if (col3) col3.textContent = '涨跌幅';
@@ -3310,6 +3323,81 @@
       loadSidebarItems(state.sidebarState.query, false, false);
     }
 
+    const PCT_FILTER_LABELS = {
+      up: '上涨',
+      flat: '平盘',
+      down: '下跌',
+      limit_up: '涨停',
+      limit_down: '跌停',
+      up5: '大涨(>5%)',
+      down5: '大跌(<-5%)',
+    };
+
+    function formatPctFilterLabel(filterKey) {
+      if (!filterKey) return '';
+      return PCT_FILTER_LABELS[filterKey] || filterKey;
+    }
+
+    function renderStockPctFilterBar() {
+      const bar = document.getElementById('stock-pct-filter-bar');
+      const labelEl = document.getElementById('stock-pct-filter-label');
+      if (!bar) return;
+      const active = state.sidebarTab === 'stock' && Boolean(state.stockPctFilter);
+      bar.classList.toggle('hidden', !active);
+      if (labelEl && active) {
+        labelEl.textContent = formatPctFilterLabel(state.stockPctFilter);
+      }
+    }
+
+    function clearStockPctFilter() {
+      state.stockPctFilter = '';
+      renderStockPctFilterBar();
+      if (state.sidebarTab === 'stock') {
+        loadSidebarItems(document.getElementById('stock-search').value.trim(), false, false);
+      }
+    }
+
+    function jumpToKlineByPctFilter(filterKey) {
+      if (!filterKey) return;
+      state.stockPctFilter = filterKey;
+      state.stockBoardFilter = '';
+      document.querySelectorAll('.stock-board-pill').forEach(btn => {
+        const active = (btn.dataset.board || '') === '';
+        btn.className = active
+          ? 'stock-board-pill py-1 rounded-md font-semibold bg-primary-fixed text-primary text-center transition'
+          : 'stock-board-pill py-1 rounded-md font-medium bg-surface-container-low text-on-surface-variant hover:text-on-surface text-center transition';
+      });
+      const searchEl = document.getElementById('stock-search');
+      if (searchEl) searchEl.value = '';
+      state.sidebarTab = 'stock';
+      state.sidebarState.tab = 'stock';
+      document.querySelectorAll('.sidebar-tab-btn').forEach(btn => {
+        const active = btn.dataset.stab === 'stock';
+        btn.className = active
+          ? 'sidebar-tab-btn py-1 rounded-md font-semibold bg-surface-container-lowest text-primary shadow-sm'
+          : 'sidebar-tab-btn py-1 rounded-md font-medium text-on-surface-variant hover:text-on-surface';
+      });
+      const boardFilterEl = document.getElementById('stock-board-filter');
+      if (boardFilterEl) boardFilterEl.classList.remove('hidden');
+      const col2 = document.getElementById('sidebar-col2-label');
+      if (col2) col2.textContent = '最新价';
+      const col3 = document.getElementById('sidebar-col3-label');
+      if (col3) col3.textContent = '涨跌幅';
+
+      const downKeys = new Set(['down', 'limit_down', 'down5', '<-9%', '-9~-7%', '-7~-5%', '-5~-3%', '-3~0%']);
+      const upKeys = new Set(['up', 'limit_up', 'up5', '0~3%', '3~5%', '5~7%', '7~9%', '>9%']);
+      if (upKeys.has(filterKey)) {
+        state.sidebarSort.stock = 'desc';
+      } else if (downKeys.has(filterKey)) {
+        state.sidebarSort.stock = 'asc';
+      } else {
+        state.sidebarSort.stock = '';
+      }
+      renderStockPctFilterBar();
+      state.pendingPctFilterAutoSelect = true;
+      switchPage('kline');
+    }
+
     function setStockBoardFilter(board) {
       state.stockBoardFilter = board || '';
       document.querySelectorAll('.stock-board-pill').forEach(btn => {
@@ -3358,16 +3446,19 @@
     async function loadSidebarItems(query = '', append = false, autoSelectFirst = false) {
       const tab = state.sidebarTab;
       const board = tab === 'stock' ? (state.stockBoardFilter || '') : '';
+      const pctFilter = tab === 'stock' ? (state.stockPctFilter || '') : '';
       const sortDir = (state.sidebarSort && state.sidebarSort[tab]) || '';
       const s = state.sidebarState;
       updateSidebarSortIcon();
+      renderStockPctFilterBar();
       if (append) {
-        if (s.loading || !s.hasMore || s.tab !== tab || s.query !== query || s.board !== board || s.sortDir !== sortDir) return false;
+        if (s.loading || !s.hasMore || s.tab !== tab || s.query !== query || s.board !== board || s.pctFilter !== pctFilter || s.sortDir !== sortDir) return false;
       } else {
         s.requestSeq += 1;
         s.tab = tab;
         s.query = query;
         s.board = board;
+        s.pctFilter = pctFilter;
         s.sortDir = sortDir;
         s.offset = 0;
         s.total = 0;
@@ -3453,6 +3544,7 @@
           const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
           if (query) params.set('q', query);
           if (board) params.set('board', board);
+          if (pctFilter) params.set('pct_filter', pctFilter);
           if (sortDir) {
             params.set('sort_by', 'pct_change');
             params.set('sort_dir', sortDir);
@@ -3466,7 +3558,7 @@
           let total = data.total != null ? Number(data.total) : (offset + items.length);
           let hasMore = data.has_more != null ? Boolean(data.has_more) : (offset + items.length < total);
           let isFallback = false;
-          if (!append && !items.length && !query && !board) {
+          if (!append && !items.length && !query && !board && !pctFilter) {
             items = DEFAULT_STOCKS;
             total = items.length;
             hasMore = false;
@@ -6819,6 +6911,7 @@
       }
       state.market.hoveredDistTarget = null;
       applyBreadthDistHighlight();
+      jumpToKlineByPctFilter(group);
     }
 
     function hoverBreadthDistBucket(bucket) {
@@ -6837,6 +6930,7 @@
       }
       state.market.hoveredDistTarget = null;
       applyBreadthDistHighlight();
+      jumpToKlineByPctFilter(bucket);
     }
 
     function clearBreadthDistHover() {
