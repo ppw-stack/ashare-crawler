@@ -1213,6 +1213,38 @@ if (testCase === 'sidebar_fallback') {
     console.error(err);
     process.exit(1);
   });
+} else if (testCase === 'sync_trigger_periods') {
+  const requests = [];
+  sandbox.syncRequests = requests;
+  sandbox.loadScrapingWorkspace = () => {};
+  sandbox.document.querySelectorAll = (selector) => {
+    if (selector === '.sync-period:checked') {
+      return (requests.length < 2 ? ['1d', '1w'] : []).map(value => ({ value }));
+    }
+    return [];
+  };
+  sandbox.fetch = async (url, options) => {
+    requests.push({ body: JSON.parse(options.body) });
+    return { ok: true, status: 200, json: async () => ({ status: 'completed' }) };
+  };
+
+  (async () => {
+    const outcome = await vm.runInContext(`
+      (async () => {
+        selectSyncAction('market_overview');
+        await triggerSync();
+        selectSyncAction('index_kline');
+        await triggerSync();
+        // index_kline 仍未勾选任何周期时应由前端拦截，不会发出请求。
+        await triggerSync();
+        return syncRequests.map(r => r.body);
+      })()
+    `, ctx);
+    console.log(JSON.stringify(outcome));
+  })().catch(err => {
+    console.error(err);
+    process.exit(1);
+  });
 } else {
   throw new Error('Unknown testCase: ' + testCase);
 }
@@ -1685,3 +1717,16 @@ def test_kline_zero_axis_and_signed_pct_scale_present():
     assert "function updateKlinePctAxis()" in html
     assert "function updateIntradayPctAxis(" in html
     assert "function togglePctAxis()" in html
+
+
+def test_sync_trigger_omits_periods_for_market_overview():
+    """market_overview 不带 periods，让服务端默认周期（日线 / 周线 / 月线）生效。"""
+    out = _run_ui_case("sync_trigger_periods")
+    overview, index_kline = out
+
+    assert "periods" not in overview
+    assert overview["action"] == "market_overview"
+
+    # K 线类任务行为不变：勾选了周期才发送，未勾选时由前端拦截、不发请求。
+    assert index_kline["periods"] == ["1d", "1w"]
+    assert len(out) == 2

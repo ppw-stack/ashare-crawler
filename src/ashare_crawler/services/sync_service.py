@@ -3000,11 +3000,13 @@ class SyncService:
         self,
         *,
         symbols: list[str] | None = None,
-        include_intraday: bool = False,
+        periods: list[KlinePeriod] | None = None,
+        include_intraday: bool = True,
         preferred_provider: str | None = None,
     ) -> dict[str, Any]:
         """Run all broad-market sync sub-tasks with fault isolation."""
         job_id = f"mkt-{uuid.uuid4().hex[:8]}"
+        target_periods = periods or [KlinePeriod.DAILY, KlinePeriod.WEEKLY, KlinePeriod.MONTHLY]
         steps = [
             "index_realtime",
             "index_kline",
@@ -3039,7 +3041,7 @@ class SyncService:
             "index_kline",
             self.sync_market_indices_kline(
                 symbols=symbols,
-                periods=[KlinePeriod.DAILY],
+                periods=target_periods,
                 incremental=True,
                 preferred_provider=preferred_provider,
             ),

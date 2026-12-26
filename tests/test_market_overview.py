@@ -680,3 +680,45 @@ def test_market_api_endpoints_and_index_kline_rules(tmp_path):
             assert stats["market_margin_days"] == 1
     finally:
         container.duckdb_store.close()
+
+
+@pytest.mark.asyncio
+async def test_sync_market_overview_defaults_to_all_periods_and_intraday(tmp_path):
+    """sync_market_overview defaults to syncing 1d/1w/1M index klines and intraday data."""
+    from unittest.mock import AsyncMock
+
+    from ashare_crawler.providers.router import FailoverRouter
+    from ashare_crawler.services.sync_service import SyncService
+
+    pq_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "ashare.duckdb", pq_store)
+    try:
+        svc = SyncService(
+            router=FailoverRouter(providers={}),
+            parquet_store=pq_store,
+            duckdb_store=db_store,
+        )
+        svc.sync_market_indices_realtime = AsyncMock(return_value={"status": "completed"})
+        svc.sync_market_indices_kline = AsyncMock(return_value={"status": "completed"})
+        svc.sync_market_indices_intraday = AsyncMock(return_value={"status": "completed"})
+        svc.sync_market_breadth = AsyncMock(return_value={"status": "completed"})
+        svc.sync_market_capital_flow = AsyncMock(return_value={"status": "completed"})
+        svc.sync_market_margin = AsyncMock(return_value={"status": "completed"})
+        svc.sync_index_valuation = AsyncMock(return_value={"status": "completed"})
+
+        res = await svc.sync_market_overview()
+        assert res["status"] == "completed"
+        assert res["completed"] == 7
+        assert res["failed"] == 0
+        svc.sync_market_indices_kline.assert_awaited_once_with(
+            symbols=None,
+            periods=[KlinePeriod.DAILY, KlinePeriod.WEEKLY, KlinePeriod.MONTHLY],
+            incremental=True,
+            preferred_provider=None,
+        )
+        svc.sync_market_indices_intraday.assert_awaited_once_with(
+            symbols=None,
+            preferred_provider=None,
+        )
+    finally:
+        db_store.close()
