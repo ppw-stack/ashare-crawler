@@ -847,6 +847,7 @@ class EltdxProvider(BaseProvider):
                     LimitLadderRow(
                         trade_date=resolved_date,
                         symbol=sym,
+                        stock_name=str(getattr(row, "name", "") or "").strip(),
                         ladder_level=max(0, int(getattr(row, "ladder_level", 0) or 0)),
                         limit_board_text=str(getattr(row, "limit_board_text", "") or "").strip(),
                         limit_status=status,  # type: ignore[arg-type]
@@ -888,6 +889,7 @@ class EltdxProvider(BaseProvider):
                         lianban_count=max(0, int(getattr(row, "lianban_count", 0) or 0)),
                         total_seal_amount=round(float(getattr(row, "total_seal_amount", 0.0) or 0.0), 2),
                         leader_symbol=_norm_sym(getattr(row, "leader_code", None)),
+                        leader_name=str(getattr(row, "leader_name", "") or "").strip(),
                         leader_ladder_level=max(0, int(getattr(row, "leader_ladder_level", 0) or 0)),
                         source=self.name,
                     )
