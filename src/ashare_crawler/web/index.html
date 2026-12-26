@@ -6998,8 +6998,8 @@
       syncBreadthMetricCardHighlight();
     }
 
-    function updateMarketBreadthChartSeriesData() {
-      const series = state.market.breadthSeries || [];
+    function updateMarketBreadthChartSeriesData(seriesOverride) {
+      const series = seriesOverride || state.market.breadthSeries || [];
       if (!series.length || !marketBreadthAmtSeries || !marketBreadthLineSeries) return;
       const metricKey = state.market.breadthMetric || 'advance_ratio';
       const pinnedDate = state.market.selectedBreadthDate;
@@ -7187,7 +7187,7 @@
           marketBreadthResizeObserver.observe(container);
         }
       }
-      updateMarketBreadthChartSeriesData();
+      updateMarketBreadthChartSeriesData(series);
       marketBreadthChart.timeScale().fitContent();
     }
 

@@ -1556,6 +1556,13 @@ if (testCase === 'sidebar_fallback') {
   out.markersWhenPinned = lastMarkers;
   out.amtColorsWhenPinned = lastAmtData.map(d => ({ time: d.time, color: d.color }));
 
+  // Fallback path: breadthSeries empty, overview.breadth_series still renders
+  vm.runInContext(`
+    state.market.breadthSeries = [];
+    setBreadthLineMetric('advance_ratio');
+  `, ctx);
+  out.lineAfterFallback = lastLineData;
+
   console.log(JSON.stringify(out));
 } else if (testCase === 'shortline_jump_stock_name') {
   const fetchedUrls = [];
@@ -2194,7 +2201,10 @@ def test_sync_trigger_omits_periods_for_market_overview():
 
 def test_market_breadth_and_distribution_linkage():
     """市场宽度与涨跌分布支持趋势图悬停预览、点击锁定、日期步进以及分布区间双向联动。"""
-    html = INDEX_HTML.read_text(encoding="utf-8")
+    try:
+        html = INDEX_HTML.read_text(encoding="utf-8")
+    except OSError as exc:
+        pytest.fail(f"无法读取前端页面 {INDEX_HTML}: {exc}")
     assert 'id="btn-breadth-prev"' in html
     assert 'id="btn-breadth-next"' in html
     assert 'id="btn-breadth-reset"' in html
@@ -2263,6 +2273,12 @@ def test_market_breadth_and_distribution_linkage():
     assert out["lineAfterMa60"] == [
         {"time": "2026-12-24", "value": 44.2},
         {"time": "2026-12-25", "value": 56.8},
+    ]
+
+    # Fallback path with empty breadthSeries still renders overview.breadth_series
+    assert out["lineAfterFallback"] == [
+        {"time": "2026-12-24", "value": 24.0},
+        {"time": "2026-12-25", "value": 76.0},
     ]
 
 
