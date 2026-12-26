@@ -20,9 +20,11 @@ T = TypeVar("T")
 # - baostock kline calls are serialized by a process-global lock
 # - eastmoney kline frequently disconnects under high-concurrency batch syncs
 # - exchange realtime fetches one symbol per HTTP request (no batching)
+# - alternating eltdx/ths for boards would persist duplicate tdx_*/ths_* rows in concept_boards
 _LOAD_BALANCE_EXCLUSIONS: dict[str, frozenset[str]] = {
     "kline": frozenset({"baostock", "eastmoney"}),
     "realtime": frozenset({"exchange"}),
+    "boards": frozenset({"eltdx", "ths"}),
     "intraday": frozenset({"eastmoney", "ths"}),
     "auction": frozenset({"eastmoney"}),
 }
@@ -71,9 +73,9 @@ class FailoverRouter:
         "kline": ["tencent", "eastmoney"],
         "realtime": ["eastmoney", "tencent", "xueqiu"],
         "adj_factor": ["eastmoney", "baostock"],
-        "boards": ["ths"],
-        "board_members": ["ths"],
-        "board_kline": ["ths"],
+        "boards": ["eltdx", "ths"],
+        "board_members": ["eltdx", "ths"],
+        "board_kline": ["eltdx", "ths"],
         "intraday": ["tencent", "eastmoney", "ths"],
         "auction": ["eltdx", "eastmoney"],
         "market_capital_flow": ["eastmoney"],

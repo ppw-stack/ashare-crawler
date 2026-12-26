@@ -37,6 +37,7 @@ from ashare_crawler.models.market_overview import (
     MarketIndexInfo,
     MarketMarginDaily,
 )
+from ashare_crawler.models.shortline import ShortlineSnapshot
 from ashare_crawler.models.symbol import is_board_code, is_index_symbol
 from ashare_crawler.storage.parquet_store import ParquetStore
 
@@ -281,6 +282,69 @@ class DuckDBStore:
                     PRIMARY KEY (symbol, trade_date)
                 );
                 CREATE INDEX IF NOT EXISTS idx_index_valuation_date ON index_valuation_daily(trade_date);
+
+                CREATE TABLE IF NOT EXISTS shortline_market_stats (
+                    trade_date DATE PRIMARY KEY,
+                    up_count INTEGER NOT NULL DEFAULT 0,
+                    down_count INTEGER NOT NULL DEFAULT 0,
+                    neutral_count INTEGER NOT NULL DEFAULT 0,
+                    suspended_count INTEGER NOT NULL DEFAULT 0,
+                    total_count INTEGER NOT NULL DEFAULT 0,
+                    limit_up_count INTEGER NOT NULL DEFAULT 0,
+                    limit_down_count INTEGER NOT NULL DEFAULT 0,
+                    touched_count INTEGER NOT NULL DEFAULT 0,
+                    lianban_count INTEGER NOT NULL DEFAULT 0,
+                    highest_ladder INTEGER NOT NULL DEFAULT 0,
+                    total_amount DOUBLE NOT NULL DEFAULT 0.0,
+                    total_volume DOUBLE NOT NULL DEFAULT 0.0,
+                    total_market_cap DOUBLE NOT NULL DEFAULT 0.0,
+                    source VARCHAR NOT NULL DEFAULT 'eltdx',
+                    updated_at TIMESTAMP NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS shortline_limit_ladder (
+                    trade_date DATE NOT NULL,
+                    symbol VARCHAR NOT NULL,
+                    stock_name VARCHAR NOT NULL DEFAULT '',
+                    ladder_level INTEGER NOT NULL DEFAULT 1,
+                    limit_board_text VARCHAR NOT NULL DEFAULT '',
+                    limit_status VARCHAR NOT NULL DEFAULT 'sealed',
+                    limit_up_streak_days INTEGER NOT NULL DEFAULT 0,
+                    year_limit_up_days INTEGER NOT NULL DEFAULT 0,
+                    pre_close DOUBLE,
+                    open_price DOUBLE,
+                    open_change_pct DOUBLE,
+                    open_amount DOUBLE,
+                    opening_rush DOUBLE,
+                    open_volume_ratio DOUBLE,
+                    seal_amount DOUBLE,
+                    seal_to_amount_ratio DOUBLE,
+                    seal_to_float_ratio DOUBLE,
+                    float_market_value DOUBLE,
+                    pe_ttm DOUBLE,
+                    source VARCHAR NOT NULL DEFAULT 'eltdx',
+                    updated_at TIMESTAMP NOT NULL,
+                    PRIMARY KEY (trade_date, symbol)
+                );
+                CREATE INDEX IF NOT EXISTS idx_shortline_ladder_date ON shortline_limit_ladder(trade_date);
+
+                CREATE TABLE IF NOT EXISTS shortline_theme_strength (
+                    trade_date DATE NOT NULL,
+                    rank INTEGER NOT NULL,
+                    topic_id VARCHAR NOT NULL,
+                    topic_name VARCHAR NOT NULL,
+                    limit_up_count INTEGER NOT NULL DEFAULT 0,
+                    highest_ladder_level INTEGER NOT NULL DEFAULT 0,
+                    lianban_count INTEGER NOT NULL DEFAULT 0,
+                    total_seal_amount DOUBLE NOT NULL DEFAULT 0.0,
+                    leader_symbol VARCHAR,
+                    leader_name VARCHAR NOT NULL DEFAULT '',
+                    leader_ladder_level INTEGER NOT NULL DEFAULT 0,
+                    source VARCHAR NOT NULL DEFAULT 'eltdx',
+                    updated_at TIMESTAMP NOT NULL,
+                    PRIMARY KEY (trade_date, topic_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_shortline_theme_date ON shortline_theme_strength(trade_date);
                 """
             )
             self._seed_default_market_indices()
@@ -2692,3 +2756,228 @@ class DuckDBStore:
                 params,
             )
             return self._fetchall_dicts(cur)
+
+    def upsert_shortline_snapshot(self, snapshot: ShortlineSnapshot) -> dict[str, int]:
+        """Persist a full daily shortline snapshot (market stats, limit ladder, theme strength)."""
+        now = datetime.now()
+        td = snapshot.trade_date
+        ms = snapshot.market_stat
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO shortline_market_stats (
+                    trade_date, up_count, down_count, neutral_count, suspended_count,
+                    total_count, limit_up_count, limit_down_count, touched_count,
+                    lianban_count, highest_ladder, total_amount, total_volume,
+                    total_market_cap, source, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (trade_date) DO UPDATE SET
+                    up_count = EXCLUDED.up_count,
+                    down_count = EXCLUDED.down_count,
+                    neutral_count = EXCLUDED.neutral_count,
+                    suspended_count = EXCLUDED.suspended_count,
+                    total_count = EXCLUDED.total_count,
+                    limit_up_count = EXCLUDED.limit_up_count,
+                    limit_down_count = EXCLUDED.limit_down_count,
+                    touched_count = EXCLUDED.touched_count,
+                    lianban_count = EXCLUDED.lianban_count,
+                    highest_ladder = EXCLUDED.highest_ladder,
+                    total_amount = EXCLUDED.total_amount,
+                    total_volume = EXCLUDED.total_volume,
+                    total_market_cap = EXCLUDED.total_market_cap,
+                    source = EXCLUDED.source,
+                    updated_at = EXCLUDED.updated_at
+                """,
+                [
+                    td,
+                    ms.up_count,
+                    ms.down_count,
+                    ms.neutral_count,
+                    ms.suspended_count,
+                    ms.total_count,
+                    ms.limit_up_count,
+                    ms.limit_down_count,
+                    ms.touched_count,
+                    ms.lianban_count,
+                    ms.highest_ladder,
+                    ms.total_amount,
+                    ms.total_volume,
+                    ms.total_market_cap,
+                    ms.source,
+                    now,
+                ],
+            )
+            self._conn.execute("DELETE FROM shortline_limit_ladder WHERE trade_date = ?", [td])
+            if snapshot.limit_ladder:
+                self._conn.executemany(
+                    """
+                    INSERT INTO shortline_limit_ladder (
+                        trade_date, symbol, stock_name, ladder_level, limit_board_text,
+                        limit_status, limit_up_streak_days, year_limit_up_days,
+                        pre_close, open_price, open_change_pct, open_amount,
+                        opening_rush, open_volume_ratio, seal_amount,
+                        seal_to_amount_ratio, seal_to_float_ratio, float_market_value,
+                        pe_ttm, source, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    [
+                        [
+                            td,
+                            r.symbol,
+                            r.stock_name,
+                            r.ladder_level,
+                            r.limit_board_text,
+                            r.limit_status,
+                            r.limit_up_streak_days,
+                            r.year_limit_up_days,
+                            r.pre_close,
+                            r.open_price,
+                            r.open_change_pct,
+                            r.open_amount,
+                            r.opening_rush,
+                            r.open_volume_ratio,
+                            r.seal_amount,
+                            r.seal_to_amount_ratio,
+                            r.seal_to_float_ratio,
+                            r.float_market_value,
+                            r.pe_ttm,
+                            r.source,
+                            now,
+                        ]
+                        for r in snapshot.limit_ladder
+                    ],
+                )
+            self._conn.execute("DELETE FROM shortline_theme_strength WHERE trade_date = ?", [td])
+            if snapshot.theme_strength:
+                self._conn.executemany(
+                    """
+                    INSERT INTO shortline_theme_strength (
+                        trade_date, rank, topic_id, topic_name, limit_up_count,
+                        highest_ladder_level, lianban_count, total_seal_amount,
+                        leader_symbol, leader_name, leader_ladder_level, source, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    [
+                        [
+                            td,
+                            t.rank,
+                            t.topic_id,
+                            t.topic_name,
+                            t.limit_up_count,
+                            t.highest_ladder_level,
+                            t.lianban_count,
+                            t.total_seal_amount,
+                            t.leader_symbol,
+                            t.leader_name,
+                            t.leader_ladder_level,
+                            t.source,
+                            now,
+                        ]
+                        for t in snapshot.theme_strength
+                    ],
+                )
+        return {
+            "ladder_rows": len(snapshot.limit_ladder),
+            "theme_rows": len(snapshot.theme_strength),
+        }
+
+    def query_shortline_dates(self, limit: int = 30) -> list[str]:
+        """Return available shortline snapshot dates in descending order."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT trade_date
+                FROM shortline_market_stats
+                ORDER BY trade_date DESC
+                LIMIT ?
+                """,
+                [max(1, limit)],
+            ).fetchall()
+        return [str(r[0]) for r in rows]
+
+    def query_shortline_overview(self, trade_date: date | None = None) -> dict[str, Any]:
+        """Return shortline market stats, limit ladder, and theme strength for a trading day."""
+        available = self.query_shortline_dates(limit=30)
+        if not available:
+            return {
+                "trade_date": None,
+                "available_dates": [],
+                "market_stat": None,
+                "limit_ladder": [],
+                "theme_strength": [],
+            }
+        target_str = str(trade_date) if trade_date is not None else available[0]
+        with self._lock:
+            stat_rows = self._fetchall_dicts(
+                self._conn.execute(
+                    "SELECT * FROM shortline_market_stats WHERE trade_date = ?",
+                    [target_str],
+                )
+            )
+            ladder_rows = self._fetchall_dicts(
+                self._conn.execute(
+                    """
+                    SELECT
+                        l.trade_date,
+                        l.symbol,
+                        COALESCE(NULLIF(l.stock_name, ''), u.name, '') AS stock_name,
+                        l.ladder_level,
+                        l.limit_board_text,
+                        l.limit_status,
+                        l.limit_up_streak_days,
+                        l.year_limit_up_days,
+                        l.pre_close,
+                        l.open_price,
+                        l.open_change_pct,
+                        l.open_amount,
+                        l.opening_rush,
+                        l.open_volume_ratio,
+                        l.seal_amount,
+                        l.seal_to_amount_ratio,
+                        l.seal_to_float_ratio,
+                        l.float_market_value,
+                        l.pe_ttm,
+                        l.source
+                    FROM shortline_limit_ladder l
+                    LEFT JOIN stock_universe u ON l.symbol = u.symbol
+                    WHERE l.trade_date = ?
+                    ORDER BY
+                        CASE WHEN l.limit_status = 'sealed' THEN 0 ELSE 1 END ASC,
+                        l.ladder_level DESC,
+                        COALESCE(l.seal_amount, 0) DESC,
+                        l.symbol ASC
+                    """,
+                    [target_str],
+                )
+            )
+            theme_rows = self._fetchall_dicts(
+                self._conn.execute(
+                    """
+                    SELECT
+                        t.trade_date,
+                        t.rank,
+                        t.topic_id,
+                        t.topic_name,
+                        t.limit_up_count,
+                        t.highest_ladder_level,
+                        t.lianban_count,
+                        t.total_seal_amount,
+                        t.leader_symbol,
+                        COALESCE(NULLIF(t.leader_name, ''), u.name, '') AS leader_name,
+                        t.leader_ladder_level,
+                        t.source
+                    FROM shortline_theme_strength t
+                    LEFT JOIN stock_universe u ON t.leader_symbol = u.symbol
+                    WHERE t.trade_date = ?
+                    ORDER BY t.rank ASC
+                    """,
+                    [target_str],
+                )
+            )
+        return {
+            "trade_date": target_str if stat_rows else None,
+            "available_dates": available,
+            "market_stat": stat_rows[0] if stat_rows else None,
+            "limit_ladder": ladder_rows,
+            "theme_strength": theme_rows,
+        }

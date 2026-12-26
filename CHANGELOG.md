@@ -6,6 +6,11 @@
 
 ### Added
 
+- **新增短线情绪 · 涨停梯队 · 题材强度面板与 `GET /api/shortline/overview`**：基于免 Cookie 的 ELTDX（通达信 7709 协议）
+  读取全市场涨跌停/连板统计、涨停梯队与题材强度排名，落盘 `shortline_market_stats`、`shortline_limit_ladder`、
+  `shortline_theme_strength`；支持面板「同步短线」按钮与 `POST /api/sync/trigger`（`action=shortline`）手动同步。
+- **新增免 Cookie 的 ELTDX 板块数据源**：`boards` / `board_members` / `board_kline` 优先使用 `eltdx`（`tdx_*` 板块），
+  失败时回退到 `ths`；`boards` 不再在 `eltdx`/`ths` 间轮询，避免 `concept_boards` 重复写入两套板块。
 - **新增大盘指标看板**：内置 10 只核心宽基指数（上证指数、深证成指、创业板指、科创50、北证50、沪深300、上证50、
   中证500、中证1000、中证全指），提供核心指数行情、市场宽度（涨跌家数、分板块涨跌停、11 档涨跌幅分布、
   沪深京成交额及环比、站上 MA20/MA60 占比）、主力资金流向（日度/分时）、两融余额与指数估值分位（3Y/5Y/10Y/ALL）。

@@ -293,3 +293,27 @@
 - **开关与自定义**：`ASHARE_MARKET_SYNC_ENABLED`（默认 `true`）控制大盘定时同步；`ASHARE_MARKET_INDICES` 可选覆盖跟踪指数列表。
 - **监控与回滚**：`GET /api/health` 返回 `market_index_count`、`market_breadth_days`、`market_capital_flow_days`、`market_margin_days`、`index_valuation_rows`；将 `ASHARE_MARKET_SYNC_ENABLED=false` 重启即可关闭大盘定时同步，新增 DuckDB 表不影响旧版运行。
 
+## 短线情绪、涨停梯队与题材强度（ELTDX）
+
+市场页新增「短线情绪 · 涨停梯队 · 题材强度」面板，数据来自免 Cookie 的 ELTDX（通达信 7709 协议，仅限个人学习与非商业研究）。
+
+- **短线情绪**：全市场上涨/下跌/平盘家数、涨停/跌停/炸板家数、连板家数、最高连板高度与成交额汇总。
+- **涨停梯队**：已封板（以及可选触板）个股的连板高度、连板天数、开板/封单、换手与估值等明细。
+- **题材强度**：涨停个股按题材聚合的涨停家数、最高连板、连板家数与封单额排名。
+- 数据按交易日幂等落盘至 `shortline_market_stats`、`shortline_limit_ladder`、`shortline_theme_strength`；
+  仅在数据源返回交易日时写入，无法确定交易日时同步失败且不落盘。
+
+### 接口
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/api/shortline/overview` | 返回指定 `trade_date` 的短线快照；省略时取最新交易日，并返回 `available_dates` |
+| `POST` | `/api/sync/trigger` | 传 `{"action": "shortline"}` 手动拉取最新快照并落盘 |
+
+### 手动同步与回滚
+
+- 在面板右上角点击「同步短线」，或调用 `POST /api/sync/trigger`（`{"action": "shortline"}`）触发同步；
+  可通过 `GET /api/jobs` 查看 `shortline` 任务状态与失败信息。
+- 该同步不随定时任务自动执行，也没有独立开关；ELTDX 请求速率由 `ASHARE_ELTDX_RATE_LIMIT` 控制。
+- 回滚：回退代码即可，新增 DuckDB 表不影响旧版运行；已落盘数据可按需保留。
+

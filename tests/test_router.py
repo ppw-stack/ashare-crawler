@@ -238,13 +238,37 @@ async def test_router_load_balance_round_robin_and_skips_cooling():
 
 
 @pytest.mark.asyncio
+async def test_router_boards_stays_on_priority_provider_instead_of_load_balancing():
+    """Round-robin between eltdx/ths would duplicate tdx_*/ths_* rows in concept_boards."""
+    async with httpx.AsyncClient() as client:
+        p_eltdx = _HealthyFallbackProvider(client=client)
+        p_eltdx.name = "eltdx"
+        p_eltdx.capabilities = ProviderCapabilities(boards=True)
+        p_ths = _HealthyFallbackProvider(client=client)
+        p_ths.name = "ths"
+        p_ths.capabilities = ProviderCapabilities(boards=True)
+        router = FailoverRouter(providers={"eltdx": p_eltdx, "ths": p_ths})
+
+        async def pick(provider):
+            return provider.name
+
+        picked = [
+            await router.execute("boards", pick, load_balance=True)
+            for _ in range(3)
+        ]
+
+        assert picked == ["eltdx", "eltdx", "eltdx"]
+        assert router.health["ths"].total_requests == 0
+
+
+@pytest.mark.asyncio
 async def test_router_default_load_balance_pool_skips_unsafe_providers():
     assert FailoverRouter.LOAD_BALANCE_POOLS["stock_list"] == ["exchange"]
     assert FailoverRouter.LOAD_BALANCE_POOLS["kline"] == ["tencent"]
     assert FailoverRouter.LOAD_BALANCE_POOLS["realtime"] == ["eastmoney", "tencent", "xueqiu"]
-    assert FailoverRouter.LOAD_BALANCE_POOLS["boards"] == ["ths"]
-    assert FailoverRouter.LOAD_BALANCE_POOLS["board_members"] == ["ths"]
-    assert FailoverRouter.LOAD_BALANCE_POOLS["board_kline"] == ["ths"]
+    assert FailoverRouter.LOAD_BALANCE_POOLS["boards"] == []
+    assert FailoverRouter.LOAD_BALANCE_POOLS["board_members"] == ["eltdx", "ths"]
+    assert FailoverRouter.LOAD_BALANCE_POOLS["board_kline"] == ["eltdx", "ths"]
     assert FailoverRouter.LOAD_BALANCE_POOLS["intraday"] == ["tencent"]
     assert FailoverRouter.LOAD_BALANCE_POOLS["auction"] == ["eltdx"]
     assert FailoverRouter.DEFAULT_PRIORITIES["intraday"] == ["tencent", "eastmoney", "ths"]
@@ -252,7 +276,8 @@ async def test_router_default_load_balance_pool_skips_unsafe_providers():
     assert FailoverRouter.DEFAULT_PRIORITIES["market_capital_flow"] == ["eastmoney"]
     assert FailoverRouter.DEFAULT_PRIORITIES["market_margin"] == ["eastmoney"]
     assert FailoverRouter.DEFAULT_PRIORITIES["index_valuation"] == ["market_valuation"]
-    assert FailoverRouter.DEFAULT_PRIORITIES["board_kline"] == ["ths"]
+    assert FailoverRouter.DEFAULT_PRIORITIES["board_kline"] == ["eltdx", "ths"]
+    assert "eltdx" in FailoverRouter.DEFAULT_PRIORITIES["boards"]
     assert "ths" in FailoverRouter.DEFAULT_PRIORITIES["boards"]
 
     async with httpx.AsyncClient() as client:

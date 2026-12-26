@@ -17,8 +17,22 @@ from typing import Any
 
 from loguru import logger
 
-from ashare_crawler.models.market import AuctionTick
-from ashare_crawler.models.symbol import Symbol, is_board_code
+from ashare_crawler.models.market import (
+    AdjustType,
+    AuctionTick,
+    BoardMember,
+    BoardType,
+    ConceptBoard,
+    KlineBar,
+    KlinePeriod,
+)
+from ashare_crawler.models.shortline import (
+    LimitLadderRow,
+    ShortlineMarketStat,
+    ShortlineSnapshot,
+    ThemeStrengthRow,
+)
+from ashare_crawler.models.symbol import Symbol, is_board_code, normalize_board_code
 from ashare_crawler.providers.base import (
     AsyncHttpClient,
     BaseProvider,
@@ -101,6 +115,9 @@ class EltdxProvider(BaseProvider):
 
     name = "eltdx"
     capabilities = ProviderCapabilities(
+        boards=True,
+        board_members=True,
+        board_kline=True,
         auction=True,
     )
     supports_historical_auction = True
@@ -387,3 +404,352 @@ class EltdxProvider(BaseProvider):
             raise ProviderError(
                 f"eltdx auction request failed for {sym.standard}: {exc}"
             ) from exc
+
+    async def fetch_boards(self, board_type: BoardType | None = None) -> list[ConceptBoard]:
+        """Fetch TDX concept/style board list via ``eltdx`` (cookie-free).
+
+        Raises:
+            ProviderError: If the TDX board quote request fails.
+        """
+        await self.limiter.acquire()
+        categories: list[tuple[str, BoardType]] = []
+        if board_type in (None, BoardType.CONCEPT):
+            categories.append(("概念", BoardType.CONCEPT))
+        if board_type in (None, BoardType.INDUSTRY):
+            categories.append(("风格", BoardType.INDUSTRY))
+
+        def _run() -> list[ConceptBoard]:
+            tdx = self._get_tdx_client()
+            boards: list[ConceptBoard] = []
+            seen: set[str] = set()
+            for cat, btype in categories:
+                table = tdx.helpers.board_quotes(category=cat)
+                for row in getattr(table, "rows", ()) or ():
+                    raw_code = str(getattr(row, "board_code", "") or "").strip()
+                    if len(raw_code) != 6 or not raw_code.isdigit():
+                        continue
+                    norm_code = f"tdx_{raw_code}"
+                    if norm_code in seen:
+                        continue
+                    seen.add(norm_code)
+                    name = str(getattr(row, "board_name", "") or "").strip() or norm_code
+                    pct_raw = getattr(row, "change_pct", None)
+                    pct = round(float(pct_raw), 2) if pct_raw is not None else None
+                    boards.append(
+                        ConceptBoard(
+                            board_code=norm_code,
+                            board_name=name,
+                            board_type=btype,
+                            pct_change=pct,
+                            source=self.name,
+                        )
+                    )
+            return boards
+
+        try:
+            return await asyncio.to_thread(_run)
+        except ProviderError:
+            raise
+        except Exception as exc:
+            raise ProviderError(f"eltdx board list fetch failed: {exc}") from exc
+
+    async def fetch_board_members(
+        self,
+        board_code: str,
+        board_type: BoardType,
+    ) -> list[BoardMember]:
+        """Fetch constituent stocks for a TDX board (`tdx_88xxxx`) without cookies.
+
+        Raises:
+            UnsupportedProviderError: If ``board_code`` is not a supported ``tdx_*`` board code.
+            ProviderError: If the TDX board member request fails.
+        """
+        if not is_board_code(board_code):
+            raise UnsupportedProviderError(f"eltdx does not support board code: {board_code}")
+        norm_code = normalize_board_code(board_code)
+        if not norm_code.startswith("tdx_"):
+            raise UnsupportedProviderError(
+                f"eltdx only supports tdx_* board codes, got: {board_code}"
+            )
+        raw_code = norm_code[4:]
+        await self.limiter.acquire()
+
+        def _run() -> list[BoardMember]:
+            tdx = self._get_tdx_client()
+            table = tdx.helpers.board_members(raw_code)
+            members: list[BoardMember] = []
+            seen: set[str] = set()
+            for row in getattr(table, "rows", ()) or ():
+                full_code = str(getattr(row, "full_code", "") or getattr(row, "code", "") or "").strip()
+                if not full_code:
+                    continue
+                try:
+                    sym = Symbol.from_any(full_code)
+                except ValueError:
+                    continue
+                if sym.standard in seen:
+                    continue
+                seen.add(sym.standard)
+                members.append(
+                    BoardMember(
+                        board_code=norm_code,
+                        board_type=board_type,
+                        symbol=sym.standard,
+                        stock_name=str(getattr(row, "name", "") or "").strip(),
+                        source=self.name,
+                    )
+                )
+            return members
+
+        try:
+            return await asyncio.to_thread(_run)
+        except (ProviderError, UnsupportedProviderError):
+            raise
+        except Exception as exc:
+            raise ProviderError(f"eltdx board members fetch failed for {norm_code}: {exc}") from exc
+
+    async def fetch_board_kline(
+        self,
+        board_code: str,
+        period: KlinePeriod,
+        start_date: date,
+        end_date: date,
+    ) -> list[KlineBar]:
+        """Fetch daily/weekly/monthly K-lines for a TDX board (`tdx_88xxxx`).
+
+        Raises:
+            UnsupportedProviderError: If ``board_code`` is not a supported ``tdx_*`` board code
+                or ``period`` is not a supported K-line period.
+            ProviderError: If the TDX board K-line request fails.
+        """
+        if not is_board_code(board_code):
+            raise UnsupportedProviderError(f"eltdx does not support board code: {board_code}")
+        norm_code = normalize_board_code(board_code)
+        if not norm_code.startswith("tdx_"):
+            raise UnsupportedProviderError(
+                f"eltdx only supports tdx_* board codes, got: {board_code}"
+            )
+        period_map = {
+            KlinePeriod.DAILY: "day",
+            KlinePeriod.WEEKLY: "week",
+            KlinePeriod.MONTHLY: "month",
+        }
+        tdx_period = period_map.get(period)
+        if tdx_period is None:
+            raise UnsupportedProviderError(f"eltdx does not support board K-line period: {period}")
+
+        raw_code = norm_code[4:]
+        span_days = max(30, (end_date - start_date).days + 15)
+        bar_count = min(800, max(60, span_days if period == KlinePeriod.DAILY else span_days // 5 + 30))
+        await self.limiter.acquire()
+
+        def _run() -> list[KlineBar]:
+            tdx = self._get_tdx_client()
+            series = tdx.bars.get(f"sh{raw_code}", period=tdx_period, count=bar_count)
+            raw_bars = getattr(series, "bars", ()) or ()
+            bars: list[KlineBar] = []
+            prev_close: float | None = None
+            for item in raw_bars:
+                dt_val = getattr(item, "time", None)
+                if isinstance(dt_val, datetime):
+                    t_date = dt_val.date()
+                elif isinstance(dt_val, date):
+                    t_date = dt_val
+                else:
+                    continue
+                open_p = _positive_float(getattr(item, "open", None))
+                high_p = _positive_float(getattr(item, "high", None))
+                low_p = _positive_float(getattr(item, "low", None))
+                close_p = _positive_float(getattr(item, "close", None))
+                if open_p is None or high_p is None or low_p is None or close_p is None:
+                    continue
+                vol_lots = float(getattr(item, "volume_lots", 0.0) or 0.0)
+                amt = float(getattr(item, "amount", 0.0) or 0.0)
+                chg = round(close_p - prev_close, 4) if prev_close else None
+                pct = _calc_pct_change(close_p, prev_close)
+                amp = round(((high_p - low_p) / prev_close) * 100.0, 2) if prev_close else None
+                prev_close = close_p
+                if start_date <= t_date <= end_date:
+                    bars.append(
+                        KlineBar(
+                            symbol=norm_code,
+                            period=period,
+                            adjust=AdjustType.NONE,
+                            trade_date=t_date,
+                            open=round(open_p, 4),
+                            high=round(high_p, 4),
+                            low=round(low_p, 4),
+                            close=round(close_p, 4),
+                            volume=round(vol_lots * 100.0, 2),
+                            amount=round(amt, 2),
+                            amplitude=amp,
+                            pct_change=pct,
+                            change_amount=chg,
+                            source=self.name,
+                        )
+                    )
+            bars.sort(key=lambda b: b.trade_date)
+            return bars
+
+        try:
+            return await asyncio.to_thread(_run)
+        except (ProviderError, UnsupportedProviderError):
+            raise
+        except Exception as exc:
+            raise ProviderError(f"eltdx board K-line fetch failed for {norm_code}: {exc}") from exc
+
+    async def fetch_shortline_snapshot(
+        self,
+        *,
+        include_touched: bool = True,
+        theme_count: int = 30,
+    ) -> ShortlineSnapshot:
+        """Fetch market shortline stats, limit-up ladder, and theme strength rank via ``eltdx``.
+
+        Raises:
+            ProviderError: If the TDX shortline snapshot request fails.
+        """
+        await self.limiter.acquire()
+
+        def _opt_float(val: Any, digits: int = 4) -> float | None:
+            if val is None:
+                return None
+            try:
+                f = float(val)
+            except (TypeError, ValueError):
+                return None
+            return round(f, digits)
+
+        def _norm_sym(raw: Any) -> str | None:
+            text = str(raw or "").strip()
+            if not text:
+                return None
+            try:
+                return Symbol.from_any(text).standard
+            except ValueError:
+                return None
+
+        def _coerce_date(val: Any) -> date | None:
+            # datetime is a date subclass, so check it first to avoid leaking a datetime.
+            if isinstance(val, datetime):
+                return val.date()
+            if isinstance(val, date):
+                return val
+            return None
+
+        def _run() -> ShortlineSnapshot:
+            tdx = self._get_tdx_client()
+            ms = tdx.helpers.market_stat()
+            ladder_table = tdx.helpers.limit_ladder(include_touched=include_touched)
+            theme_table = tdx.helpers.theme_strength_rank(count=theme_count)
+
+            ladder_raw_rows = getattr(ladder_table, "rows", ()) or ()
+            resolved_date = (
+                _coerce_date(getattr(ladder_table, "trade_date", None))
+                or _coerce_date(getattr(theme_table, "trade_date", None))
+                or _coerce_date(getattr(ms, "trade_date", None))
+            )
+            if resolved_date is None:
+                for row in ladder_raw_rows:
+                    resolved_date = _coerce_date(
+                        getattr(row, "target_trade_date", None)
+                    ) or _coerce_date(getattr(row, "stats_date", None))
+                    if resolved_date is not None:
+                        break
+            if resolved_date is None:
+                raise ProviderError(
+                    "eltdx shortline snapshot did not report a trade date; refusing to store undated data"
+                )
+
+            ladder_rows: list[LimitLadderRow] = []
+            for row in ladder_raw_rows:
+                sym = _norm_sym(getattr(row, "full_code", None) or getattr(row, "code", None))
+                if not sym:
+                    continue
+                raw_status = str(getattr(row, "limit_status", "sealed") or "sealed").lower()
+                status = raw_status if raw_status in ("sealed", "touched") else "other"
+                ladder_rows.append(
+                    LimitLadderRow(
+                        trade_date=resolved_date,
+                        symbol=sym,
+                        ladder_level=max(0, int(getattr(row, "ladder_level", 0) or 0)),
+                        limit_board_text=str(getattr(row, "limit_board_text", "") or "").strip(),
+                        limit_status=status,  # type: ignore[arg-type]
+                        limit_up_streak_days=max(0, int(getattr(row, "limit_up_streak_days", 0) or 0)),
+                        year_limit_up_days=max(0, int(getattr(row, "year_limit_up_days", 0) or 0)),
+                        pre_close=_opt_float(getattr(row, "pre_close", None)),
+                        open_price=_opt_float(getattr(row, "open_price", None)),
+                        open_change_pct=_opt_float(getattr(row, "open_change_pct", None), 2),
+                        open_amount=_opt_float(getattr(row, "open_amount", None), 2),
+                        opening_rush=_opt_float(getattr(row, "opening_rush", None), 2),
+                        open_volume_ratio=_opt_float(getattr(row, "open_volume_ratio", None), 2),
+                        seal_amount=_opt_float(getattr(row, "seal_amount", None), 2),
+                        seal_to_amount_ratio=_opt_float(getattr(row, "seal_to_amount_ratio", None), 4),
+                        seal_to_float_ratio=_opt_float(getattr(row, "seal_to_float_ratio", None), 4),
+                        float_market_value=_opt_float(getattr(row, "float_market_value", None), 2),
+                        pe_ttm=_opt_float(getattr(row, "pe_ttm", None), 2),
+                        source=self.name,
+                    )
+                )
+
+            # Align all ladder rows to resolved_date
+            for lr in ladder_rows:
+                lr.trade_date = resolved_date
+
+            theme_rows: list[ThemeStrengthRow] = []
+            for idx, row in enumerate(getattr(theme_table, "rows", ()) or (), start=1):
+                topic_id = str(getattr(row, "topic_id", "") or "").strip()
+                topic_name = str(getattr(row, "topic_name", "") or "").strip()
+                if not topic_id or not topic_name:
+                    continue
+                theme_rows.append(
+                    ThemeStrengthRow(
+                        trade_date=resolved_date,
+                        rank=int(getattr(row, "rank", idx) or idx),
+                        topic_id=topic_id,
+                        topic_name=topic_name,
+                        limit_up_count=max(0, int(getattr(row, "limit_up_count", 0) or 0)),
+                        highest_ladder_level=max(0, int(getattr(row, "highest_ladder_level", 0) or 0)),
+                        lianban_count=max(0, int(getattr(row, "lianban_count", 0) or 0)),
+                        total_seal_amount=round(float(getattr(row, "total_seal_amount", 0.0) or 0.0), 2),
+                        leader_symbol=_norm_sym(getattr(row, "leader_code", None)),
+                        leader_ladder_level=max(0, int(getattr(row, "leader_ladder_level", 0) or 0)),
+                        source=self.name,
+                    )
+                )
+
+            sealed_rows = [r for r in ladder_rows if r.limit_status == "sealed"]
+            touched_rows = [r for r in ladder_rows if r.limit_status == "touched"]
+            lianban_rows = [r for r in sealed_rows if r.ladder_level >= 2]
+            highest_ladder = max((r.ladder_level for r in sealed_rows), default=0)
+
+            stat = ShortlineMarketStat(
+                trade_date=resolved_date,
+                up_count=int(getattr(ms, "up_count", 0) or 0),
+                down_count=int(getattr(ms, "down_count", 0) or 0),
+                neutral_count=int(getattr(ms, "neutral_count", 0) or 0),
+                suspended_count=int(getattr(ms, "suspended_count", 0) or 0),
+                total_count=int(getattr(ms, "total_count", 0) or 0),
+                limit_up_count=int(getattr(ms, "limit_up_count", 0) or len(sealed_rows)),
+                limit_down_count=int(getattr(ms, "limit_down_count", 0) or 0),
+                touched_count=len(touched_rows),
+                lianban_count=len(lianban_rows),
+                highest_ladder=highest_ladder,
+                total_amount=round(float(getattr(ms, "total_amount", 0.0) or 0.0), 2),
+                total_volume=round(float(getattr(ms, "total_volume", 0.0) or 0.0), 2),
+                total_market_cap=round(float(getattr(ms, "total_market_cap", 0.0) or 0.0), 2),
+                source=self.name,
+            )
+            return ShortlineSnapshot(
+                trade_date=resolved_date,
+                market_stat=stat,
+                limit_ladder=ladder_rows,
+                theme_strength=theme_rows,
+            )
+
+        try:
+            return await asyncio.to_thread(_run)
+        except ProviderError:
+            raise
+        except Exception as exc:
+            raise ProviderError(f"eltdx shortline snapshot fetch failed: {exc}") from exc
