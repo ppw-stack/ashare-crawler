@@ -720,6 +720,50 @@ class DuckDBStore:
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         return where_sql, params
 
+    @staticmethod
+    def _build_pct_filter_clause(
+        pct_filter: str,
+        *,
+        alias: str = "u",
+        pct_expr: str = "COALESCE(r.pct_change, l.latest_pct_change)",
+    ) -> str:
+        """Build a SQL WHERE predicate matching market-breadth groups and distribution buckets."""
+        key = pct_filter.strip()
+        thr_expr = (
+            f"CASE "
+            f"WHEN UPPER(COALESCE({alias}.name, '')) LIKE '%ST%' THEN 4.85 "
+            f"WHEN UPPER(COALESCE({alias}.market, '')) = 'BJ' "
+            f"  OR LEFT(COALESCE({alias}.code, ''), 2) IN ('43', '83', '87', '88', '92') THEN 29.5 "
+            f"WHEN LEFT(COALESCE({alias}.code, ''), 3) IN ('688', '689') "
+            f"  OR LEFT(COALESCE({alias}.code, ''), 2) = '30' THEN 19.8 "
+            f"ELSE 9.85 END"
+        )
+        mapping: dict[str, str] = {
+            "up": f"{pct_expr} > 0",
+            "flat": f"{pct_expr} = 0",
+            "down": f"{pct_expr} < 0",
+            "limit_up": f"{pct_expr} >= ({thr_expr})",
+            "limit_down": f"{pct_expr} <= -({thr_expr})",
+            "up5": f"{pct_expr} >= 5.0",
+            "down5": f"{pct_expr} <= -5.0",
+            "<-9%": f"{pct_expr} < -9.0",
+            "-9~-7%": f"{pct_expr} >= -9.0 AND {pct_expr} < -7.0",
+            "-7~-5%": f"{pct_expr} >= -7.0 AND {pct_expr} < -5.0",
+            "-5~-3%": f"{pct_expr} >= -5.0 AND {pct_expr} < -3.0",
+            "-3~0%": f"{pct_expr} >= -3.0 AND {pct_expr} < 0.0",
+            "0%": f"{pct_expr} = 0.0",
+            "0~3%": f"{pct_expr} > 0.0 AND {pct_expr} <= 3.0",
+            "3~5%": f"{pct_expr} > 3.0 AND {pct_expr} <= 5.0",
+            "5~7%": f"{pct_expr} > 5.0 AND {pct_expr} <= 7.0",
+            "7~9%": f"{pct_expr} > 7.0 AND {pct_expr} <= 9.0",
+            ">9%": f"{pct_expr} > 9.0",
+        }
+        predicate = mapping.get(key)
+        if predicate is None:
+            valid = ", ".join(mapping.keys())
+            raise ValueError(f"Unsupported pct_filter: {pct_filter!r}; expected one of: {valid}")
+        return f"({pct_expr} IS NOT NULL AND {predicate})"
+
     def query_stocks(
         self,
         q: str | None = None,
@@ -727,6 +771,7 @@ class DuckDBStore:
         offset: int = 0,
         *,
         board: str | None = None,
+        pct_filter: str | None = None,
         include_latest: bool = True,
         include_delisted: bool = False,
         sort_by: str | None = None,
@@ -743,8 +788,9 @@ class DuckDBStore:
                 f"Unsupported sort_dir: {sort_dir!r}; expected one of: asc, desc"
             )
         dir_sql = "DESC" if norm_sort_dir == "desc" else "ASC"
+        norm_pct_filter = pct_filter.strip() if pct_filter and pct_filter.strip() else None
 
-        if include_latest:
+        if include_latest or norm_pct_filter:
             self._ensure_latest_kline_populated()
 
         where_sql, params = self._build_stock_where(
@@ -753,19 +799,26 @@ class DuckDBStore:
             alias="u",
             include_delisted=include_delisted,
         )
+        if norm_pct_filter:
+            pct_clause = self._build_pct_filter_clause(norm_pct_filter, alias="u")
+            where_sql = f"{where_sql} AND {pct_clause}" if where_sql else f"WHERE {pct_clause}"
+
         with self._lock:
             if include_latest:
-                if norm_sort_by == "pct_change":
+                if norm_sort_by == "pct_change" or norm_pct_filter:
                     select_sql = """
                         SELECT
                             u.symbol, u.code, u.name, u.market, u.industry, u.status, u.source, u.updated_at,
-                            l.latest_trade_date, l.latest_close, l.latest_pct_change
+                            l.latest_trade_date, l.latest_close,
+                            COALESCE(r.pct_change, l.latest_pct_change) AS latest_pct_change
                         FROM stock_universe u
                         LEFT JOIN stock_latest_kline l ON u.symbol = l.symbol
                         LEFT JOIN realtime_snapshots r ON u.symbol = r.symbol
                     """
                     order_sql = (
                         f"ORDER BY COALESCE(r.pct_change, l.latest_pct_change) {dir_sql} NULLS LAST, u.symbol ASC"
+                        if norm_sort_by == "pct_change"
+                        else f"ORDER BY u.symbol {dir_sql}"
                     )
                 else:
                     select_sql = """
@@ -776,6 +829,16 @@ class DuckDBStore:
                         LEFT JOIN stock_latest_kline l ON u.symbol = l.symbol
                     """
                     order_sql = f"ORDER BY u.symbol {dir_sql}"
+            elif norm_pct_filter:
+                select_sql = """
+                    SELECT
+                        u.symbol, u.code, u.name, u.market, u.industry, u.status, u.source, u.updated_at,
+                        NULL AS latest_trade_date, NULL AS latest_close, NULL AS latest_pct_change
+                    FROM stock_universe u
+                    LEFT JOIN stock_latest_kline l ON u.symbol = l.symbol
+                    LEFT JOIN realtime_snapshots r ON u.symbol = r.symbol
+                """
+                order_sql = f"ORDER BY u.symbol {dir_sql}"
             else:
                 select_sql = """
                     SELECT
@@ -805,17 +868,31 @@ class DuckDBStore:
         q: str | None = None,
         *,
         board: str | None = None,
+        pct_filter: str | None = None,
         include_delisted: bool = False,
     ) -> int:
+        norm_pct_filter = pct_filter.strip() if pct_filter and pct_filter.strip() else None
+        if norm_pct_filter:
+            self._ensure_latest_kline_populated()
         where_sql, params = self._build_stock_where(
             q,
             board,
             alias="u",
             include_delisted=include_delisted,
         )
+        if norm_pct_filter:
+            pct_clause = self._build_pct_filter_clause(norm_pct_filter, alias="u")
+            where_sql = f"{where_sql} AND {pct_clause}" if where_sql else f"WHERE {pct_clause}"
+            from_sql = (
+                "FROM stock_universe u "
+                "LEFT JOIN stock_latest_kline l ON u.symbol = l.symbol "
+                "LEFT JOIN realtime_snapshots r ON u.symbol = r.symbol"
+            )
+        else:
+            from_sql = "FROM stock_universe u"
         with self._lock:
             row = self._conn.execute(
-                f"SELECT COUNT(*) FROM stock_universe u {where_sql}",
+                f"SELECT COUNT(*) {from_sql} {where_sql}",
                 params,
             ).fetchone()
             return int(row[0]) if row is not None else 0
