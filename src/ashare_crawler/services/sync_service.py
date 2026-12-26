@@ -3016,6 +3016,57 @@ class SyncService:
             )
             raise
 
+    def _compute_daily_index_pb_from_realtime(self) -> dict[str, tuple[date, float]]:
+        """Compute latest-day aggregate PB (market-cap weighted, fallback median) for broad indices.
+
+        Only populates the latest realtime snapshot date (never backfills historical PB).
+        """
+        rows = self.duckdb_store.query_realtime_stock_quotes_for_breadth()
+        if not rows:
+            return {}
+
+        def _agg_pb(subset: list[dict[str, Any]]) -> tuple[date, float] | None:
+            valid = [
+                r for r in subset
+                if r.get("pb") is not None and 0.0 < float(r["pb"]) < 100.0
+            ]
+            if not valid:
+                return None
+            dates = [
+                r["quote_time"].date()
+                for r in valid
+                if isinstance(r.get("quote_time"), datetime)
+            ]
+            if not dates:
+                return None
+            snap_dt = max(dates)
+            weighted = [
+                (float(r["total_mv"]), float(r["pb"]))
+                for r in valid
+                if r.get("total_mv") is not None and float(r["total_mv"]) > 0.0
+            ]
+            if weighted:
+                total_mv = sum(mv for mv, _ in weighted)
+                total_bv = sum(mv / pb for mv, pb in weighted)
+                if total_bv > 0.0:
+                    return (snap_dt, round(total_mv / total_bv, 4))
+            pbs = sorted(float(r["pb"]) for r in valid)
+            mid = len(pbs) // 2
+            med = pbs[mid] if len(pbs) % 2 == 1 else (pbs[mid - 1] + pbs[mid]) / 2.0
+            return (snap_dt, round(med, 4))
+
+        out: dict[str, tuple[date, float]] = {}
+        scopes: list[tuple[str, list[dict[str, Any]]]] = [
+            ("000001.SH", [r for r in rows if str(r.get("market") or "").upper() == "SH"]),
+            ("000985.SH", rows),
+            ("899050.BJ", [r for r in rows if str(r.get("market") or "").upper() == "BJ"]),
+        ]
+        for sym, subset in scopes:
+            res = _agg_pb(subset)
+            if res is not None:
+                out[sym] = res
+        return out
+
     async def sync_index_valuation(
         self,
         *,
@@ -3032,6 +3083,7 @@ class SyncService:
         failed = 0
         rows_written = 0
         errors: list[str] = []
+        daily_pb_map = await asyncio.to_thread(self._compute_daily_index_pb_from_realtime)
 
         for sym in targets:
             async def _fetch_val(provider: BaseProvider, target_sym: str = sym) -> Any:
@@ -3048,6 +3100,12 @@ class SyncService:
                     preferred_provider=preferred_provider,
                 )
                 if items:
+                    pb_info = daily_pb_map.get(sym)
+                    if pb_info is not None:
+                        snap_dt, pb_val = pb_info
+                        latest = max(items, key=lambda x: x.trade_date)
+                        if latest.pb is None and latest.trade_date == snap_dt:
+                            latest.pb = pb_val
                     rows_written += await asyncio.to_thread(
                         self.duckdb_store.upsert_index_valuation, items
                     )

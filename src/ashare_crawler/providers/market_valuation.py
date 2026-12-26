@@ -1,5 +1,6 @@
 """Public index valuation provider (Danjuan / CSIndex, cookie-free)."""
 
+import struct
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
@@ -75,6 +76,128 @@ def _parse_ts_date(raw: Any) -> date | None:
         return date.fromisoformat(text[:10])
     except ValueError:
         return None
+
+
+def _parse_ole2_workbook(data: bytes) -> bytes:
+    """Extract the 'Workbook'/'Book' stream from an OLE2 compound document (zero-dependency)."""
+    if len(data) < 512 or data[:8] != b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
+        raise ValueError("Not a valid OLE2 .xls document")
+    sec_shift = struct.unpack_from("<H", data, 30)[0]
+    if not (9 <= sec_shift <= 12):
+        raise ValueError(f"Unsupported OLE2 sector shift: {sec_shift}")
+    sec_size = 1 << sec_shift
+    dir_start = struct.unpack_from("<I", data, 48)[0]
+    difat = struct.unpack_from("<109I", data, 76)
+    fat: list[int] = []
+    for s in difat:
+        if s >= 0xFFFFFFFE:
+            break
+        off = (s + 1) * sec_size
+        if off + sec_size > len(data):
+            break
+        fat.extend(struct.unpack_from(f"<{sec_size // 4}I", data, off))
+
+    def _read_chain(start: int) -> bytes:
+        out = bytearray()
+        cur = start
+        seen: set[int] = set()
+        while cur < 0xFFFFFFFE and cur < len(fat) and cur not in seen:
+            seen.add(cur)
+            off = (cur + 1) * sec_size
+            if off + sec_size > len(data):
+                break
+            out.extend(data[off : off + sec_size])
+            cur = fat[cur]
+        return bytes(out)
+
+    dir_bytes = _read_chain(dir_start)
+    for i in range(0, len(dir_bytes) - 127, 128):
+        entry = dir_bytes[i : i + 128]
+        name_len = struct.unpack_from("<H", entry, 64)[0]
+        if name_len < 2 or name_len > 64:
+            continue
+        name = entry[: name_len - 2].decode("utf-16le", errors="ignore")
+        if name in ("Workbook", "Book"):
+            start_sec = struct.unpack_from("<I", entry, 116)[0]
+            size = struct.unpack_from("<I", entry, 120)[0]
+            return _read_chain(start_sec)[:size]
+    raise ValueError("Workbook stream not found in OLE2 .xls document")
+
+
+def _parse_biff8_xls_rows(data: bytes) -> list[list[Any]]:
+    """Parse cell rows from a BIFF8 .xls byte payload (SST/LABELSST/LABEL/NUMBER/RK)."""
+    wb = _parse_ole2_workbook(data)
+    pos = 0
+    sst: list[str] = []
+    cells: dict[tuple[int, int], Any] = {}
+
+    while pos + 4 <= len(wb):
+        rec_id, rec_len = struct.unpack_from("<HH", wb, pos)
+        payload = wb[pos + 4 : pos + 4 + rec_len]
+        pos += 4 + rec_len
+        if len(payload) < rec_len:
+            break
+        if rec_id == 0x00FC and len(payload) >= 8:  # SST
+            chunks = [payload]
+            while pos + 4 <= len(wb) and struct.unpack_from("<H", wb, pos)[0] == 0x003C:
+                clen = struct.unpack_from("<H", wb, pos + 2)[0]
+                chunks.append(wb[pos + 4 : pos + 4 + clen])
+                pos += 4 + clen
+            buf = b"".join(chunks)
+            total_unique = struct.unpack_from("<I", buf, 4)[0]
+            off = 8
+            for _ in range(total_unique):
+                if off + 3 > len(buf):
+                    break
+                cch, flags = struct.unpack_from("<HB", buf, off)
+                off += 3
+                is_u16 = bool(flags & 0x01)
+                has_ext = bool(flags & 0x04)
+                has_rt = bool(flags & 0x08)
+                rt_runs = 0
+                if has_rt:
+                    if off + 2 > len(buf):
+                        break
+                    rt_runs = struct.unpack_from("<H", buf, off)[0]
+                    off += 2
+                ext_len = 0
+                if has_ext:
+                    if off + 4 > len(buf):
+                        break
+                    ext_len = struct.unpack_from("<I", buf, off)[0]
+                    off += 4
+                byte_len = cch * 2 if is_u16 else cch
+                if off + byte_len > len(buf):
+                    break
+                text = buf[off : off + byte_len].decode("utf-16le" if is_u16 else "latin1", errors="ignore")
+                off += byte_len + rt_runs * 4 + ext_len
+                sst.append(text)
+        elif rec_id == 0x00FD and len(payload) >= 10:  # LABELSST
+            r, c, _, idx = struct.unpack_from("<HHHI", payload, 0)
+            cells[(r, c)] = sst[idx] if idx < len(sst) else ""
+        elif rec_id == 0x0204 and len(payload) >= 9:  # LABEL
+            r, c, _, cch = struct.unpack_from("<HHHH", payload, 0)
+            is_u16 = bool(payload[8] & 0x01)
+            byte_len = cch * 2 if is_u16 else cch
+            cells[(r, c)] = payload[9 : 9 + byte_len].decode("utf-16le" if is_u16 else "latin1", errors="ignore")
+        elif rec_id == 0x0203 and len(payload) >= 14:  # NUMBER
+            r, c, _ = struct.unpack_from("<HHH", payload, 0)
+            cells[(r, c)] = struct.unpack_from("<d", payload, 6)[0]
+        elif rec_id == 0x027E and len(payload) >= 10:  # RK
+            r, c, _, rk = struct.unpack_from("<HHHI", payload, 0)
+            if rk & 0x02:
+                val = float(struct.unpack("<i", struct.pack("<I", rk))[0] >> 2)
+            else:
+                val = struct.unpack("<d", struct.pack("<II", 0, rk & 0xFFFFFFFC))[0]
+            if rk & 0x01:
+                val /= 100.0
+            cells[(r, c)] = val
+
+    if not cells:
+        return []
+    max_r = max(r for r, _ in cells)
+    max_c = max(c for _, c in cells)
+    return [[cells.get((r, c), "") for c in range(max_c + 1)] for r in range(max_r + 1)]
 
 
 class MarketValuationProvider(BaseProvider):
@@ -216,6 +339,48 @@ class MarketValuationProvider(BaseProvider):
             )
         return results
 
+    async def _fetch_csindex_indicator_dividends(self, sym: Symbol) -> dict[date, float]:
+        """Fetch recent (~20 trading days) official dividend yield from CSIndex indicator.xls."""
+        url = (
+            "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/file/"
+            f"autofile/indicator/{sym.code}indicator.xls"
+        )
+        try:
+            await self.limiter.acquire()
+            resp = await self.client.get(url, headers=_CSI_HEADERS)
+            if resp.status_code != 200:
+                return {}
+            rows = _parse_biff8_xls_rows(resp.content)
+        except _FETCH_ERRORS as exc:
+            logger.debug("CSIndex indicator.xls unavailable for {}: {}", sym.standard, exc)
+            return {}
+
+        if len(rows) < 2:
+            return {}
+
+        header = [str(h or "") for h in rows[0]]
+        dp2_idx = next((i for i, h in enumerate(header) if "D/P2" in h or "股息率2" in h), None)
+        dp1_idx = next((i for i, h in enumerate(header) if "D/P1" in h or "股息率1" in h), None)
+        if dp2_idx is None and dp1_idx is None:
+            return {}
+
+        dividends: dict[date, float] = {}
+        for row in rows[1:]:
+            if not row:
+                continue
+            dt = _parse_ts_date(row[0])
+            if dt is None:
+                continue
+            raw_dp = (
+                row[dp2_idx] if dp2_idx is not None and dp2_idx < len(row) else None
+            )
+            dp = _safe_float(raw_dp)
+            if dp is None and dp1_idx is not None and dp1_idx < len(row):
+                dp = _safe_float(row[dp1_idx])
+            if dp is not None and dp >= 0:
+                dividends[dt] = round(dp, 2)
+        return dividends
+
     async def _fetch_csindex_history(
         self,
         sym: Symbol,
@@ -237,9 +402,14 @@ class MarketValuationProvider(BaseProvider):
         if not isinstance(rows, list):
             return []
 
+        div_map = await self._fetch_csindex_indicator_dividends(sym)
+
         results: list[IndexValuationDaily] = []
         for row in rows:
             if not isinstance(row, dict):
+                continue
+            # CSIndex includes non-trading boundary dates (e.g. Jan 1) with null OHLC.
+            if row.get("open") is None and row.get("high") is None and row.get("low") is None:
                 continue
             dt = _parse_ts_date(row.get("tradeDate"))
             if dt is None:
@@ -247,6 +417,8 @@ class MarketValuationProvider(BaseProvider):
             pe = _safe_float(row.get("peg") or row.get("pe2") or row.get("pe1"))
             pb = _safe_float(row.get("pb"))
             div_y = _safe_float(row.get("dp2") or row.get("dp1"))
+            if div_y is None:
+                div_y = div_map.get(dt)
             if pe is None and pb is None:
                 continue
             results.append(

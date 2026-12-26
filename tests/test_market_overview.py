@@ -343,7 +343,7 @@ async def test_market_valuation_provider_accepts_bare_index_code_and_keeps_fract
 @pytest.mark.asyncio
 @respx.mock
 async def test_market_valuation_provider_bj50_csindex_fallback():
-    """BJ50 (899050.BJ) falls back to CSIndex when Danjuan has no data."""
+    """BJ50 (899050.BJ) falls back to CSIndex, filters non-trading boundary rows, and degrades cleanly if indicator.xls 404s."""
     respx.get("https://danjuanfunds.com/djapi/index_eva/pe_history/BJ899050").mock(
         return_value=httpx.Response(200, json={"data": {"index_eva_pe_growths": []}})
     )
@@ -359,13 +359,16 @@ async def test_market_valuation_provider_bj50_csindex_fallback():
             json={
                 "code": "200",
                 "data": [
-                    {"tradeDate": "20220101", "indexCode": "899050", "close": 1000.0, "peg": None},
-                    {"tradeDate": "20261224", "indexCode": "899050", "close": 796.15, "peg": 30.25},
-                    {"tradeDate": "20261225", "indexCode": "899050", "close": 768.51, "peg": 29.2},
+                    {"tradeDate": "20200101", "indexCode": "899050", "open": None, "high": None, "low": None, "close": 1000.0, "peg": 20.0},
+                    {"tradeDate": "20261224", "indexCode": "899050", "open": 790.0, "high": 800.0, "low": 788.0, "close": 796.15, "peg": 30.25},
+                    {"tradeDate": "20261225", "indexCode": "899050", "open": 794.0, "high": 796.4, "low": 768.5, "close": 768.51, "peg": 29.2},
                 ],
             },
         )
     )
+    respx.get(
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/file/autofile/indicator/899050indicator.xls"
+    ).mock(return_value=httpx.Response(404))
 
     async with httpx.AsyncClient() as client:
         provider = MarketValuationProvider(client=client, rate_per_sec=100.0)
@@ -378,6 +381,36 @@ async def test_market_valuation_provider_bj50_csindex_fallback():
     assert items[1].trade_date == date(2026, 12, 25)
     assert items[1].pe_ttm == 29.2
     assert items[1].source == "csindex"
+
+
+def test_sync_service_compute_daily_index_pb_from_realtime(tmp_path):
+    """Latest-day aggregate PB is market-cap weighted per market and never backfills historical PB."""
+    from ashare_crawler.providers.router import FailoverRouter
+    from ashare_crawler.services.sync_service import SyncService
+    from ashare_crawler.storage.duckdb_store import DuckDBStore
+    from ashare_crawler.storage.parquet_store import ParquetStore
+
+    pstore = ParquetStore(tmp_path / "parquet")
+    store = DuckDBStore(tmp_path / "test.duckdb", pstore)
+    svc = SyncService(FailoverRouter({}), pstore, store)
+
+    # Mock realtime stock quotes directly on store
+    snap_ts = datetime(2026, 12, 25, 15, 0, 0)
+    store.query_realtime_stock_quotes_for_breadth = lambda: [  # type: ignore[method-assign]
+        {"symbol": "600001.SH", "market": "SH", "pb": 2.0, "total_mv": 200.0, "quote_time": snap_ts},
+        {"symbol": "600002.SH", "market": "SH", "pb": 1.0, "total_mv": 100.0, "quote_time": snap_ts},
+        {"symbol": "000001.SZ", "market": "SZ", "pb": 4.0, "total_mv": 400.0, "quote_time": snap_ts},
+        {"symbol": "830799.BJ", "market": "BJ", "pb": 3.0, "total_mv": 300.0, "quote_time": snap_ts},
+    ]
+
+    pb_map = svc._compute_daily_index_pb_from_realtime()
+    # SH: total_mv=300, total_bv=200/2 + 100/1 = 200 -> PB=1.5
+    assert pb_map["000001.SH"] == (date(2026, 12, 25), 1.5)
+    # All A: total_mv=1000, total_bv=100+100+100+100 = 400 -> PB=2.5
+    assert pb_map["000985.SH"] == (date(2026, 12, 25), 2.5)
+    # BJ: total_mv=300, total_bv=100 -> PB=3.0
+    assert pb_map["899050.BJ"] == (date(2026, 12, 25), 3.0)
+    store.close()
 
 
 @pytest.mark.asyncio

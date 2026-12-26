@@ -2620,6 +2620,7 @@ class DuckDBStore:
                     r.amount,
                     r.pe_ttm,
                     r.pb,
+                    r.total_mv,
                     r.quote_time
                 FROM stock_universe u
                 INNER JOIN realtime_snapshots r ON u.symbol = r.symbol
