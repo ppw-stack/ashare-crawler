@@ -637,13 +637,97 @@ class EltdxProvider(BaseProvider):
                 return val
             return None
 
-        def _run() -> ShortlineSnapshot:
-            tdx = self._get_tdx_client()
-            ms = tdx.helpers.market_stat()
-            ladder_table = tdx.helpers.limit_ladder(include_touched=include_touched)
-            theme_table = tdx.helpers.theme_strength_rank(count=theme_count)
+        def _build_shortline_client() -> tuple[Any, bool]:
+            """Return (client, should_close). Uses a dedicated client when not test-injected."""
+            if not self._owns_client and self._tdx_client is not None:
+                return self._tdx_client, False
+            if self._tdx_client_factory is not None:
+                return self._tdx_client_factory(), True
+            try:
+                from eltdx import TdxClient
+            except ImportError as exc:
+                raise ProviderError(
+                    "eltdx package is not installed; install with `pip install eltdx`"
+                ) from exc
+            return TdxClient(timeout=self._timeout), True
 
-            ladder_raw_rows = getattr(ladder_table, "rows", ()) or ()
+        def _run() -> ShortlineSnapshot:
+            tdx, should_close = _build_shortline_client()
+            try:
+                ms = tdx.helpers.market_stat()
+
+                # Stage 1: pre-filter high-gainer candidates via realtime_rank (1 fast call)
+                # so limit_ladder scans ~150 candidates instead of all 5,500+ A-shares.
+                candidate_codes: list[str] | None = None
+                if hasattr(tdx.helpers, "realtime_rank"):
+                    limit_up_est = max(0, int(getattr(ms, "limit_up_count", 0) or 0))
+                    rank_count = min(600, max(300, limit_up_est * 3))
+                    try:
+                        rank_table = tdx.helpers.realtime_rank(
+                            category="沪深A股",
+                            sort_by="涨幅",
+                            count=rank_count,
+                        )
+                        rank_rows = getattr(rank_table, "rows", ()) or ()
+                        filtered: list[str] = []
+                        fallback: list[str] = []
+                        for r in rank_rows:
+                            code = str(getattr(r, "full_code", "") or "").strip()
+                            if not code:
+                                continue
+                            if len(fallback) < 120:
+                                fallback.append(code)
+                            pct = getattr(r, "change_pct", None)
+                            if pct is not None and float(pct) >= 3.0:
+                                filtered.append(code)
+                        if filtered:
+                            candidate_codes = filtered if len(filtered) >= 80 else (
+                                list(dict.fromkeys([*filtered, *fallback]))
+                            )
+                        elif fallback:
+                            candidate_codes = fallback
+                    except Exception as exc:
+                        logger.warning(
+                            "eltdx realtime_rank pre-filter failed, falling back to full scan: {}",
+                            exc,
+                        )
+
+                if candidate_codes is not None:
+                    ladder_table = tdx.helpers.limit_ladder(
+                        codes=candidate_codes,
+                        include_touched=include_touched,
+                    )
+                else:
+                    ladder_table = tdx.helpers.limit_ladder(include_touched=include_touched)
+
+                ladder_raw_rows = getattr(ladder_table, "rows", ()) or ()
+
+                # Stage 2: pass the sealed limit-up stocks directly into theme_strength_rank
+                # instead of rescanning the entire market a second time.
+                sealed_codes = [
+                    str(getattr(r, "full_code", "") or "").strip()
+                    for r in ladder_raw_rows
+                    if str(getattr(r, "limit_status", "") or "").lower() == "sealed"
+                    and str(getattr(r, "full_code", "") or "").strip()
+                ]
+                if sealed_codes:
+                    theme_table = tdx.helpers.theme_strength_rank(
+                        codes=sealed_codes,
+                        count=theme_count,
+                    )
+                elif candidate_codes:
+                    theme_table = tdx.helpers.theme_strength_rank(
+                        codes=candidate_codes[:50],
+                        count=theme_count,
+                    )
+                else:
+                    theme_table = tdx.helpers.theme_strength_rank(count=theme_count)
+            finally:
+                if should_close:
+                    try:
+                        tdx.close()
+                    except Exception as exc:
+                        logger.debug("Ignoring dedicated eltdx client close error: {}", exc)
             resolved_date = (
                 _coerce_date(getattr(ladder_table, "trade_date", None))
                 or _coerce_date(getattr(theme_table, "trade_date", None))
