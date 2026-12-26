@@ -283,6 +283,7 @@ def build_container(settings: Settings) -> AppContainer:
         enabled=settings.scheduler_enabled,
         post_market_intraday_enabled=settings.post_market_intraday_enabled,
         market_sync_enabled=settings.market_sync_enabled,
+        shortline_sync_enabled=settings.shortline_sync_enabled,
     )
     portfolio_service = PortfolioService(duckdb_store=duckdb_store)
     market_overview_service = MarketOverviewService(duckdb_store=duckdb_store)
@@ -1143,7 +1144,7 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
                     preferred_provider=req.provider,
                 )
             if req.action == "shortline":
-                return await svc.sync_shortline()
+                return await svc.sync_shortline(preferred_provider=req.provider)
             return await svc.sync_boards(
                 board_type=req.board_type,
                 preferred_provider=req.provider,

@@ -953,6 +953,182 @@ async def test_sync_board_klines_uses_ths_boards_when_eltdx_falls_back(tmp_path)
 
 
 @pytest.mark.asyncio
+async def test_sync_board_klines_routes_by_prefix_without_cross_provider_calls(tmp_path):
+    """Board K-line sync routes tdx_*/ths_*/BK* directly to owning provider with zero wasted hops."""
+
+    class _CountingBoardProvider(_FakeBoardSyncProvider):
+        def __init__(self, name: str, client: httpx.AsyncClient) -> None:
+            super().__init__(name, client)
+            self.raw_kline_attempts: list[str] = []
+
+        def _ensure_owned(self, board_code: str) -> None:
+            prefix = {"eltdx": "tdx_", "ths": "ths_", "eastmoney": "bk"}[self.name]
+            if not board_code.lower().startswith(prefix):
+                raise UnsupportedProviderError(f"{self.name} does not support {board_code}")
+
+        async def fetch_board_kline(self, board_code, period, start_date, end_date):
+            self.raw_kline_attempts.append(board_code)
+            return await super().fetch_board_kline(board_code, period, start_date, end_date)
+
+    pq_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "ashare.duckdb", pq_store)
+    try:
+        db_store.upsert_boards(
+            [
+                ConceptBoard(
+                    board_code="tdx_880515",
+                    board_name="通达信88",
+                    board_type=BoardType.CONCEPT,
+                    source="eltdx",
+                ),
+                ConceptBoard(
+                    board_code="tdx_880513",
+                    board_name="海峡西岸",
+                    board_type=BoardType.CONCEPT,
+                    source="eltdx",
+                ),
+            ]
+        )
+        async with httpx.AsyncClient() as client:
+            p_eltdx = _CountingBoardProvider("eltdx", client)
+            p_ths = _CountingBoardProvider("ths", client)
+            p_em = _CountingBoardProvider("eastmoney", client)
+            router = FailoverRouter(
+                providers={"eltdx": p_eltdx, "ths": p_ths, "eastmoney": p_em},
+                load_balance_enabled=True,
+            )
+            service = SyncService(
+                router=router,
+                parquet_store=pq_store,
+                duckdb_store=db_store,
+                max_concurrency=2,
+            )
+
+            # Multiple tdx_* boards must go straight to eltdx without hitting ths
+            res_tdx = await service.sync_board_klines(
+                end_date=date(2026, 12, 25),
+                incremental=False,
+            )
+            assert res_tdx["status"] == "completed"
+            assert sorted(p_eltdx.raw_kline_attempts) == ["tdx_880513", "tdx_880515"]
+            assert p_ths.raw_kline_attempts == []
+
+            # Explicit BK* board code routes directly to eastmoney without explicit preferred_provider
+            res_bk = await service.sync_board_klines(
+                board_codes=["BK0475"],
+                end_date=date(2026, 12, 25),
+                incremental=False,
+            )
+            assert res_bk["status"] == "completed"
+            assert p_em.raw_kline_attempts == ["BK0475"]
+            assert p_ths.raw_kline_attempts == []
+
+            # Empty-target message reflects registered providers (tdx_*/ths_*) rather than hardcoding ths_*
+            db_store._conn.execute("DELETE FROM concept_boards")
+            p_eltdx._boards_error = True
+            p_ths._boards_error = True
+            res_empty = await service.sync_board_klines()
+            assert res_empty["status"] == "failed"
+            assert "No supported boards (tdx_*/ths_*) found for board kline sync" in res_empty["message"]
+
+            res_empty_eltdx = await service.sync_board_members(preferred_provider="eltdx")
+            assert res_empty_eltdx["status"] == "failed"
+            assert "No supported boards (tdx_*) found for member sync" in res_empty_eltdx["message"]
+    finally:
+        db_store.close()
+
+
+@pytest.mark.asyncio
+async def test_sync_intraday_defaults_to_tdx_boards_and_isolates_stock_abort(tmp_path):
+    """Default intraday sync fetches tdx_* boards via eltdx and still aborts stocks when stock providers fail."""
+    from ashare_crawler.models.market import StockInfo
+
+    class _ScopedIntradayProvider(BaseProvider):
+        capabilities = ProviderCapabilities(intraday=True)
+
+        def __init__(self, name: str, client: httpx.AsyncClient, *, auth_fail: bool = False) -> None:
+            self.name = name
+            self.auth_fail = auth_fail
+            self.calls: list[str] = []
+            super().__init__(client=client, rate_per_sec=1000.0)
+
+        async def fetch_intraday(self, symbol: str) -> list[IntradayBar]:
+            self.calls.append(symbol)
+            if self.name == "eltdx" and not symbol.lower().startswith("tdx_"):
+                raise UnsupportedProviderError(f"eltdx only supports tdx_*: {symbol}")
+            if self.name == "tencent" and symbol.lower().startswith(("tdx_", "ths_")):
+                raise UnsupportedProviderError(f"tencent does not support boards: {symbol}")
+            if self.auth_fail:
+                raise AuthRequiredError(f"{self.name} blocked (403)")
+            return [_bar(symbol)]
+
+    pq_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "ashare.duckdb", pq_store)
+    try:
+        db_store.upsert_stocks(
+            [
+                StockInfo(symbol="600519.SH", code="600519", name="贵州茅台", market="SH", source="exchange"),
+            ]
+        )
+        db_store.upsert_boards(
+            [
+                ConceptBoard(board_code="tdx_880515", board_name="通达信88", board_type=BoardType.CONCEPT, source="eltdx"),
+                ConceptBoard(board_code="ths_881155", board_name="银行", board_type=BoardType.INDUSTRY, source="ths"),
+                ConceptBoard(board_code="BK0475", board_name="银行(东财)", board_type=BoardType.INDUSTRY, source="eastmoney"),
+            ]
+        )
+        async with httpx.AsyncClient() as client:
+            p_tx = _ScopedIntradayProvider("tencent", client)
+            p_ths = _ScopedIntradayProvider("ths", client)
+            p_eltdx = _ScopedIntradayProvider("eltdx", client)
+            router = FailoverRouter(providers={"tencent": p_tx, "ths": p_ths, "eltdx": p_eltdx})
+            service = SyncService(
+                router=router,
+                parquet_store=pq_store,
+                duckdb_store=db_store,
+                max_concurrency=2,
+            )
+
+            res = await service.sync_intraday(include_stocks=True, include_boards=True)
+            assert res["status"] == "completed"
+            assert res["completed"] == 2
+            assert p_tx.calls == ["600519.SH"]
+            assert p_eltdx.calls == ["tdx_880515"]
+            assert p_ths.calls == []
+
+            # Explicit preferred_provider="ths" selects ths_* boards
+            res_ths = await service.sync_intraday(
+                include_stocks=False,
+                include_boards=True,
+                preferred_provider="ths",
+            )
+            assert res_ths["status"] == "completed"
+            assert p_ths.calls == ["ths_881155"]
+
+            # Stock auth-block aborts remaining stocks early even though eltdx is healthy
+            p_tx_bad = _ScopedIntradayProvider("tencent", client, auth_fail=True)
+            p_eltdx_ok = _ScopedIntradayProvider("eltdx", client)
+            router2 = FailoverRouter(
+                providers={"tencent": p_tx_bad, "eltdx": p_eltdx_ok},
+                priorities={"intraday": ["tencent", "eltdx"]},
+            )
+            service2 = SyncService(
+                router=router2,
+                parquet_store=pq_store,
+                duckdb_store=db_store,
+                max_concurrency=2,
+            )
+            res_abort = await service2.sync_intraday(
+                symbols=[f"{i:06d}.SH" for i in range(20)],
+            )
+            assert len(p_tx_bad.calls) < 20
+            assert res_abort["skipped"] > 0
+            assert res_abort["status"] == "failed"
+    finally:
+        db_store.close()
+
+
+@pytest.mark.asyncio
 async def test_retry_failed_items_clamps_non_positive_max_attempts(tmp_path):
     """A caller passing max_attempts <= 0 must not silently treat every failure as capped."""
 

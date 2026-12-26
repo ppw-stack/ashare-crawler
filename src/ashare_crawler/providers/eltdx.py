@@ -23,6 +23,7 @@ from ashare_crawler.models.market import (
     BoardMember,
     BoardType,
     ConceptBoard,
+    IntradayBar,
     KlineBar,
     KlinePeriod,
 )
@@ -118,7 +119,9 @@ class EltdxProvider(BaseProvider):
         boards=True,
         board_members=True,
         board_kline=True,
+        intraday=True,
         auction=True,
+        shortline=True,
     )
     supports_historical_auction = True
 
@@ -597,6 +600,94 @@ class EltdxProvider(BaseProvider):
             raise
         except Exception as exc:
             raise ProviderError(f"eltdx board K-line fetch failed for {norm_code}: {exc}") from exc
+
+    async def fetch_intraday(self, symbol: str) -> list[IntradayBar]:
+        """Fetch latest trading-day 1-minute intraday bars for a TDX board (``tdx_88xxxx``).
+
+        Uses TDX 1-minute K-line bars (``bars.get("sh88xxxx", period="1m", count=250)``)
+        so both the exact trading date and the previous session's closing price are
+        available in a single cookie-free TCP request.
+
+        Raises:
+            UnsupportedProviderError: If ``symbol`` is not a ``tdx_*`` board code.
+            ProviderError: If the TDX intraday request fails.
+        """
+        if not is_board_code(symbol):
+            raise UnsupportedProviderError(
+                f"eltdx intraday only supports tdx_* board codes, got: {symbol}"
+            )
+        norm_code = normalize_board_code(symbol)
+        if not norm_code.startswith("tdx_"):
+            raise UnsupportedProviderError(
+                f"eltdx intraday only supports tdx_* board codes, got: {symbol}"
+            )
+
+        raw_code = norm_code[4:]
+        await self.limiter.acquire()
+
+        def _run() -> list[IntradayBar]:
+            tdx = self._get_tdx_client()
+            series = tdx.bars.get(f"sh{raw_code}", period="1m", count=250)
+            raw_bars = getattr(series, "bars", ()) or ()
+            parsed: list[tuple[datetime, float, float | None, float]] = []
+            for item in raw_bars:
+                dt_val = getattr(item, "time", None)
+                if not isinstance(dt_val, datetime):
+                    continue
+                close_p = _positive_float(getattr(item, "close", None))
+                if close_p is None:
+                    continue
+                raw_lots = getattr(item, "volume_lots", None)
+                vol_lots = float(raw_lots) if raw_lots is not None else None
+                amt = float(getattr(item, "amount", 0.0) or 0.0)
+                parsed.append((dt_val, close_p, vol_lots, amt))
+
+            if not parsed:
+                return []
+
+            parsed.sort(key=lambda row: row[0])
+            latest_date = parsed[-1][0].date()
+            prev_rows = [row for row in parsed if row[0].date() < latest_date]
+            prev_close = round(prev_rows[-1][1], 4) if prev_rows else None
+            day_rows = [row for row in parsed if row[0].date() == latest_date]
+
+            bars: list[IntradayBar] = []
+            cum_amount = 0.0
+            cum_weighted_price = 0.0
+            cum_price_sum = 0.0
+            for idx, (dt_val, close_p, vol_lots, amt) in enumerate(day_rows, start=1):
+                price = round(close_p, 4)
+                cum_price_sum += close_p
+                if amt > 0:
+                    cum_amount += amt
+                    cum_weighted_price += close_p * amt
+                avg_price = (
+                    round(cum_weighted_price / cum_amount, 4)
+                    if cum_amount > 0
+                    else round(cum_price_sum / idx, 4)
+                )
+                bars.append(
+                    IntradayBar(
+                        symbol=norm_code,
+                        trade_date=latest_date,
+                        trade_time=dt_val.strftime("%H:%M"),
+                        price=price,
+                        avg_price=avg_price,
+                        prev_close=prev_close,
+                        volume=round(vol_lots * 100.0, 2) if vol_lots is not None else 0.0,
+                        amount=round(amt, 2),
+                        pct_change=_calc_pct_change(price, prev_close),
+                        source=self.name,
+                    )
+                )
+            return bars
+
+        try:
+            return await asyncio.to_thread(_run)
+        except (ProviderError, UnsupportedProviderError):
+            raise
+        except Exception as exc:
+            raise ProviderError(f"eltdx intraday fetch failed for {norm_code}: {exc}") from exc
 
     async def fetch_shortline_snapshot(
         self,

@@ -267,15 +267,16 @@ async def test_router_default_load_balance_pool_skips_unsafe_providers():
     assert FailoverRouter.LOAD_BALANCE_POOLS["kline"] == ["tencent"]
     assert FailoverRouter.LOAD_BALANCE_POOLS["realtime"] == ["eastmoney", "tencent", "xueqiu"]
     assert FailoverRouter.LOAD_BALANCE_POOLS["boards"] == []
-    assert FailoverRouter.LOAD_BALANCE_POOLS["board_members"] == ["eltdx", "ths"]
-    assert FailoverRouter.LOAD_BALANCE_POOLS["board_kline"] == ["eltdx", "ths"]
+    assert FailoverRouter.LOAD_BALANCE_POOLS["board_members"] == []
+    assert FailoverRouter.LOAD_BALANCE_POOLS["board_kline"] == []
     assert FailoverRouter.LOAD_BALANCE_POOLS["intraday"] == ["tencent"]
     assert FailoverRouter.LOAD_BALANCE_POOLS["auction"] == ["eltdx"]
-    assert FailoverRouter.DEFAULT_PRIORITIES["intraday"] == ["tencent", "eastmoney", "ths"]
+    assert FailoverRouter.DEFAULT_PRIORITIES["intraday"] == ["tencent", "eastmoney", "ths", "eltdx"]
     assert FailoverRouter.DEFAULT_PRIORITIES["auction"] == ["eltdx", "eastmoney"]
     assert FailoverRouter.DEFAULT_PRIORITIES["market_capital_flow"] == ["eastmoney"]
     assert FailoverRouter.DEFAULT_PRIORITIES["market_margin"] == ["eastmoney"]
     assert FailoverRouter.DEFAULT_PRIORITIES["index_valuation"] == ["market_valuation"]
+    assert FailoverRouter.DEFAULT_PRIORITIES["shortline"] == ["eltdx"]
     assert FailoverRouter.DEFAULT_PRIORITIES["board_kline"] == ["eltdx", "ths"]
     assert "eltdx" in FailoverRouter.DEFAULT_PRIORITIES["boards"]
     assert "ths" in FailoverRouter.DEFAULT_PRIORITIES["boards"]
@@ -409,4 +410,29 @@ async def test_router_reset_and_cookie_file_hot_reload_revives_auth_blocked_prov
         assert res == []
         assert router.health["ths"].is_open is False
         assert router.health["ths"].auth_blocked is False
+
+
+@pytest.mark.asyncio
+async def test_router_board_kline_and_members_do_not_round_robin_across_namespaces():
+    """eltdx (tdx_*) and ths (ths_*) use disjoint codes and must not round-robin."""
+    async with httpx.AsyncClient() as client:
+        p_eltdx = _HealthyFallbackProvider(client=client)
+        p_eltdx.name = "eltdx"
+        p_eltdx.capabilities = ProviderCapabilities(board_members=True, board_kline=True, shortline=True)
+        p_ths = _HealthyFallbackProvider(client=client)
+        p_ths.name = "ths"
+        p_ths.capabilities = ProviderCapabilities(board_members=True, board_kline=True)
+        router = FailoverRouter(providers={"eltdx": p_eltdx, "ths": p_ths})
+
+        async def pick(provider):
+            return provider.name
+
+        for cap in ("board_members", "board_kline"):
+            picked = [await router.execute(cap, pick, load_balance=True) for _ in range(3)]
+            assert picked == ["eltdx", "eltdx", "eltdx"]
+        assert router.health["ths"].total_requests == 0
+
+        status_by_name = {entry["name"]: entry for entry in router.get_status()}
+        assert status_by_name["eltdx"]["capabilities"]["shortline"] is True
+        assert status_by_name["ths"]["capabilities"]["shortline"] is False
 

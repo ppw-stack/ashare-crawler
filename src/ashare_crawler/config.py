@@ -74,6 +74,7 @@ class Settings(BaseSettings):
 
     scheduler_enabled: bool = True
     market_sync_enabled: bool = True
+    shortline_sync_enabled: bool = True
     market_indices: str = ""
     post_market_intraday_enabled: bool = True
     realtime_sync_enabled: bool = True

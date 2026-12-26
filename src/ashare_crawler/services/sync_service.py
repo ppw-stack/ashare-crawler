@@ -176,6 +176,33 @@ class SyncService:
             list(default_adjusts) if default_adjusts else list(ALL_ADJUST_TYPES)
         )
 
+    @staticmethod
+    def _board_provider_for_code(code: str) -> str | None:
+        """Infer the owning provider for a prefixed board code (tdx_*, ths_*, BK*)."""
+        lower = code.lower()
+        if lower.startswith("tdx_"):
+            return "eltdx"
+        if lower.startswith("ths_"):
+            return "ths"
+        if code.upper().startswith("BK"):
+            return "eastmoney"
+        return None
+
+    def _supported_board_prefixes_hint(self, preferred_provider: str | None) -> str:
+        """Describe supported board code prefixes for empty-target error messages."""
+        if preferred_provider == "eastmoney":
+            return "BK*"
+        if preferred_provider == "eltdx":
+            return "tdx_*"
+        if preferred_provider == "ths":
+            return "ths_*"
+        prefixes: list[str] = []
+        if "eltdx" in self.router.providers:
+            prefixes.append("tdx_*")
+        if "ths" in self.router.providers:
+            prefixes.append("ths_*")
+        return "/".join(prefixes) if prefixes else "tdx_*/ths_*"
+
     async def sync_stock_list(self, preferred_provider: str | None = None) -> dict[str, object]:
         job_id = f"stocks-{uuid.uuid4().hex[:8]}"
         self.duckdb_store.create_job(job_id, "stock_list", 1)
@@ -432,11 +459,12 @@ class SyncService:
 
                     try:
                         if is_board_code(sym):
+                            eff_provider = preferred_provider or self._board_provider_for_code(sym)
                             bars = await self.router.execute(
                                 "board_kline",
                                 _fetch_board_kline,
-                                preferred_provider=preferred_provider,
-                                load_balance=(preferred_provider is None),
+                                preferred_provider=eff_provider,
+                                load_balance=(eff_provider is None),
                             )
                         else:
                             bars = await self.router.execute(
@@ -1523,7 +1551,8 @@ class SyncService:
         self.duckdb_store.create_job(job_id, "board_members", len(targets))
 
         if not targets:
-            msg = "No supported boards (ths_*) found for member sync"
+            hint = self._supported_board_prefixes_hint(preferred_provider)
+            msg = f"No supported boards ({hint}) found for member sync"
             self.duckdb_store.update_job(
                 job_id,
                 status="failed",
@@ -1550,14 +1579,7 @@ class SyncService:
         async def _sync_one(code: str, btype: BoardType) -> None:
             nonlocal completed, failed, members_written
             async with sem:
-                eff_provider = preferred_provider
-                if eff_provider is None:
-                    if code.lower().startswith("tdx_"):
-                        eff_provider = "eltdx"
-                    elif code.lower().startswith("ths_"):
-                        eff_provider = "ths"
-                    elif code.startswith("BK"):
-                        eff_provider = "eastmoney"
+                eff_provider = preferred_provider or self._board_provider_for_code(code)
                 try:
                     members = await self.router.execute(
                         "board_members",
@@ -1722,7 +1744,8 @@ class SyncService:
         # No targets means nothing was synced. Report it as failed instead of "completed":
         # callers and the UI would otherwise read an empty run as a successful one.
         if not tasks_spec:
-            msg = "No supported boards (ths_*) found for board kline sync"
+            hint = self._supported_board_prefixes_hint(preferred_provider)
+            msg = f"No supported boards ({hint}) found for board kline sync"
             self.duckdb_store.update_job(
                 job_id,
                 status="failed",
@@ -1784,11 +1807,12 @@ class SyncService:
                         eff_start = max(default_start, ckpt - timedelta(days=overlap_days))
 
                 try:
+                    eff_provider = preferred_provider or self._board_provider_for_code(code)
                     bars = await self.router.execute(
                         "board_kline",
                         lambda p: p.fetch_board_kline(code, period, eff_start, end_dt),
-                        preferred_provider=preferred_provider,
-                        load_balance=(preferred_provider is None),
+                        preferred_provider=eff_provider,
+                        load_balance=(eff_provider is None),
                     )
                     if bars:
                         bars_written += self.parquet_store.save_klines(bars)
@@ -1905,10 +1929,41 @@ class SyncService:
                     _add_target(str(stock["symbol"]))
             if include_boards:
                 boards = self.duckdb_store.query_boards(board_type=board_type, limit=2000)
-                for board in boards:
-                    code = str(board["board_code"])
-                    if code.lower().startswith("ths_") and is_board_code(code):
-                        _add_target(code)
+                tdx_boards = [
+                    str(board["board_code"])
+                    for board in boards
+                    if str(board["board_code"]).lower().startswith("tdx_")
+                    and is_board_code(str(board["board_code"]))
+                ]
+                ths_boards = [
+                    str(board["board_code"])
+                    for board in boards
+                    if str(board["board_code"]).lower().startswith("ths_")
+                    and is_board_code(str(board["board_code"]))
+                ]
+                has_eltdx_intraday = (
+                    "eltdx" in self.router.providers
+                    and getattr(self.router.providers["eltdx"].capabilities, "intraday", False)
+                )
+                has_ths_intraday = (
+                    "ths" in self.router.providers
+                    and getattr(self.router.providers["ths"].capabilities, "intraday", False)
+                )
+                if preferred_provider == "eltdx":
+                    selected_boards = tdx_boards
+                elif preferred_provider == "ths":
+                    selected_boards = ths_boards
+                elif preferred_provider is None:
+                    if has_eltdx_intraday and tdx_boards:
+                        selected_boards = tdx_boards
+                    elif has_ths_intraday and ths_boards:
+                        selected_boards = ths_boards
+                    else:
+                        selected_boards = []
+                else:
+                    selected_boards = []
+                for code in selected_boards:
+                    _add_target(code)
 
         job_id = f"intraday-{uuid.uuid4().hex[:8]}"
         self.duckdb_store.create_job(job_id, "intraday", len(targets))
@@ -1943,11 +1998,12 @@ class SyncService:
         errors: list[str] = []
         succeeded_targets: list[str] = []
         batch_limit = max(1, flush_batch_size)
-        # Set once no intraday provider is available any more (all auth-blocked, e.g.
-        # after THS answers 401/403, or transient cooldown waits are exhausted).
-        # Remaining targets are then skipped without hitting upstream one by one.
-        fatal_error: Exception | None = None
-        cooldown_waits = 0
+        # Set per target scope once no intraday provider for that scope is available
+        # any more (all auth-blocked, e.g. after THS answers 401/403, or transient
+        # cooldown waits are exhausted). Remaining targets in that scope are then
+        # skipped without hitting upstream one by one.
+        fatal_errors: dict[str, Exception] = {}
+        cooldown_waits: dict[str, int] = {}
         max_cooldown_waits = 5
         # Set once an intermediate Parquet write failed. Later flushes are skipped so a
         # persistent storage error does not rewrite the day partition once per symbol;
@@ -1955,11 +2011,43 @@ class SyncService:
         storage_error: Exception | None = None
         skipped = 0
 
-        def _intraday_candidates() -> list[str]:
+        def _target_scope(target: str) -> str:
+            if preferred_provider is not None:
+                return f"provider:{preferred_provider}"
+            lower = target.lower()
+            if lower.startswith("tdx_"):
+                return "tdx_board"
+            if lower.startswith("ths_"):
+                return "ths_board"
+            return "stock"
+
+        def _intraday_candidates(scope: str) -> list[str]:
+            if preferred_provider is not None:
+                return [
+                    preferred_provider
+                ] if (
+                    preferred_provider in self.router.providers
+                    and getattr(self.router.providers[preferred_provider].capabilities, "intraday", False)
+                ) else []
+            if scope == "tdx_board":
+                return [
+                    "eltdx"
+                ] if (
+                    "eltdx" in self.router.providers
+                    and getattr(self.router.providers["eltdx"].capabilities, "intraday", False)
+                ) else []
+            if scope == "ths_board":
+                return [
+                    "ths"
+                ] if (
+                    "ths" in self.router.providers
+                    and getattr(self.router.providers["ths"].capabilities, "intraday", False)
+                ) else []
             return [
                 name
                 for name in self.router.priorities.get("intraday", [])
-                if name in self.router.providers
+                if name != "eltdx"
+                and name in self.router.providers
                 and getattr(self.router.providers[name].capabilities, "intraday", False)
             ]
 
@@ -1972,32 +2060,32 @@ class SyncService:
                 for name in candidates
             )
 
-        async def _handle_cooldown(exc: Exception) -> None:
+        async def _handle_cooldown(scope: str, exc: Exception) -> None:
             """Abort on auth blocks; otherwise wait out a bounded number of transient cooldowns."""
-            nonlocal fatal_error, cooldown_waits
-            candidates = _intraday_candidates()
+            candidates = _intraday_candidates(scope)
             if not _all_cooling(candidates):
                 return
             if _all_auth_blocked(candidates):
-                fatal_error = exc
+                fatal_errors[scope] = exc
                 return
             async with cooldown_lock:
-                if fatal_error is not None or not _all_cooling(candidates):
+                waits = cooldown_waits.get(scope, 0)
+                if scope in fatal_errors or not _all_cooling(candidates):
                     return
-                if _all_auth_blocked(candidates) or cooldown_waits >= max_cooldown_waits:
-                    fatal_error = exc
+                if _all_auth_blocked(candidates) or waits >= max_cooldown_waits:
+                    fatal_errors[scope] = exc
                     return
                 now = time.monotonic()
                 wait_sec = min(
                     max(0.0, self.router.health[name].cooldown_until - now)
                     for name in candidates
                 )
-                cooldown_waits += 1
+                cooldown_waits[scope] = waits + 1
                 if wait_sec > 0:
                     logger.warning(
-                        f"All intraday providers in transient cooldown; "
+                        f"All intraday providers for {scope} in transient cooldown; "
                         f"waiting {wait_sec:.1f}s before resuming "
-                        f"(wait {cooldown_waits}/{max_cooldown_waits})"
+                        f"(wait {cooldown_waits[scope]}/{max_cooldown_waits})"
                     )
                     await asyncio.sleep(wait_sec)
 
@@ -2046,25 +2134,29 @@ class SyncService:
                 bars_written += written
 
         async def _sync_one(target: str) -> None:
-            nonlocal completed, failed, skipped, pending_symbols, fatal_error
+            nonlocal completed, failed, skipped, pending_symbols
+            scope = _target_scope(target)
             async with sem:
-                if fatal_error is not None:
+                if scope in fatal_errors:
                     # Never requested, so it is not a request failure.
                     skipped += 1
                     return
+                eff_provider = preferred_provider or (
+                    self._board_provider_for_code(target) if is_board_code(target) else None
+                )
                 try:
                     bars = await self.router.execute(
                         "intraday",
                         lambda p: p.fetch_intraday(target),
-                        preferred_provider=preferred_provider,
-                        load_balance=(preferred_provider is None),
+                        preferred_provider=eff_provider,
+                        load_balance=(eff_provider is None),
                     )
                 except _INTRADAY_SYNC_ERRORS as exc:
                     failed += 1
                     errors.append(f"{target}: {exc}")
                     self.duckdb_store.record_sync_failure("intraday", target, str(exc))
                     logger.warning(f"Failed intraday sync for {target}: {exc}")
-                    await _handle_cooldown(exc)
+                    await _handle_cooldown(scope, exc)
                     return
 
             if bars:
@@ -2115,8 +2207,9 @@ class SyncService:
         msg = f"bars={bars_written}, ok={completed}, failed={failed}, skipped={skipped}"
         if errors:
             msg += f" | {'; '.join(errors[:3])}"
-        if fatal_error is not None:
-            msg += f" | aborted early, no intraday provider available: {fatal_error}"
+        if fatal_errors:
+            first_fatal = next(iter(fatal_errors.values()))
+            msg += f" | aborted early, no intraday provider available: {first_fatal}"
         self.duckdb_store.update_job(
             job_id,
             status=status,
@@ -3229,27 +3322,21 @@ class SyncService:
         *,
         include_touched: bool = True,
         theme_count: int = 30,
+        preferred_provider: str | None = None,
     ) -> dict[str, Any]:
-        """Sync daily shortline sentiment, limit-up ladder, and theme strength via ELTDX."""
+        """Sync daily shortline sentiment, limit-up ladder, and theme strength via FailoverRouter."""
         job_id = f"shortline-{uuid.uuid4().hex[:8]}"
         self.duckdb_store.create_job(job_id, "shortline", 1)
-        provider = self.router.providers.get("eltdx")
-        if provider is None or not hasattr(provider, "fetch_shortline_snapshot"):
-            msg = "ELTDX provider is not configured for shortline sync"
-            self.duckdb_store.update_job(
-                job_id,
-                status="failed",
-                completed_items=0,
-                failed_items=1,
-                message=msg,
-                finished=True,
-            )
-            return {"job_id": job_id, "status": "failed", "message": msg}
 
         try:
-            snapshot = await provider.fetch_shortline_snapshot(
-                include_touched=include_touched,
-                theme_count=theme_count,
+            snapshot = await self.router.execute(
+                "shortline",
+                lambda p: p.fetch_shortline_snapshot(
+                    include_touched=include_touched,
+                    theme_count=theme_count,
+                ),
+                preferred_provider=preferred_provider,
+                load_balance=(preferred_provider is None),
             )
             counts = self.duckdb_store.upsert_shortline_snapshot(snapshot)
             msg = (
