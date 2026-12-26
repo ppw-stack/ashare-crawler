@@ -1397,6 +1397,291 @@ if (testCase === 'sidebar_fallback') {
     })()
   `, ctx);
   console.log(JSON.stringify(outcome));
+} else if (testCase === 'market_breadth_linkage') {
+  let crosshairHandler = null;
+  let clickHandler = null;
+  let lastAmtData = [];
+  let lastLineData = [];
+  let lastMarkers = [];
+
+  sandbox.LightweightCharts = {
+    createChart() {
+      return {
+        addHistogramSeries() {
+          return {
+            setData(d) { lastAmtData = d; }
+          };
+        },
+        addLineSeries() {
+          return {
+            setData(d) { lastLineData = d; },
+            setMarkers(m) { lastMarkers = m; }
+          };
+        },
+        subscribeCrosshairMove(cb) { crosshairHandler = cb; },
+        subscribeClick(cb) { clickHandler = cb; },
+        timeScale() { return { fitContent() {} }; },
+        applyOptions() {}
+      };
+    }
+  };
+
+  const out = vm.runInContext(`
+    (() => {
+      const day1 = {
+        trade_date: '2026-12-24',
+        up_count: 1200,
+        down_count: 3700,
+        flat_count: 100,
+        total_count: 5000,
+        advance_ratio: 24.0,
+        limit_up_count: 28,
+        limit_down_count: 45,
+        up_over_5_count: 80,
+        down_over_5_count: 320,
+        median_pct_change: -1.42,
+        total_amount: 1120000000000,
+        sh_amount: 480000000000,
+        sz_amount: 620000000000,
+        bj_amount: 20000000000,
+        amount_delta: -90000000000,
+        amount_delta_pct: -7.44,
+        above_ma20_ratio: 38.5,
+        above_ma60_ratio: 44.2,
+        distribution: { '<-9%': 45, '-3~0%': 2100, '0~3%': 800, '>9%': 28 },
+        source: 'kline'
+      };
+      const day2 = {
+        trade_date: '2026-12-25',
+        up_count: 3800,
+        down_count: 1100,
+        flat_count: 100,
+        total_count: 5000,
+        advance_ratio: 76.0,
+        limit_up_count: 92,
+        limit_down_count: 4,
+        up_over_5_count: 290,
+        down_over_5_count: 30,
+        median_pct_change: 1.25,
+        total_amount: 1650000000000,
+        sh_amount: 720000000000,
+        sz_amount: 910000000000,
+        bj_amount: 20000000000,
+        amount_delta: 530000000000,
+        amount_delta_pct: 47.32,
+        above_ma20_ratio: 64.0,
+        above_ma60_ratio: 56.8,
+        distribution: { '<-9%': 4, '-3~0%': 820, '0~3%': 2400, '>9%': 92 },
+        source: 'realtime'
+      };
+      state.market.overview = { latest_breadth: day2, breadth_series: [day1, day2] };
+      renderMarketBreadth(day2, [day1, day2]);
+
+      const snap = () => ({
+        date: document.getElementById('market-breadth-date').textContent,
+        up: document.getElementById('mb-up-count').textContent,
+        limitUp: document.getElementById('mb-limit-up').textContent,
+        totalAmount: document.getElementById('mb-total-amount').textContent,
+        distHtml: document.getElementById('market-dist-chart').innerHTML,
+        resetHidden: document.getElementById('btn-breadth-reset').classList.contains('hidden'),
+        prevDisabled: Boolean(document.getElementById('btn-breadth-prev').disabled),
+        nextDisabled: Boolean(document.getElementById('btn-breadth-next').disabled),
+        readout: document.getElementById('mb-dist-readout').textContent
+      });
+
+      const initial = snap();
+
+      // Hover day1 on trend chart (business day object format)
+      handleMarketBreadthCrosshair({ time: { year: 2026, month: 12, day: 24 } });
+      const hoveredDay1 = snap();
+
+      // Leave chart -> reverts to day2
+      handleMarketBreadthCrosshair({ time: undefined });
+      const afterLeave = snap();
+
+      // Click day1 -> pins day1
+      handleMarketBreadthChartClick({ time: '2026-12-24' });
+      const pinnedDay1 = snap();
+
+      // Hover day2 while day1 is pinned, then leave -> returns to pinned day1
+      handleMarketBreadthCrosshair({ time: '2026-12-25' });
+      const previewDay2WhilePinned = snap();
+      handleMarketBreadthCrosshair({});
+      const afterLeaveWhilePinned = snap();
+
+      // Hover/toggle distribution group & bucket readouts on pinned day1
+      hoverBreadthDistGroup('down5');
+      const readoutHoverGroup = document.getElementById('mb-dist-readout').textContent;
+      clearBreadthDistHover();
+      toggleBreadthDistBucket('<-9%');
+      const readoutPinnedBucket = document.getElementById('mb-dist-readout').textContent;
+      clearBreadthDistHover();
+      const readoutAfterClearHover = document.getElementById('mb-dist-readout').textContent;
+      toggleBreadthDistBucket('<-9%');
+
+      // Step forward back to latest day2, then step back and reset
+      stepMarketBreadthDate(1);
+      const afterStepForward = snap();
+      stepMarketBreadthDate(-1);
+      const afterStepBack = snap();
+      resetMarketBreadthDate();
+      const afterReset = snap();
+
+      // Switch breadth line metric to above_ma60_ratio
+      setBreadthLineMetric('above_ma60_ratio');
+
+      return {
+        initial,
+        hoveredDay1,
+        afterLeave,
+        pinnedDay1,
+        previewDay2WhilePinned,
+        afterLeaveWhilePinned,
+        readoutHoverGroup,
+        readoutPinnedBucket,
+        readoutAfterClearHover,
+        afterStepForward,
+        afterStepBack,
+        afterReset
+      };
+    })()
+  `, ctx);
+  out.hasCrosshairSub = typeof crosshairHandler === 'function';
+  out.hasClickSub = typeof clickHandler === 'function';
+  out.lineAfterMa60 = lastLineData;
+  out.markersAfterReset = lastMarkers;
+
+  // Verify markers & bar highlight while pinned
+  vm.runInContext("handleMarketBreadthChartClick({ time: '2026-12-24' });", ctx);
+  out.markersWhenPinned = lastMarkers;
+  out.amtColorsWhenPinned = lastAmtData.map(d => ({ time: d.time, color: d.color }));
+
+  console.log(JSON.stringify(out));
+} else if (testCase === 'shortline_jump_stock_name') {
+  const fetchedUrls = [];
+  sandbox.URLSearchParams = URLSearchParams;
+  sandbox.requestAnimationFrame = (cb) => cb();
+  sandbox.fetch = async (url) => {
+    fetchedUrls.push(url);
+    const u = new URL('http://localhost' + url);
+    if (u.pathname === '/api/boards') {
+      return { ok: true, status: 200, json: async () => ({ boards: [], count: 0, total: 0, has_more: false }) };
+    }
+    if (u.pathname === '/api/stocks') {
+      const q = u.searchParams.get('q') || '';
+      if (q === '300750.SZ') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            items: [{ symbol: '300750.SZ', name: '宁德时代', market: 'SZ', board: 'chinext', industry: '电池' }],
+            count: 1,
+            total: 1,
+            has_more: false
+          })
+        };
+      }
+      // First page of sidebar intentionally omits 002101.SZ (like a real 5,000-stock universe)
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          items: [{ symbol: '600519.SH', name: '贵州茅台', market: 'SH', industry: '白酒' }],
+          count: 1,
+          total: 5000,
+          has_more: true
+        })
+      };
+    }
+    if (u.pathname === '/api/kline') {
+      const sym = u.searchParams.get('symbol');
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          symbol: sym,
+          items: [{
+            trade_date: '2026-12-25',
+            open: 10.66,
+            high: 10.66,
+            low: 10.66,
+            close: 10.66,
+            volume: 100000,
+            amount: 106600000,
+            pct_change: 10.01,
+            change_amount: 0.97,
+            source: 'eastmoney'
+          }]
+        })
+      };
+    }
+    if (u.pathname === '/api/cyq') {
+      return { ok: true, status: 200, json: async () => ({ items: [], distribution: [] }) };
+    }
+    throw new Error('unexpected url: ' + url);
+  };
+
+  (async () => {
+    const out = await vm.runInContext(`
+      (async () => {
+        initTVChart = () => {};
+        resizeTVChart = () => {};
+        state.cyqVisible = false;
+        state.sidebarTab = 'index';
+        state.sidebarState.tab = 'index';
+        state.currentSymbol = '600519.SH';
+        state.currentStockMeta = { symbol: '600519.SH', name: '贵州茅台', market: 'SH', industry: '白酒' };
+
+        renderShortlineOverview({
+          trade_date: '2026-12-25',
+          available_dates: ['2026-12-25'],
+          market_stat: { limit_up_count: 10, limit_down_count: 1, highest_ladder: 4, lianban_count: 3, touched_count: 2, up_count: 3000, down_count: 1500 },
+          theme_strength: [
+            { rank: 1, topic_id: '1034', topic_name: '商业航天', limit_up_count: 5, highest_ladder_level: 4, lianban_count: 2, total_seal_amount: 500000000, leader_symbol: '002101.SZ', leader_name: '广东鸿图', leader_ladder_level: 4 }
+          ],
+          limit_ladder: [
+            { symbol: '002101.SZ', stock_name: '广东鸿图', ladder_level: 4, limit_board_text: '4天4板', limit_status: 'sealed', seal_amount: 219323104 },
+            { symbol: '000002.SZ', stock_name: '测试"引号<img src=x>', ladder_level: 1, limit_board_text: '首板', limit_status: 'sealed', seal_amount: 10000000 }
+          ]
+        });
+
+        const ladderHtml = document.getElementById('sl-ladder-container').innerHTML;
+        const themeHtml = document.getElementById('sl-theme-tbody').innerHTML;
+
+        // Jump from ladder with symbol + stock_name
+        openShortlineSymbol('002101.SZ', '广东鸿图');
+        // Allow async tasks in loadKlineWorkspace to settle
+        await new Promise(r => setTimeout(r, 20));
+        const afterLadderJump = {
+          page: state.page,
+          sidebarTab: state.sidebarTab,
+          sidebarStateTab: state.sidebarState.tab,
+          currentSymbol: state.currentSymbol,
+          quoteName: document.getElementById('quote-name').textContent,
+          quoteSymbol: document.getElementById('quote-symbol').textContent,
+          mobileName: document.getElementById('mobile-symbol-name').textContent,
+          mobileCode: document.getElementById('mobile-symbol-code').textContent
+        };
+
+        // Jump without a stock name -> resolves real name via /api/stocks fallback
+        openShortlineSymbol('300750.SZ');
+        await new Promise(r => setTimeout(r, 20));
+        const afterNamelessJump = {
+          currentSymbol: state.currentSymbol,
+          quoteName: document.getElementById('quote-name').textContent,
+          mobileName: document.getElementById('mobile-symbol-name').textContent,
+          industry: document.getElementById('quote-industry').textContent
+        };
+
+        return { ladderHtml, themeHtml, afterLadderJump, afterNamelessJump };
+      })()
+    `, ctx);
+    out.fetchedUrls = fetchedUrls;
+    console.log(JSON.stringify(out));
+  })().catch(err => {
+    console.error(err);
+    process.exit(1);
+  });
 } else {
   throw new Error('Unknown testCase: ' + testCase);
 }
@@ -1905,3 +2190,113 @@ def test_sync_trigger_omits_periods_for_market_overview():
     # K 线类任务行为不变：勾选了周期才发送，未勾选时由前端拦截、不发请求。
     assert index_kline["periods"] == ["1d", "1w"]
     assert len(out) == 2
+
+
+def test_market_breadth_and_distribution_linkage():
+    """市场宽度与涨跌分布支持趋势图悬停预览、点击锁定、日期步进以及分布区间双向联动。"""
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    assert 'id="btn-breadth-prev"' in html
+    assert 'id="btn-breadth-next"' in html
+    assert 'id="btn-breadth-reset"' in html
+    assert 'id="mb-dist-readout"' in html
+    assert 'data-bmetric="above_ma60_ratio"' in html
+
+    out = _run_ui_case("market_breadth_linkage")
+    assert out["hasCrosshairSub"] is True
+    assert out["hasClickSub"] is True
+
+    # Initial renders latest day (2026-12-25)
+    assert "2026-12-25" in out["initial"]["date"]
+    assert out["initial"]["up"] == "3,800"
+    assert out["initial"]["limitUp"] == "92"
+    assert out["initial"]["totalAmount"] == "1.65万亿"
+    assert "2400" in out["initial"]["distHtml"]
+    assert out["initial"]["resetHidden"] is True
+    assert out["initial"]["nextDisabled"] is True
+    assert out["initial"]["prevDisabled"] is False
+
+    # Hovering historical bar previews that day's breadth, turnover & distribution
+    assert "2026-12-24" in out["hoveredDay1"]["date"]
+    assert "预览" in out["hoveredDay1"]["date"]
+    assert out["hoveredDay1"]["up"] == "1,200"
+    assert out["hoveredDay1"]["limitUp"] == "28"
+    assert out["hoveredDay1"]["totalAmount"] == "1.12万亿"
+    assert "2100" in out["hoveredDay1"]["distHtml"]
+
+    # Leaving chart reverts to latest day
+    assert "2026-12-25" in out["afterLeave"]["date"]
+    assert out["afterLeave"]["up"] == "3,800"
+
+    # Clicking pins historical day and shows reset button + marker + highlighted bar
+    assert "2026-12-24" in out["pinnedDay1"]["date"]
+    assert "锁定" in out["pinnedDay1"]["date"]
+    assert out["pinnedDay1"]["resetHidden"] is False
+    assert out["pinnedDay1"]["prevDisabled"] is True
+    assert out["pinnedDay1"]["nextDisabled"] is False
+    assert len(out["markersWhenPinned"]) == 1
+    assert out["markersWhenPinned"][0]["time"] == "2026-12-24"
+    pinned_colors = {x["time"]: x["color"] for x in out["amtColorsWhenPinned"]}
+    assert "0.85" in pinned_colors["2026-12-24"]
+    assert "0.22" in pinned_colors["2026-12-25"]
+
+    # Hovering another bar while pinned previews it, and leaving restores the pinned date
+    assert "2026-12-25" in out["previewDay2WhilePinned"]["date"]
+    assert "2026-12-24" in out["afterLeaveWhilePinned"]["date"]
+    assert "锁定" in out["afterLeaveWhilePinned"]["date"]
+
+    # Bidirectional breadth group <-> distribution bucket readout
+    assert "大跌(<-5%)" in out["readoutHoverGroup"]
+    assert "320" in out["readoutHoverGroup"]
+    assert "<-9%" in out["readoutPinnedBucket"]
+    assert "45" in out["readoutPinnedBucket"]
+    assert "锁定" in out["readoutAfterClearHover"]
+
+    # Stepper & reset controls work
+    assert "2026-12-25" in out["afterStepForward"]["date"]
+    assert out["afterStepForward"]["resetHidden"] is True
+    assert "2026-12-24" in out["afterStepBack"]["date"]
+    assert out["afterStepBack"]["resetHidden"] is False
+    assert "2026-12-25" in out["afterReset"]["date"]
+    assert out["markersAfterReset"] == []
+
+    # Switching trend metric to above_ma60_ratio updates line series values
+    assert out["lineAfterMa60"] == [
+        {"time": "2026-12-24", "value": 44.2},
+        {"time": "2026-12-25", "value": 56.8},
+    ]
+
+
+def test_shortline_ladder_jump_displays_correct_stock_name():
+    """从连板天梯/题材龙头跳转到个股明细时，正确展示目标股票名称且不与先前标的竞态。"""
+    out = _run_ui_case("shortline_jump_stock_name")
+
+    # Buttons pass symbol and name via escaped data-* attributes (never raw unescaped HTML)
+    assert 'data-sym="002101.SZ"' in out["ladderHtml"]
+    assert 'data-name="广东鸿图"' in out["ladderHtml"]
+    assert 'data-sym="002101.SZ"' in out["themeHtml"]
+    assert 'data-name="广东鸿图"' in out["themeHtml"]
+    assert "<img src=x>" not in out["ladderHtml"]
+    assert "&lt;img src=x&gt;" in out["ladderHtml"]
+
+    # Jumping from ladder immediately switches to stock tab and displays the target stock name
+    jump = out["afterLadderJump"]
+    assert jump["page"] == "kline"
+    assert jump["sidebarTab"] == "stock"
+    assert jump["sidebarStateTab"] == "stock"
+    assert jump["currentSymbol"] == "002101.SZ"
+    assert jump["quoteName"] == "广东鸿图"
+    assert jump["quoteSymbol"] == "002101.SZ"
+    assert jump["mobileName"] == "广东鸿图"
+    assert jump["mobileCode"] == "002101.SZ"
+
+    # Must not fire a stale /api/kline request for the previously active stock (600519.SH)
+    kline_urls = [u for u in out["fetchedUrls"] if u.startswith("/api/kline")]
+    assert not any("600519.SH" in u for u in kline_urls)
+    assert any("002101.SZ" in u for u in kline_urls)
+
+    # Jumping without an explicit name falls back to /api/stocks lookup and resolves the real name
+    nameless = out["afterNamelessJump"]
+    assert nameless["currentSymbol"] == "300750.SZ"
+    assert nameless["quoteName"] == "宁德时代"
+    assert nameless["mobileName"] == "宁德时代"
+    assert nameless["industry"] == "电池"

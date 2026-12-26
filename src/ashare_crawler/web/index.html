@@ -523,63 +523,103 @@
     <section class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
       <!-- Left (5 cols): Today's Market Breadth & Distribution -->
       <div class="lg:col-span-5 bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm p-4 sm:p-5 flex flex-col gap-4">
-        <div class="flex items-center justify-between border-b border-outline-variant pb-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-outline-variant pb-2.5">
           <div class="flex items-center gap-2">
             <span class="material-symbols-outlined text-primary-container">equalizer</span>
             <h2 class="text-[15px] font-semibold text-on-surface">市场宽度与涨跌分布</h2>
           </div>
-          <span id="market-breadth-date" class="font-mono text-[11px] text-on-surface-variant bg-surface-container-low px-2 py-0.5 rounded border border-outline-variant">--</span>
+          <div class="flex items-center gap-1">
+            <button type="button" id="btn-breadth-prev" onclick="stepMarketBreadthDate(-1)" title="上一交易日" aria-label="上一交易日"
+              class="w-6 h-6 inline-flex items-center justify-center rounded border border-outline-variant bg-surface-container-low text-on-surface-variant hover:text-on-surface hover:border-primary/40 disabled:opacity-35 disabled:pointer-events-none transition">
+              <span class="material-symbols-outlined text-[15px]">chevron_left</span>
+            </button>
+            <span id="market-breadth-date" class="font-mono text-[11px] text-on-surface-variant bg-surface-container-low px-2 py-0.5 rounded border border-outline-variant tabular-nums">--</span>
+            <button type="button" id="btn-breadth-next" onclick="stepMarketBreadthDate(1)" title="下一交易日" aria-label="下一交易日"
+              class="w-6 h-6 inline-flex items-center justify-center rounded border border-outline-variant bg-surface-container-low text-on-surface-variant hover:text-on-surface hover:border-primary/40 disabled:opacity-35 disabled:pointer-events-none transition">
+              <span class="material-symbols-outlined text-[15px]">chevron_right</span>
+            </button>
+            <button type="button" id="btn-breadth-reset" onclick="resetMarketBreadthDate()"
+              class="hidden px-1.5 py-0.5 rounded text-[10px] font-semibold bg-primary-fixed text-primary border border-primary/25 hover:bg-primary-fixed/80 transition">最新</button>
+          </div>
         </div>
 
         <!-- Up / Flat / Down Ratio Bar -->
         <div class="space-y-1.5">
           <div class="flex items-center justify-between text-[12px] font-mono tabular-nums">
-            <span class="text-up font-semibold">上涨 <span id="mb-up-count">-</span></span>
-            <span class="text-on-surface-variant">平盘 <span id="mb-flat-count">-</span></span>
-            <span class="text-down font-semibold">下跌 <span id="mb-down-count">-</span></span>
+            <button type="button" data-dist-group="up"
+              onmouseenter="hoverBreadthDistGroup('up')" onmouseleave="clearBreadthDistHover()" onclick="toggleBreadthDistGroup('up')"
+              class="mb-dist-trigger text-up font-semibold px-1.5 py-0.5 -mx-1.5 rounded transition cursor-pointer hover:bg-up-bg/50">上涨 <span id="mb-up-count">-</span></button>
+            <button type="button" data-dist-group="flat"
+              onmouseenter="hoverBreadthDistGroup('flat')" onmouseleave="clearBreadthDistHover()" onclick="toggleBreadthDistGroup('flat')"
+              class="mb-dist-trigger text-on-surface-variant px-1.5 py-0.5 rounded transition cursor-pointer hover:bg-surface-container-low">平盘 <span id="mb-flat-count">-</span></button>
+            <button type="button" data-dist-group="down"
+              onmouseenter="hoverBreadthDistGroup('down')" onmouseleave="clearBreadthDistHover()" onclick="toggleBreadthDistGroup('down')"
+              class="mb-dist-trigger text-down font-semibold px-1.5 py-0.5 -mx-1.5 rounded transition cursor-pointer hover:bg-down-bg/50">下跌 <span id="mb-down-count">-</span></button>
           </div>
           <div class="h-2.5 w-full rounded-full bg-surface-container overflow-hidden flex">
-            <div id="mb-bar-up" class="h-full bg-up transition-all" style="width: 50%"></div>
-            <div id="mb-bar-flat" class="h-full bg-outline/50 transition-all" style="width: 0%"></div>
-            <div id="mb-bar-down" class="h-full bg-down transition-all" style="width: 50%"></div>
+            <div id="mb-bar-up" data-dist-group="up"
+              onmouseenter="hoverBreadthDistGroup('up')" onmouseleave="clearBreadthDistHover()" onclick="toggleBreadthDistGroup('up')"
+              class="h-full bg-up transition-all cursor-pointer" style="width: 50%"></div>
+            <div id="mb-bar-flat" data-dist-group="flat"
+              onmouseenter="hoverBreadthDistGroup('flat')" onmouseleave="clearBreadthDistHover()" onclick="toggleBreadthDistGroup('flat')"
+              class="h-full bg-outline/50 transition-all cursor-pointer" style="width: 0%"></div>
+            <div id="mb-bar-down" data-dist-group="down"
+              onmouseenter="hoverBreadthDistGroup('down')" onmouseleave="clearBreadthDistHover()" onclick="toggleBreadthDistGroup('down')"
+              class="h-full bg-down transition-all cursor-pointer" style="width: 50%"></div>
           </div>
           <div class="flex items-center justify-between text-[11px] text-on-surface-variant font-mono tabular-nums">
-            <span>上涨占比 <strong id="mb-adv-ratio" class="text-on-surface">-</strong></span>
+            <button type="button" data-bmetric-card="advance_ratio" onclick="setBreadthLineMetric('advance_ratio')"
+              class="mb-metric-card inline-flex items-center gap-1 px-1.5 py-0.5 -ml-1.5 rounded hover:bg-surface-container-low transition cursor-pointer" title="点击在右侧趋势图切换上涨占比曲线">
+              <span>上涨占比</span><strong id="mb-adv-ratio" class="text-on-surface">-</strong>
+            </button>
             <span>涨跌幅中位数 <strong id="mb-median-pct" class="text-on-surface">-</strong></span>
           </div>
         </div>
 
         <!-- Sentiment Badges -->
         <div class="grid grid-cols-3 sm:grid-cols-6 lg:grid-cols-3 gap-2 text-center">
-          <div class="rounded-lg bg-up-bg/45 border border-up/15 px-2 py-2">
+          <button type="button" data-dist-group="limit_up"
+            onmouseenter="hoverBreadthDistGroup('limit_up')" onmouseleave="clearBreadthDistHover()" onclick="toggleBreadthDistGroup('limit_up')"
+            class="mb-dist-trigger rounded-lg bg-up-bg/45 border border-up/15 hover:border-up/45 px-2 py-2 transition cursor-pointer">
             <div class="text-[10px] text-on-surface-variant">涨停</div>
             <div id="mb-limit-up" class="font-mono text-[15px] font-bold text-up tabular-nums">-</div>
-          </div>
-          <div class="rounded-lg bg-down-bg/45 border border-down/15 px-2 py-2">
+          </button>
+          <button type="button" data-dist-group="limit_down"
+            onmouseenter="hoverBreadthDistGroup('limit_down')" onmouseleave="clearBreadthDistHover()" onclick="toggleBreadthDistGroup('limit_down')"
+            class="mb-dist-trigger rounded-lg bg-down-bg/45 border border-down/15 hover:border-down/45 px-2 py-2 transition cursor-pointer">
             <div class="text-[10px] text-on-surface-variant">跌停</div>
             <div id="mb-limit-down" class="font-mono text-[15px] font-bold text-down tabular-nums">-</div>
-          </div>
-          <div class="rounded-lg bg-surface-container-low/70 border border-outline-variant/80 px-2 py-2">
+          </button>
+          <button type="button" data-dist-group="up5"
+            onmouseenter="hoverBreadthDistGroup('up5')" onmouseleave="clearBreadthDistHover()" onclick="toggleBreadthDistGroup('up5')"
+            class="mb-dist-trigger rounded-lg bg-surface-container-low/70 border border-outline-variant/80 hover:border-up/45 px-2 py-2 transition cursor-pointer">
             <div class="text-[10px] text-on-surface-variant">大涨(&gt;5%)</div>
             <div id="mb-up5" class="font-mono text-[15px] font-bold text-up tabular-nums">-</div>
-          </div>
-          <div class="rounded-lg bg-surface-container-low/70 border border-outline-variant/80 px-2 py-2">
+          </button>
+          <button type="button" data-dist-group="down5"
+            onmouseenter="hoverBreadthDistGroup('down5')" onmouseleave="clearBreadthDistHover()" onclick="toggleBreadthDistGroup('down5')"
+            class="mb-dist-trigger rounded-lg bg-surface-container-low/70 border border-outline-variant/80 hover:border-down/45 px-2 py-2 transition cursor-pointer">
             <div class="text-[10px] text-on-surface-variant">大跌(&lt;-5%)</div>
             <div id="mb-down5" class="font-mono text-[15px] font-bold text-down tabular-nums">-</div>
-          </div>
-          <div class="rounded-lg bg-surface-container-low/70 border border-outline-variant/80 px-2 py-2">
+          </button>
+          <button type="button" data-bmetric-card="above_ma20_ratio" onclick="setBreadthLineMetric('above_ma20_ratio')"
+            class="mb-metric-card rounded-lg bg-surface-container-low/70 border border-outline-variant/80 hover:border-primary/45 px-2 py-2 transition cursor-pointer" title="点击在右侧趋势图切换站上MA20曲线">
             <div class="text-[10px] text-on-surface-variant">站上MA20</div>
             <div id="mb-ma20" class="font-mono text-[14px] font-semibold text-on-surface tabular-nums">-</div>
-          </div>
-          <div class="rounded-lg bg-surface-container-low/70 border border-outline-variant/80 px-2 py-2">
+          </button>
+          <button type="button" data-bmetric-card="above_ma60_ratio" onclick="setBreadthLineMetric('above_ma60_ratio')"
+            class="mb-metric-card rounded-lg bg-surface-container-low/70 border border-outline-variant/80 hover:border-primary/45 px-2 py-2 transition cursor-pointer" title="点击在右侧趋势图切换站上MA60曲线">
             <div class="text-[10px] text-on-surface-variant">站上MA60</div>
             <div id="mb-ma60" class="font-mono text-[14px] font-semibold text-on-surface tabular-nums">-</div>
-          </div>
+          </button>
         </div>
 
         <!-- 11-bucket Distribution Histogram -->
         <div class="flex-1 flex flex-col justify-end pt-1">
-          <div class="text-[11px] font-semibold text-on-surface-variant mb-2">全市场涨跌幅区间分布</div>
+          <div class="flex items-center justify-between gap-2 mb-2">
+            <div class="text-[11px] font-semibold text-on-surface-variant">全市场涨跌幅区间分布</div>
+            <div id="mb-dist-readout" class="font-mono text-[10px] text-on-surface-variant tabular-nums truncate">悬停或点击趋势图/柱体联动</div>
+          </div>
           <div id="market-dist-chart" class="h-[145px] flex items-end justify-between gap-1 pt-4 border-b border-outline-variant/80">
             <div class="w-full text-center text-xs text-on-surface-variant self-center">暂无分布数据</div>
           </div>
@@ -589,13 +629,15 @@
       <!-- Right (7 cols): Total Turnover & Market Breadth Trend -->
       <div class="lg:col-span-7 bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm p-4 sm:p-5 flex flex-col gap-3">
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-outline-variant pb-2.5">
-          <div class="flex items-center gap-2">
+          <div class="flex items-center gap-2 min-w-0">
             <span class="material-symbols-outlined text-primary-container">bar_chart</span>
-            <h2 class="text-[15px] font-semibold text-on-surface">沪深京总成交额与市场宽度趋势</h2>
+            <h2 class="text-[15px] font-semibold text-on-surface truncate">沪深京总成交额与市场宽度趋势</h2>
+            <span id="mb-trend-hint" class="hidden sm:inline-block font-mono text-[10px] text-on-surface-variant bg-surface-container-low px-1.5 py-0.5 rounded border border-outline-variant/80 shrink-0">悬停联动 · 点击锁定</span>
           </div>
           <div class="inline-flex items-center bg-surface-container-low p-0.5 rounded-lg border border-outline-variant text-[11px]">
             <button type="button" data-bmetric="advance_ratio" onclick="setBreadthLineMetric('advance_ratio')" class="bmetric-pill px-2 py-0.5 rounded font-semibold bg-surface-container-lowest text-primary shadow-sm">上涨占比</button>
             <button type="button" data-bmetric="above_ma20_ratio" onclick="setBreadthLineMetric('above_ma20_ratio')" class="bmetric-pill px-2 py-0.5 rounded font-medium text-on-surface-variant hover:text-on-surface">站上MA20</button>
+            <button type="button" data-bmetric="above_ma60_ratio" onclick="setBreadthLineMetric('above_ma60_ratio')" class="bmetric-pill px-2 py-0.5 rounded font-medium text-on-surface-variant hover:text-on-surface">站上MA60</button>
           </div>
         </div>
 
@@ -1980,6 +2022,14 @@
         range: '3m',
         valuationWindow: '5y',
         breadthMetric: 'advance_ratio',
+        breadthSeries: [],
+        breadthByDate: {},
+        latestBreadth: null,
+        selectedBreadthDate: null,
+        hoveredBreadthDate: null,
+        activeBreadthSnapshot: null,
+        pinnedDistTarget: null,
+        hoveredDistTarget: null,
         flowMode: 'daily',
         valuationDetailSymbol: null,
         valuationDetailMetric: 'pe_ttm',
@@ -3699,8 +3749,74 @@
       }
     }
 
+    function inferMarketFromSymbol(symbol) {
+      const s = String(symbol || '').toUpperCase();
+      if (s.endsWith('.SH')) return 'SH';
+      if (s.endsWith('.SZ')) return 'SZ';
+      if (s.endsWith('.BJ')) return 'BJ';
+      return '';
+    }
+
+    function pickStockDisplayName(sym, meta, rt) {
+      const candidates = [meta && meta.name, rt && rt.name];
+      for (const c of candidates) {
+        const trimmed = typeof c === 'string' ? c.trim() : '';
+        if (trimmed && trimmed !== sym) return trimmed;
+      }
+      return (meta && meta.name) || (rt && rt.name) || sym;
+    }
+
+    function updateQuoteBasicHeader(sym, meta, rt, isBoard) {
+      const displayName = pickStockDisplayName(sym, meta, rt);
+      const nameEl = document.getElementById('quote-name');
+      if (nameEl) nameEl.textContent = displayName;
+      const symEl = document.getElementById('quote-symbol');
+      if (symEl) symEl.textContent = sym;
+      updateMobileSymbolHeader(displayName, sym);
+      const mktEl = document.getElementById('quote-market');
+      if (mktEl) mktEl.textContent = marketName(sym, meta.market);
+      const boardBadgeEl = document.getElementById('quote-board');
+      if (boardBadgeEl) {
+        const bm = isBoard ? null : stockBoardMeta(sym, meta.market, meta.board);
+        if (bm) {
+          boardBadgeEl.textContent = bm.label;
+          boardBadgeEl.className = `px-2 py-0.5 rounded text-[11px] font-semibold ${bm.cls}`;
+        } else {
+          boardBadgeEl.className = 'hidden px-2 py-0.5 rounded text-[11px] font-semibold';
+        }
+      }
+      const indEl = document.getElementById('quote-industry');
+      if (indEl) {
+        if (meta.industry && !isBoard) {
+          indEl.textContent = meta.industry;
+          indEl.classList.remove('hidden');
+        } else {
+          indEl.classList.add('hidden');
+        }
+      }
+    }
+
+    async function resolveStockMetaIfNeeded(sym, reqSeq) {
+      if (!sym || isBoardSymbol(sym) || isIndexSymbol(sym)) return;
+      const meta = state.currentStockMeta || {};
+      const rt = state.realtimeMap ? state.realtimeMap[sym] : null;
+      const currentName = pickStockDisplayName(sym, meta, rt);
+      if (currentName && currentName !== sym) return;
+      try {
+        const res = await fetch(`/api/stocks?q=${encodeURIComponent(sym)}&limit=10`);
+        if (!res || !res.ok) return;
+        const data = await res.json();
+        if (reqSeq !== state.selectionSeq || state.currentSymbol !== sym) return;
+        const exact = (data.items || []).find(item => item && item.symbol === sym);
+        if (!exact) return;
+        state.currentStockMeta = { ...meta, ...exact };
+        updateQuoteBasicHeader(sym, state.currentStockMeta, state.realtimeMap ? state.realtimeMap[sym] : null, false);
+      } catch (_) {}
+    }
+
     async function selectSymbol(symbol, meta = null) {
       state.selectionSeq += 1;
+      const reqSeq = state.selectionSeq;
       closeStockSheet();
       state.currentSymbol = symbol;
       if (meta) {
@@ -3724,7 +3840,13 @@
               boardType: foundBoard.board_type
             };
           } else {
-            state.currentStockMeta = { symbol, name: symbol, market: isBoardSymbol(symbol) ? 'BOARD' : '', industry: '' };
+            const rt = state.realtimeMap ? state.realtimeMap[symbol] : null;
+            state.currentStockMeta = {
+              symbol,
+              name: (rt && rt.name) || symbol,
+              market: isBoardSymbol(symbol) ? 'BOARD' : inferMarketFromSymbol(symbol),
+              industry: ''
+            };
           }
         }
       }
@@ -3751,7 +3873,8 @@
       if (state.activeBoardCode) {
         renderBoardMembersTable();
       }
-      await loadKlineAndQuote();
+      resolveStockMetaIfNeeded(symbol, reqSeq);
+      await loadKlineAndQuote(reqSeq);
     }
 
     function intradayBarTimestamp(bar) {
@@ -3972,14 +4095,16 @@
       `).join('');
     }
 
-    async function loadIntradayData(sym, meta, rt) {
+    async function loadIntradayData(sym, meta, rt, reqSeq = state.selectionSeq) {
       const params = new URLSearchParams({ symbol: sym });
       if (state.intradayDate) params.set('trade_date', state.intradayDate);
 
       try {
         const res = await fetch(`/api/intraday?${params.toString()}`);
+        if (reqSeq !== state.selectionSeq || state.currentSymbol !== sym) return;
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
+          if (reqSeq !== state.selectionSeq || state.currentSymbol !== sym) return;
           const detail = typeof err.detail === 'string' ? err.detail : JSON.stringify(err.detail || '');
           state.intradayItems = [];
           state.intradayByTime = {};
@@ -3992,6 +4117,7 @@
         }
 
         const data = await res.json();
+        if (reqSeq !== state.selectionSeq || state.currentSymbol !== sym) return;
         const items = data.items || [];
         state.intradayItems = items;
         state.intradayResolvedDate = data.trade_date || (items.length ? items[items.length - 1].trade_date : null);
@@ -4030,11 +4156,12 @@
         updateQuoteHeaderFromIntraday(rt, items);
         renderIntradayTable(items);
       } catch (err) {
+        if (reqSeq !== state.selectionSeq || state.currentSymbol !== sym) return;
         showChartEmpty('网络异常', err.message);
       }
     }
 
-    async function loadKlineAndQuote() {
+    async function loadKlineAndQuote(reqSeq = state.selectionSeq) {
       const sym = state.currentSymbol;
       const period = state.klinePeriod;
       const isIntraday = period === 'intraday';
@@ -4074,38 +4201,19 @@
       // Update basic header immediately
       const meta = state.currentStockMeta || {};
       const rt = isBoard ? null : state.realtimeMap[sym];
-      const displayName = (rt && rt.name) || meta.name || sym;
-      document.getElementById('quote-name').textContent = displayName;
-      document.getElementById('quote-symbol').textContent = sym;
-      updateMobileSymbolHeader(displayName, sym);
-      document.getElementById('quote-market').textContent = marketName(sym, meta.market);
-      const boardBadgeEl = document.getElementById('quote-board');
-      if (boardBadgeEl) {
-        const bm = isBoard ? null : stockBoardMeta(sym, meta.market, meta.board);
-        if (bm) {
-          boardBadgeEl.textContent = bm.label;
-          boardBadgeEl.className = `px-2 py-0.5 rounded text-[11px] font-semibold ${bm.cls}`;
-        } else {
-          boardBadgeEl.className = 'hidden px-2 py-0.5 rounded text-[11px] font-semibold';
-        }
-      }
-      const indEl = document.getElementById('quote-industry');
-      if (meta.industry && !isBoard) {
-        indEl.textContent = meta.industry;
-        indEl.classList.remove('hidden');
-      } else {
-        indEl.classList.add('hidden');
-      }
+      updateQuoteBasicHeader(sym, meta, rt, isBoard);
 
       if (isIntraday) {
-        await loadIntradayData(sym, meta, rt);
+        await loadIntradayData(sym, meta, rt, reqSeq);
         return;
       }
 
       try {
         const res = await fetch(`/api/kline?symbol=${encodeURIComponent(sym)}&period=${period}&adjust=${adjust}&ma=5,10,20,60&indicators=macd,kdj,rsi,boll&limit=1000`);
+        if (reqSeq !== state.selectionSeq || state.currentSymbol !== sym) return;
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
+          if (reqSeq !== state.selectionSeq || state.currentSymbol !== sym) return;
           state.klineItems = [];
           state.klineByDate = {};
           updateChartSeries([]);
@@ -4115,6 +4223,7 @@
         }
 
         const data = await res.json();
+        if (reqSeq !== state.selectionSeq || state.currentSymbol !== sym) return;
         const items = data.items || [];
         state.klineItems = items;
         state.klineByDate = {};
@@ -4145,11 +4254,13 @@
         renderKlineTable(items);
         if (state.cyqVisible && isCyqSupported()) {
           await loadCyqData();
+          if (reqSeq !== state.selectionSeq || state.currentSymbol !== sym) return;
           if (typeof requestAnimationFrame === 'function') {
             requestAnimationFrame(() => renderCyqCanvas());
           }
         }
       } catch (err) {
+        if (reqSeq !== state.selectionSeq || state.currentSymbol !== sym) return;
         showChartEmpty('网络异常', err.message);
       }
     }
@@ -5904,9 +6015,38 @@
       }
     }
 
-    function jumpToStockKline(symbol, name) {
+    function openStockInKline(symbol, name = '') {
+      if (!symbol) return;
+      const cleanName = typeof name === 'string' ? name.trim() : '';
+      const cached = (state.stocksCache || []).find(x => x.symbol === symbol);
+      const rt = state.realtimeMap ? state.realtimeMap[symbol] : null;
+      const resolvedName = (cleanName && cleanName !== symbol)
+        ? cleanName
+        : pickStockDisplayName(symbol, cached || { symbol, name: cleanName || symbol }, rt);
+      const market = (cached && cached.market) || inferMarketFromSymbol(symbol);
+
+      state.sidebarTab = 'stock';
+      state.sidebarState.tab = 'stock';
+      document.querySelectorAll('.sidebar-tab-btn').forEach(btn => {
+        const active = btn.dataset.stab === 'stock';
+        btn.className = active
+          ? 'sidebar-tab-btn py-1 rounded-md font-semibold bg-surface-container-lowest text-primary shadow-sm'
+          : 'sidebar-tab-btn py-1 rounded-md font-medium text-on-surface-variant hover:text-on-surface';
+      });
+      const boardFilterEl = document.getElementById('stock-board-filter');
+      if (boardFilterEl) boardFilterEl.classList.remove('hidden');
+      const col2 = document.getElementById('sidebar-col2-label');
+      if (col2) col2.textContent = '最新价';
+
+      state.currentSymbol = symbol;
+      state.currentStockMeta = cached
+        ? { ...cached, name: resolvedName }
+        : { symbol, name: resolvedName, market, industry: '' };
       switchPage('kline');
-      selectSymbol(symbol, { symbol, name: name || symbol });
+    }
+
+    function jumpToStockKline(symbol, name) {
+      openStockInKline(symbol, name);
     }
 
     // Quick actions in the holdings table and mobile cards share one delegated
@@ -6384,9 +6524,24 @@
       '<-9%', '-9~-7%', '-7~-5%', '-5~-3%', '-3~0%', '0%',
       '0~3%', '3~5%', '5~7%', '7~9%', '>9%'
     ];
+    const MARKET_DIST_GROUP_META = {
+      up: { label: '上涨', buckets: ['0~3%', '3~5%', '5~7%', '7~9%', '>9%'], countKey: 'up_count' },
+      flat: { label: '平盘', buckets: ['0%'], countKey: 'flat_count' },
+      down: { label: '下跌', buckets: ['<-9%', '-9~-7%', '-7~-5%', '-5~-3%', '-3~0%'], countKey: 'down_count' },
+      up5: { label: '大涨(>5%)', buckets: ['5~7%', '7~9%', '>9%'], countKey: 'up_over_5_count' },
+      down5: { label: '大跌(<-5%)', buckets: ['<-9%', '-9~-7%', '-7~-5%'], countKey: 'down_over_5_count' },
+      limit_up: { label: '涨停', buckets: ['>9%'], countKey: 'limit_up_count' },
+      limit_down: { label: '跌停', buckets: ['<-9%'], countKey: 'limit_down_count' }
+    };
+    const MARKET_BREADTH_METRIC_LABELS = {
+      advance_ratio: '上涨占比',
+      above_ma20_ratio: '站上MA20',
+      above_ma60_ratio: '站上MA60'
+    };
     let marketBreadthChart = null;
     let marketBreadthAmtSeries = null;
     let marketBreadthLineSeries = null;
+    let marketBreadthResizeObserver = null;
     let marketFlowChart = null;
     let marketFlowSeries = null;
     let marketMarginChart = null;
@@ -6558,15 +6713,193 @@
       }).join('');
     }
 
-    function renderMarketBreadth(latest, series) {
+    function parseChartDateKey(time) {
+      if (!time) return null;
+      if (typeof time === 'string') return time;
+      if (typeof time === 'object' && time.year && time.month && time.day) {
+        return `${time.year}-${String(time.month).padStart(2, '0')}-${String(time.day).padStart(2, '0')}`;
+      }
+      return null;
+    }
+
+    function getActiveDistTarget() {
+      return state.market.hoveredDistTarget || state.market.pinnedDistTarget || null;
+    }
+
+    function applyBreadthDistHighlight() {
+      const target = getActiveDistTarget();
+      const snap = state.market.activeBreadthSnapshot;
+      const readoutEl = document.getElementById('mb-dist-readout');
+
+      let activeBuckets = null;
+      let activeGroups = null;
+
+      if (target && target.type === 'group' && MARKET_DIST_GROUP_META[target.key]) {
+        const meta = MARKET_DIST_GROUP_META[target.key];
+        activeBuckets = new Set(meta.buckets);
+        activeGroups = new Set([target.key]);
+        if (readoutEl && snap) {
+          const cnt = Number(snap[meta.countKey] || 0);
+          const tot = Math.max(1, Number(snap.total_count || 0));
+          const pct = ((cnt / tot) * 100).toFixed(1);
+          const lockTag = !state.market.hoveredDistTarget && state.market.pinnedDistTarget ? ' · 锁定' : '';
+          readoutEl.textContent = `${meta.label} · ${fmtInt(cnt)} 只 (${pct}%)${lockTag}`;
+          readoutEl.className = 'font-mono text-[10px] font-semibold text-primary tabular-nums truncate';
+        }
+      } else if (target && target.type === 'bucket' && MARKET_DIST_ORDER.includes(target.bucket)) {
+        activeBuckets = new Set([target.bucket]);
+        activeGroups = new Set(
+          Object.entries(MARKET_DIST_GROUP_META)
+            .filter(([, meta]) => meta.buckets.includes(target.bucket))
+            .map(([k]) => k)
+        );
+        if (readoutEl && snap) {
+          const dist = snap.distribution || {};
+          const cnt = Number(dist[target.bucket] || 0);
+          const tot = Math.max(1, Number(snap.total_count || 0));
+          const pct = ((cnt / tot) * 100).toFixed(1);
+          const lockTag = !state.market.hoveredDistTarget && state.market.pinnedDistTarget ? ' · 锁定' : '';
+          readoutEl.textContent = `${target.bucket} · ${fmtInt(cnt)} 只 (${pct}%)${lockTag}`;
+          readoutEl.className = 'font-mono text-[10px] font-semibold text-primary tabular-nums truncate';
+        }
+      } else if (readoutEl) {
+        readoutEl.textContent = snap ? '悬停或点击趋势图/柱体联动' : '';
+        readoutEl.className = 'font-mono text-[10px] text-on-surface-variant tabular-nums truncate';
+      }
+
+      document.querySelectorAll('#market-dist-chart [data-bucket]').forEach(el => {
+        const b = el.dataset ? el.dataset.bucket : null;
+        const bar = el.querySelector ? el.querySelector('[data-dist-bar]') : null;
+        if (!activeBuckets) {
+          if (el.classList) el.classList.remove('opacity-35');
+          if (bar && bar.classList) bar.classList.remove('ring-2', 'ring-primary', 'ring-offset-1');
+          return;
+        }
+        const matched = activeBuckets.has(b);
+        if (el.classList) el.classList.toggle('opacity-35', !matched);
+        if (bar && bar.classList) {
+          bar.classList.toggle('ring-2', matched);
+          bar.classList.toggle('ring-primary', matched);
+          bar.classList.toggle('ring-offset-1', matched);
+        }
+      });
+
+      document.querySelectorAll('.mb-dist-trigger[data-dist-group]').forEach(el => {
+        const g = el.dataset ? el.dataset.distGroup : null;
+        const matched = Boolean(activeGroups && activeGroups.has(g));
+        if (el.classList) {
+          el.classList.toggle('ring-2', matched);
+          el.classList.toggle('ring-primary/70', matched);
+          el.classList.toggle('opacity-45', Boolean(activeGroups && !matched));
+        }
+      });
+
+      ['up', 'flat', 'down'].forEach(g => {
+        const barEl = document.getElementById(`mb-bar-${g}`);
+        if (barEl && barEl.classList) {
+          barEl.classList.toggle('opacity-35', Boolean(activeGroups && !activeGroups.has(g)));
+        }
+      });
+    }
+
+    function hoverBreadthDistGroup(group) {
+      if (!MARKET_DIST_GROUP_META[group]) return;
+      state.market.hoveredDistTarget = { type: 'group', key: group };
+      applyBreadthDistHighlight();
+    }
+
+    function toggleBreadthDistGroup(group) {
+      if (!MARKET_DIST_GROUP_META[group]) return;
+      const cur = state.market.pinnedDistTarget;
+      if (cur && cur.type === 'group' && cur.key === group) {
+        state.market.pinnedDistTarget = null;
+      } else {
+        state.market.pinnedDistTarget = { type: 'group', key: group };
+      }
+      state.market.hoveredDistTarget = null;
+      applyBreadthDistHighlight();
+    }
+
+    function hoverBreadthDistBucket(bucket) {
+      if (!MARKET_DIST_ORDER.includes(bucket)) return;
+      state.market.hoveredDistTarget = { type: 'bucket', bucket };
+      applyBreadthDistHighlight();
+    }
+
+    function toggleBreadthDistBucket(bucket) {
+      if (!MARKET_DIST_ORDER.includes(bucket)) return;
+      const cur = state.market.pinnedDistTarget;
+      if (cur && cur.type === 'bucket' && cur.bucket === bucket) {
+        state.market.pinnedDistTarget = null;
+      } else {
+        state.market.pinnedDistTarget = { type: 'bucket', bucket };
+      }
+      state.market.hoveredDistTarget = null;
+      applyBreadthDistHighlight();
+    }
+
+    function clearBreadthDistHover() {
+      if (state.market.hoveredDistTarget) {
+        state.market.hoveredDistTarget = null;
+        applyBreadthDistHighlight();
+      }
+    }
+
+    function syncBreadthMetricCardHighlight() {
+      const metric = state.market.breadthMetric || 'advance_ratio';
+      document.querySelectorAll('.mb-metric-card[data-bmetric-card]').forEach(el => {
+        const active = el.dataset && el.dataset.bmetricCard === metric;
+        if (el.classList) {
+          el.classList.toggle('ring-1', active);
+          el.classList.toggle('ring-primary/60', active);
+          el.classList.toggle('border-primary/50', active);
+        }
+      });
+    }
+
+    function renderMarketBreadthSnapshot(item, opts = {}) {
+      const { isPinned = false, isPreview = false } = opts;
+      state.market.activeBreadthSnapshot = item || null;
+
       const setText = (id, text, cls) => {
         const el = document.getElementById(id);
         if (!el) return;
         el.textContent = text;
         if (cls) el.className = cls;
       };
-      if (!latest) {
-        setText('market-breadth-date', '暂无数据');
+
+      const series = state.market.breadthSeries || [];
+      const latestDate = state.market.latestBreadth ? state.market.latestBreadth.trade_date : null;
+      const activeDate = item ? item.trade_date : null;
+      const idx = activeDate ? series.findIndex(d => d.trade_date === activeDate) : -1;
+
+      const prevBtn = document.getElementById('btn-breadth-prev');
+      const nextBtn = document.getElementById('btn-breadth-next');
+      const resetBtn = document.getElementById('btn-breadth-reset');
+      if (prevBtn) prevBtn.disabled = idx <= 0;
+      if (nextBtn) nextBtn.disabled = idx < 0 || idx >= series.length - 1;
+      if (resetBtn && resetBtn.classList) {
+        const showReset = Boolean(state.market.selectedBreadthDate && state.market.selectedBreadthDate !== latestDate);
+        resetBtn.classList.toggle('hidden', !showReset);
+      }
+
+      const hintEl = document.getElementById('mb-trend-hint');
+      if (hintEl) {
+        const metricLabel = MARKET_BREADTH_METRIC_LABELS[state.market.breadthMetric || 'advance_ratio'] || '上涨占比';
+        if (item && (isPreview || isPinned)) {
+          const metricVal = item[state.market.breadthMetric || 'advance_ratio'];
+          const metricTxt = metricVal != null ? `${Number(metricVal).toFixed(1)}%` : '-';
+          const modeTxt = isPreview ? '预览' : '已锁定';
+          hintEl.textContent = `${modeTxt} ${item.trade_date} · ${metricLabel} ${metricTxt}`;
+          hintEl.className = 'hidden sm:inline-block font-mono text-[10px] font-semibold text-primary bg-primary-fixed/60 px-1.5 py-0.5 rounded border border-primary/25 shrink-0 tabular-nums';
+        } else {
+          hintEl.textContent = '悬停联动 · 点击锁定';
+          hintEl.className = 'hidden sm:inline-block font-mono text-[10px] text-on-surface-variant bg-surface-container-low px-1.5 py-0.5 rounded border border-outline-variant/80 shrink-0';
+        }
+      }
+
+      if (!item) {
+        setText('market-breadth-date', '暂无数据', 'font-mono text-[11px] text-on-surface-variant bg-surface-container-low px-2 py-0.5 rounded border border-outline-variant tabular-nums');
         setText('mb-up-count', '-');
         setText('mb-flat-count', '-');
         setText('mb-down-count', '-');
@@ -6584,71 +6917,227 @@
         setText('mb-bj-amount', '-');
         const distEl = document.getElementById('market-dist-chart');
         if (distEl) distEl.innerHTML = '<div class="w-full text-center text-xs text-on-surface-variant self-center">暂无市场宽度数据</div>';
-      } else {
-        const srcTag = latest.source === 'realtime' ? '实时' : '收盘';
-        setText('market-breadth-date', `${latest.trade_date} · ${srcTag}`);
-        setText('mb-up-count', fmtInt(latest.up_count));
-        setText('mb-flat-count', fmtInt(latest.flat_count));
-        setText('mb-down-count', fmtInt(latest.down_count));
-        const tot = Math.max(1, Number(latest.total_count || 0));
-        const upW = (Number(latest.up_count || 0) / tot) * 100;
-        const flatW = (Number(latest.flat_count || 0) / tot) * 100;
-        const downW = Math.max(0, 100 - upW - flatW);
-        const barUp = document.getElementById('mb-bar-up');
-        const barFlat = document.getElementById('mb-bar-flat');
-        const barDown = document.getElementById('mb-bar-down');
-        if (barUp) barUp.style.width = `${upW.toFixed(1)}%`;
-        if (barFlat) barFlat.style.width = `${flatW.toFixed(1)}%`;
-        if (barDown) barDown.style.width = `${downW.toFixed(1)}%`;
-
-        setText('mb-adv-ratio', latest.advance_ratio != null ? `${Number(latest.advance_ratio).toFixed(1)}%` : '-');
-        setText(
-          'mb-median-pct',
-          fmtSignedPct(latest.median_pct_change),
-          `font-semibold ${pctColorClass(latest.median_pct_change)}`
-        );
-        setText('mb-limit-up', fmtInt(latest.limit_up_count));
-        setText('mb-limit-down', fmtInt(latest.limit_down_count));
-        setText('mb-up5', fmtInt(latest.up_over_5_count));
-        setText('mb-down5', fmtInt(latest.down_over_5_count));
-        setText('mb-ma20', latest.above_ma20_ratio != null ? `${Number(latest.above_ma20_ratio).toFixed(1)}%` : '-');
-        setText('mb-ma60', latest.above_ma60_ratio != null ? `${Number(latest.above_ma60_ratio).toFixed(1)}%` : '-');
-        setText('mb-total-amount', fmtYi(latest.total_amount, 2));
-
-        const deltaTxt = latest.amount_delta != null
-          ? `${fmtSignedYi(latest.amount_delta, 1)} (${fmtSignedPct(latest.amount_delta_pct)})`
-          : '-';
-        const deltaClr = latest.amount_delta == null
-          ? 'text-on-surface-variant'
-          : Number(latest.amount_delta) >= 0 ? 'text-up' : 'text-down';
-        setText('mb-amount-delta', deltaTxt, `font-mono text-[13px] font-semibold tabular-nums ${deltaClr}`);
-        setText('mb-sh-sz-amount', `${fmtYi(latest.sh_amount, 0)} / ${fmtYi(latest.sz_amount, 0)}`);
-        setText('mb-bj-amount', fmtYi(latest.bj_amount, 1));
-
-        // 11-bucket histogram
-        const distEl = document.getElementById('market-dist-chart');
-        if (distEl) {
-          const dist = latest.distribution || {};
-          const counts = MARKET_DIST_ORDER.map(k => Number(dist[k] || 0));
-          const maxCnt = Math.max(1, ...counts);
-          distEl.innerHTML = MARKET_DIST_ORDER.map((label, idx) => {
-            const cnt = counts[idx];
-            const hPct = Math.max(cnt > 0 ? 4 : 0, Math.round((cnt / maxCnt) * 100));
-            const barClr = label === '0%'
-              ? 'bg-outline/60'
-              : (idx < 5 ? 'bg-down/80' : 'bg-up/80');
-            return `
-              <div class="flex-1 flex flex-col items-center justify-end h-full min-w-0" title="${escapeHtml(label)}: ${cnt} 只">
-                <span class="font-mono text-[9px] text-on-surface-variant tabular-nums mb-0.5">${cnt > 0 ? cnt : ''}</span>
-                <div class="w-full max-w-[22px] rounded-t ${barClr} transition-all" style="height: ${hPct}%"></div>
-                <span class="font-mono text-[8px] text-on-surface-variant mt-1 truncate w-full text-center">${escapeHtml(label)}</span>
-              </div>
-            `;
-          }).join('');
-        }
+        applyBreadthDistHighlight();
+        return;
       }
 
-      renderMarketBreadthChart(series || []);
+      const srcTag = item.source === 'realtime' ? '实时' : '收盘';
+      const stateTag = isPreview ? ' · 预览' : (isPinned && item.trade_date !== latestDate ? ' · 锁定' : '');
+      const dateCls = (isPreview || (isPinned && item.trade_date !== latestDate))
+        ? 'font-mono text-[11px] font-semibold text-primary bg-primary-fixed/60 px-2 py-0.5 rounded border border-primary/30 tabular-nums'
+        : 'font-mono text-[11px] text-on-surface-variant bg-surface-container-low px-2 py-0.5 rounded border border-outline-variant tabular-nums';
+      setText('market-breadth-date', `${item.trade_date} · ${srcTag}${stateTag}`, dateCls);
+      setText('mb-up-count', fmtInt(item.up_count));
+      setText('mb-flat-count', fmtInt(item.flat_count));
+      setText('mb-down-count', fmtInt(item.down_count));
+      const tot = Math.max(1, Number(item.total_count || 0));
+      const upW = (Number(item.up_count || 0) / tot) * 100;
+      const flatW = (Number(item.flat_count || 0) / tot) * 100;
+      const downW = Math.max(0, 100 - upW - flatW);
+      const barUp = document.getElementById('mb-bar-up');
+      const barFlat = document.getElementById('mb-bar-flat');
+      const barDown = document.getElementById('mb-bar-down');
+      if (barUp) barUp.style.width = `${upW.toFixed(1)}%`;
+      if (barFlat) barFlat.style.width = `${flatW.toFixed(1)}%`;
+      if (barDown) barDown.style.width = `${downW.toFixed(1)}%`;
+
+      setText('mb-adv-ratio', item.advance_ratio != null ? `${Number(item.advance_ratio).toFixed(1)}%` : '-');
+      setText(
+        'mb-median-pct',
+        fmtSignedPct(item.median_pct_change),
+        `font-semibold ${pctColorClass(item.median_pct_change)}`
+      );
+      setText('mb-limit-up', fmtInt(item.limit_up_count));
+      setText('mb-limit-down', fmtInt(item.limit_down_count));
+      setText('mb-up5', fmtInt(item.up_over_5_count));
+      setText('mb-down5', fmtInt(item.down_over_5_count));
+      setText('mb-ma20', item.above_ma20_ratio != null ? `${Number(item.above_ma20_ratio).toFixed(1)}%` : '-');
+      setText('mb-ma60', item.above_ma60_ratio != null ? `${Number(item.above_ma60_ratio).toFixed(1)}%` : '-');
+      setText('mb-total-amount', fmtYi(item.total_amount, 2));
+
+      const deltaTxt = item.amount_delta != null
+        ? `${fmtSignedYi(item.amount_delta, 1)} (${fmtSignedPct(item.amount_delta_pct)})`
+        : '-';
+      const deltaClr = item.amount_delta == null
+        ? 'text-on-surface-variant'
+        : Number(item.amount_delta) >= 0 ? 'text-up' : 'text-down';
+      setText('mb-amount-delta', deltaTxt, `font-mono text-[13px] font-semibold tabular-nums ${deltaClr}`);
+      setText('mb-sh-sz-amount', `${fmtYi(item.sh_amount, 0)} / ${fmtYi(item.sz_amount, 0)}`);
+      setText('mb-bj-amount', fmtYi(item.bj_amount, 1));
+
+      // 11-bucket interactive histogram
+      const distEl = document.getElementById('market-dist-chart');
+      if (distEl) {
+        const dist = item.distribution || {};
+        const counts = MARKET_DIST_ORDER.map(k => Number(dist[k] || 0));
+        const maxCnt = Math.max(1, ...counts);
+        distEl.innerHTML = MARKET_DIST_ORDER.map((label, idx) => {
+          const cnt = counts[idx];
+          const share = tot > 0 ? ((cnt / tot) * 100).toFixed(1) : '0.0';
+          const hPct = Math.max(cnt > 0 ? 4 : 0, Math.round((cnt / maxCnt) * 100));
+          const barClr = label === '0%'
+            ? 'bg-outline/60'
+            : (idx < 5 ? 'bg-down/80' : 'bg-up/80');
+          const safeLabel = escapeHtml(label);
+          return `
+            <div data-bucket="${safeLabel}"
+              onmouseenter="hoverBreadthDistBucket(this.dataset.bucket)"
+              onmouseleave="clearBreadthDistHover()"
+              onclick="toggleBreadthDistBucket(this.dataset.bucket)"
+              class="flex-1 flex flex-col items-center justify-end h-full min-w-0 cursor-pointer transition-opacity"
+              title="${safeLabel}: ${cnt} 只 (${share}%)">
+              <span class="font-mono text-[9px] text-on-surface-variant tabular-nums mb-0.5">${cnt > 0 ? cnt : ''}</span>
+              <div data-dist-bar="1" class="w-full max-w-[22px] rounded-t ${barClr} transition-all" style="height: ${hPct}%"></div>
+              <span class="font-mono text-[8px] text-on-surface-variant mt-1 truncate w-full text-center">${safeLabel}</span>
+            </div>
+          `;
+        }).join('');
+      }
+
+      applyBreadthDistHighlight();
+      syncBreadthMetricCardHighlight();
+    }
+
+    function updateMarketBreadthChartSeriesData() {
+      const series = state.market.breadthSeries || [];
+      if (!series.length || !marketBreadthAmtSeries || !marketBreadthLineSeries) return;
+      const metricKey = state.market.breadthMetric || 'advance_ratio';
+      const pinnedDate = state.market.selectedBreadthDate;
+
+      marketBreadthAmtSeries.setData(
+        series.map(d => {
+          const isUp = d.amount_delta != null && Number(d.amount_delta) >= 0;
+          const isSelected = Boolean(pinnedDate && d.trade_date === pinnedDate);
+          const alpha = isSelected ? 0.85 : (pinnedDate ? 0.22 : 0.35);
+          return {
+            time: d.trade_date,
+            value: Number(d.total_amount || 0) / 1e8,
+            color: isUp ? `rgba(220, 38, 38, ${alpha})` : `rgba(22, 163, 74, ${alpha})`
+          };
+        })
+      );
+
+      const linePts = series
+        .filter(d => d[metricKey] != null)
+        .map(d => ({ time: d.trade_date, value: Number(d[metricKey]) }));
+      marketBreadthLineSeries.setData(linePts);
+
+      if (typeof marketBreadthLineSeries.setMarkers === 'function') {
+        if (pinnedDate && linePts.some(p => p.time === pinnedDate)) {
+          marketBreadthLineSeries.setMarkers([{
+            time: pinnedDate,
+            position: 'aboveBar',
+            color: '#2563eb',
+            shape: 'circle',
+            text: pinnedDate.slice(5)
+          }]);
+        } else {
+          marketBreadthLineSeries.setMarkers([]);
+        }
+      }
+    }
+
+    function handleMarketBreadthCrosshair(param) {
+      const m = state.market;
+      const baseItem = (m.selectedBreadthDate && m.breadthByDate[m.selectedBreadthDate]) || m.latestBreadth;
+      const baseDate = baseItem ? baseItem.trade_date : null;
+      const dateKey = parseChartDateKey(param && param.time);
+
+      if (!dateKey || !m.breadthByDate[dateKey]) {
+        if (m.hoveredBreadthDate !== null) {
+          m.hoveredBreadthDate = null;
+          renderMarketBreadthSnapshot(baseItem, {
+            isPinned: Boolean(m.selectedBreadthDate),
+            isPreview: false
+          });
+        }
+        return;
+      }
+
+      if (m.hoveredBreadthDate === dateKey) return;
+      m.hoveredBreadthDate = dateKey;
+      renderMarketBreadthSnapshot(m.breadthByDate[dateKey], {
+        isPinned: Boolean(m.selectedBreadthDate && dateKey === m.selectedBreadthDate),
+        isPreview: dateKey !== baseDate
+      });
+    }
+
+    function selectMarketBreadthDate(dateKey, opts = {}) {
+      const { toggle = true } = opts;
+      const m = state.market;
+      if (!dateKey || !m.breadthByDate[dateKey]) return;
+      const latestDate = m.latestBreadth ? m.latestBreadth.trade_date : null;
+
+      if (toggle && m.selectedBreadthDate === dateKey) {
+        m.selectedBreadthDate = null;
+      } else if (dateKey === latestDate) {
+        m.selectedBreadthDate = null;
+      } else {
+        m.selectedBreadthDate = dateKey;
+      }
+      m.hoveredBreadthDate = null;
+      const targetItem = (m.selectedBreadthDate && m.breadthByDate[m.selectedBreadthDate]) || m.latestBreadth;
+      renderMarketBreadthSnapshot(targetItem, {
+        isPinned: Boolean(m.selectedBreadthDate),
+        isPreview: false
+      });
+      updateMarketBreadthChartSeriesData();
+    }
+
+    function handleMarketBreadthChartClick(param) {
+      const dateKey = parseChartDateKey(param && param.time);
+      if (!dateKey) return;
+      selectMarketBreadthDate(dateKey, { toggle: true });
+    }
+
+    function stepMarketBreadthDate(delta) {
+      const m = state.market;
+      const series = m.breadthSeries || [];
+      if (!series.length) return;
+      const curDate = (m.activeBreadthSnapshot && m.activeBreadthSnapshot.trade_date)
+        || m.selectedBreadthDate
+        || (m.latestBreadth && m.latestBreadth.trade_date);
+      let idx = series.findIndex(d => d.trade_date === curDate);
+      if (idx < 0) idx = series.length - 1;
+      const nextIdx = Math.max(0, Math.min(series.length - 1, idx + delta));
+      if (nextIdx === idx) return;
+      selectMarketBreadthDate(series[nextIdx].trade_date, { toggle: false });
+    }
+
+    function resetMarketBreadthDate() {
+      const m = state.market;
+      m.selectedBreadthDate = null;
+      m.hoveredBreadthDate = null;
+      renderMarketBreadthSnapshot(m.latestBreadth, { isPinned: false, isPreview: false });
+      updateMarketBreadthChartSeriesData();
+    }
+
+    function renderMarketBreadth(latest, series) {
+      const m = state.market;
+      const list = Array.isArray(series) ? series.slice() : [];
+      const byDate = {};
+      list.forEach(item => {
+        if (item && item.trade_date) byDate[item.trade_date] = item;
+      });
+      const resolvedLatest = latest || (list.length ? list[list.length - 1] : null);
+      if (resolvedLatest && resolvedLatest.trade_date && !byDate[resolvedLatest.trade_date]) {
+        byDate[resolvedLatest.trade_date] = resolvedLatest;
+      }
+      m.breadthSeries = list;
+      m.breadthByDate = byDate;
+      m.latestBreadth = resolvedLatest;
+      m.hoveredBreadthDate = null;
+      if (m.selectedBreadthDate && !byDate[m.selectedBreadthDate]) {
+        m.selectedBreadthDate = null;
+      }
+
+      const activeItem = (m.selectedBreadthDate && byDate[m.selectedBreadthDate]) || resolvedLatest;
+      renderMarketBreadthSnapshot(activeItem, {
+        isPinned: Boolean(m.selectedBreadthDate),
+        isPreview: false
+      });
+
+      renderMarketBreadthChart(list);
     }
 
     function renderMarketBreadthChart(series) {
@@ -6683,22 +7172,22 @@
           lineWidth: 2,
           priceFormat: { type: 'custom', formatter: v => `${Number(v).toFixed(1)}%` }
         });
+        if (typeof marketBreadthChart.subscribeCrosshairMove === 'function') {
+          marketBreadthChart.subscribeCrosshairMove(handleMarketBreadthCrosshair);
+        }
+        if (typeof marketBreadthChart.subscribeClick === 'function') {
+          marketBreadthChart.subscribeClick(handleMarketBreadthChartClick);
+        }
+        if (typeof ResizeObserver !== 'undefined' && !marketBreadthResizeObserver) {
+          marketBreadthResizeObserver = new ResizeObserver(() => {
+            if (marketBreadthChart && container.clientWidth > 0) {
+              marketBreadthChart.applyOptions({ width: container.clientWidth });
+            }
+          });
+          marketBreadthResizeObserver.observe(container);
+        }
       }
-      const metricKey = state.market.breadthMetric || 'advance_ratio';
-      marketBreadthAmtSeries.setData(
-        series.map(d => ({
-          time: d.trade_date,
-          value: Number(d.total_amount || 0) / 1e8,
-          color: d.amount_delta != null && Number(d.amount_delta) >= 0
-            ? 'rgba(220, 38, 38, 0.35)'
-            : 'rgba(22, 163, 74, 0.35)'
-        }))
-      );
-      marketBreadthLineSeries.setData(
-        series
-          .filter(d => d[metricKey] != null)
-          .map(d => ({ time: d.trade_date, value: Number(d[metricKey]) }))
-      );
+      updateMarketBreadthChartSeriesData();
       marketBreadthChart.timeScale().fitContent();
     }
 
@@ -6710,8 +7199,17 @@
           ? 'bmetric-pill px-2 py-0.5 rounded font-semibold bg-surface-container-lowest text-primary shadow-sm'
           : 'bmetric-pill px-2 py-0.5 rounded font-medium text-on-surface-variant hover:text-on-surface';
       });
-      if (state.market.overview) {
+      syncBreadthMetricCardHighlight();
+      if (state.market.breadthSeries && state.market.breadthSeries.length) {
+        updateMarketBreadthChartSeriesData();
+      } else if (state.market.overview) {
         renderMarketBreadthChart(state.market.overview.breadth_series || []);
+      }
+      if (state.market.activeBreadthSnapshot) {
+        renderMarketBreadthSnapshot(state.market.activeBreadthSnapshot, {
+          isPinned: Boolean(state.market.selectedBreadthDate && !state.market.hoveredBreadthDate),
+          isPreview: Boolean(state.market.hoveredBreadthDate)
+        });
       }
     }
 
@@ -7065,7 +7563,7 @@
             const leaderSym = t.leader_symbol || '';
             const leaderLabel = t.leader_name || leaderSym || '-';
             const leaderHtml = leaderSym
-              ? `<button type="button" onclick="openShortlineSymbol('${escapeHtml(leaderSym)}')" class="text-primary hover:underline font-medium">${escapeHtml(leaderLabel)}${t.leader_ladder_level ? ` <span class="text-up font-mono">${t.leader_ladder_level}板</span>` : ''}</button>`
+              ? `<button type="button" data-sym="${escapeHtml(leaderSym)}" data-name="${escapeHtml(t.leader_name || '')}" onclick="openShortlineSymbol(this.dataset.sym, this.dataset.name)" class="text-primary hover:underline font-medium">${escapeHtml(leaderLabel)}${t.leader_ladder_level ? ` <span class="text-up font-mono">${t.leader_ladder_level}板</span>` : ''}</button>`
               : '-';
             return `<tr class="hover:bg-surface-container-low/60 transition">
               <td class="py-2 px-3 font-mono text-on-surface-variant">${t.rank}</td>
@@ -7109,7 +7607,7 @@
               const boardText = r.limit_board_text ? `<span class="text-[10px] font-mono text-up">${escapeHtml(r.limit_board_text)}</span>` : '';
               const sealText = r.seal_amount ? `封单 ${fmtAmount(r.seal_amount)}` : '';
               const openPct = r.open_change_pct != null ? `开 ${fmtSignedPct(r.open_change_pct)}` : '';
-              return `<button type="button" onclick="openShortlineSymbol('${escapeHtml(r.symbol)}')"
+              return `<button type="button" data-sym="${escapeHtml(r.symbol)}" data-name="${escapeHtml(r.stock_name || '')}" onclick="openShortlineSymbol(this.dataset.sym, this.dataset.name)"
                 class="text-left px-2.5 py-1.5 rounded-lg border border-outline-variant/80 bg-surface-container-low/40 hover:border-primary/50 hover:bg-primary-fixed/20 transition">
                 <div class="flex items-center justify-between gap-2">
                   <span class="text-[12px] font-semibold text-on-surface">${escapeHtml(name)}</span>
@@ -7130,10 +7628,9 @@
       }
     }
 
-    function openShortlineSymbol(symbol) {
+    function openShortlineSymbol(symbol, name = '') {
       if (!symbol) return;
-      switchPage('kline');
-      selectSymbol(symbol);
+      openStockInKline(symbol, name);
     }
 
     async function triggerShortlineSync() {
