@@ -222,7 +222,7 @@ class MarketValuationProvider(BaseProvider):
         start_date: date | None,
         end_date: date | None,
     ) -> list[IndexValuationDaily]:
-        if sym.market.value != "SH":
+        if sym.market.value not in ("SH", "BJ"):
             return []
         end_dt = end_date or datetime.now(tz=_MARKET_TZ).date()
         start_dt = start_date or (end_dt - timedelta(days=365 * 5))
