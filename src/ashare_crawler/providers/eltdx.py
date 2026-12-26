@@ -610,7 +610,6 @@ class EltdxProvider(BaseProvider):
             ProviderError: If the TDX shortline snapshot request fails.
         """
         await self.limiter.acquire()
-        today_sh = datetime.now(tz=_SHANGHAI_TZ).date()
 
         def _opt_float(val: Any, digits: int = 4) -> float | None:
             if val is None:
@@ -630,21 +629,43 @@ class EltdxProvider(BaseProvider):
             except ValueError:
                 return None
 
+        def _coerce_date(val: Any) -> date | None:
+            # datetime is a date subclass, so check it first to avoid leaking a datetime.
+            if isinstance(val, datetime):
+                return val.date()
+            if isinstance(val, date):
+                return val
+            return None
+
         def _run() -> ShortlineSnapshot:
             tdx = self._get_tdx_client()
             ms = tdx.helpers.market_stat()
             ladder_table = tdx.helpers.limit_ladder(include_touched=include_touched)
             theme_table = tdx.helpers.theme_strength_rank(count=theme_count)
 
-            resolved_date = today_sh
+            ladder_raw_rows = getattr(ladder_table, "rows", ()) or ()
+            resolved_date = (
+                _coerce_date(getattr(ladder_table, "trade_date", None))
+                or _coerce_date(getattr(theme_table, "trade_date", None))
+                or _coerce_date(getattr(ms, "trade_date", None))
+            )
+            if resolved_date is None:
+                for row in ladder_raw_rows:
+                    resolved_date = _coerce_date(
+                        getattr(row, "target_trade_date", None)
+                    ) or _coerce_date(getattr(row, "stats_date", None))
+                    if resolved_date is not None:
+                        break
+            if resolved_date is None:
+                raise ProviderError(
+                    "eltdx shortline snapshot did not report a trade date; refusing to store undated data"
+                )
+
             ladder_rows: list[LimitLadderRow] = []
-            for row in getattr(ladder_table, "rows", ()) or ():
+            for row in ladder_raw_rows:
                 sym = _norm_sym(getattr(row, "full_code", None) or getattr(row, "code", None))
                 if not sym:
                     continue
-                row_date = getattr(row, "target_trade_date", None) or getattr(row, "stats_date", None)
-                if isinstance(row_date, date):
-                    resolved_date = row_date
                 raw_status = str(getattr(row, "limit_status", "sealed") or "sealed").lower()
                 status = raw_status if raw_status in ("sealed", "touched") else "other"
                 ladder_rows.append(

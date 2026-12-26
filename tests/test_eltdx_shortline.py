@@ -12,7 +12,7 @@ from ashare_crawler.api.app import AppContainer, create_app
 from ashare_crawler.config import Settings
 from ashare_crawler.models.market import BoardType, KlinePeriod, StockInfo
 from ashare_crawler.models.symbol import is_board_code, normalize_board_code
-from ashare_crawler.providers.base import UnsupportedProviderError
+from ashare_crawler.providers.base import ProviderError, UnsupportedProviderError
 from ashare_crawler.providers.eltdx import EltdxProvider
 from ashare_crawler.providers.router import FailoverRouter
 from ashare_crawler.services.market_overview_service import MarketOverviewService
@@ -161,6 +161,76 @@ class _FakeTdxClient:
                 )
             ]
         )
+
+
+def _shortline_tdx_stub(*, ladder, theme=None):
+    fake = _FakeTdxClient()
+    fake.helpers = SimpleNamespace(
+        market_stat=fake._market_stat,
+        limit_ladder=lambda **_: ladder,
+        theme_strength_rank=lambda **_: theme or SimpleNamespace(rows=[]),
+    )
+    return fake
+
+
+@pytest.mark.asyncio
+async def test_fetch_shortline_snapshot_coerces_datetime_row_date():
+    row = SimpleNamespace(
+        full_code="sz002101",
+        code="002101",
+        ladder_level=2,
+        limit_board_text="2天2板",
+        limit_status="sealed",
+        limit_up_streak_days=2,
+        year_limit_up_days=2,
+        pre_close=None,
+        open_price=None,
+        open_change_pct=None,
+        open_amount=None,
+        opening_rush=None,
+        open_volume_ratio=None,
+        seal_amount=100.0,
+        seal_to_amount_ratio=None,
+        seal_to_float_ratio=None,
+        float_market_value=None,
+        pe_ttm=None,
+        target_trade_date=datetime(2026, 12, 25, 15, 0),
+    )
+    fake_tdx = _shortline_tdx_stub(ladder=SimpleNamespace(rows=[row]))
+    async with httpx.AsyncClient() as client:
+        provider = EltdxProvider(client=client, rate_per_sec=100.0, tdx_client=fake_tdx)
+        snap = await provider.fetch_shortline_snapshot()
+
+    assert snap.trade_date == date(2026, 12, 25)
+    assert type(snap.trade_date) is date
+    assert snap.limit_ladder[0].trade_date == date(2026, 12, 25)
+
+
+@pytest.mark.asyncio
+async def test_fetch_shortline_snapshot_refuses_when_no_trade_date():
+    fake_tdx = _shortline_tdx_stub(
+        ladder=SimpleNamespace(rows=[]),
+        theme=SimpleNamespace(rows=[]),
+    )
+    async with httpx.AsyncClient() as client:
+        provider = EltdxProvider(client=client, rate_per_sec=100.0, tdx_client=fake_tdx)
+        with pytest.raises(ProviderError, match="trade date"):
+            await provider.fetch_shortline_snapshot()
+
+
+@pytest.mark.asyncio
+async def test_fetch_shortline_snapshot_uses_table_trade_date_when_ladder_empty():
+    fake_tdx = _shortline_tdx_stub(
+        ladder=SimpleNamespace(trade_date=date(2026, 12, 25), rows=[]),
+        theme=SimpleNamespace(rows=[]),
+    )
+    async with httpx.AsyncClient() as client:
+        provider = EltdxProvider(client=client, rate_per_sec=100.0, tdx_client=fake_tdx)
+        snap = await provider.fetch_shortline_snapshot()
+
+    assert snap.trade_date == date(2026, 12, 25)
+    assert snap.limit_ladder == []
+    assert snap.theme_strength == []
 
 
 def test_tdx_board_code_normalization():

@@ -56,6 +56,7 @@ from ashare_crawler.services.indicators import (
 from ashare_crawler.services.market_overview_service import MarketOverviewService
 from ashare_crawler.services.portfolio_service import PortfolioService
 from ashare_crawler.services.scheduler import SyncScheduler
+from ashare_crawler.services.shortline_service import ShortlineService
 from ashare_crawler.services.sync_service import SyncService
 from ashare_crawler.storage.duckdb_store import DuckDBStore
 from ashare_crawler.storage.parquet_store import ParquetStore
@@ -77,6 +78,7 @@ class AppContainer:
     scheduler: SyncScheduler
     portfolio_service: PortfolioService | None = None
     market_overview_service: MarketOverviewService | None = None
+    shortline_service: ShortlineService | None = None
     cookie_stores: dict[str, CookieStore] = field(default_factory=dict)
 
 
@@ -284,6 +286,7 @@ def build_container(settings: Settings) -> AppContainer:
     )
     portfolio_service = PortfolioService(duckdb_store=duckdb_store)
     market_overview_service = MarketOverviewService(duckdb_store=duckdb_store)
+    shortline_service = ShortlineService(duckdb_store=duckdb_store)
     return AppContainer(
         settings=settings,
         client=client,
@@ -296,6 +299,7 @@ def build_container(settings: Settings) -> AppContainer:
         scheduler=scheduler,
         portfolio_service=portfolio_service,
         market_overview_service=market_overview_service,
+        shortline_service=shortline_service,
         cookie_stores=cookie_stores,
     )
 
@@ -1275,12 +1279,19 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
             "items": [i.model_dump(mode="json") for i in items],
         }
 
+    def _shortline() -> ShortlineService:
+        svc = _c().shortline_service
+        if svc is None:
+            svc = ShortlineService(_c().duckdb_store)
+            _c().shortline_service = svc
+        return svc
+
     @api.get("/api/shortline/overview")
     def get_shortline_overview(
         trade_date: date | None = Query(default=None, description="Optional trading date (defaults to latest)"),
     ) -> dict[str, Any]:
         """Return persisted ELTDX shortline sentiment stats, limit-up ladder, and theme strength."""
-        return _c().duckdb_store.query_shortline_overview(trade_date=trade_date)
+        return _shortline().get_overview(trade_date)
 
     @api.get("/api/market/valuation")
     async def get_market_valuation(

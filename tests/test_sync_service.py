@@ -9,6 +9,7 @@ from loguru import logger
 
 from ashare_crawler.models.market import (
     AdjustType,
+    BoardMember,
     BoardType,
     ConceptBoard,
     IntradayBar,
@@ -20,6 +21,7 @@ from ashare_crawler.providers.base import (
     BaseProvider,
     ProviderCapabilities,
     ProviderError,
+    UnsupportedProviderError,
 )
 from ashare_crawler.providers.router import FailoverRouter
 from ashare_crawler.services.sync_service import SyncService
@@ -740,6 +742,212 @@ async def test_sync_board_klines_skips_up_to_date_incremental(tmp_path):
             assert forced["status"] == "completed"
             assert forced["skipped"] == 0
             assert provider.kline_calls == ["ths_881155"]
+    finally:
+        db_store.close()
+
+
+class _FakeBoardSyncProvider(BaseProvider):
+    """Minimal provider for board list/member/kline provider-selection tests."""
+
+    capabilities = ProviderCapabilities(boards=True, board_members=True, board_kline=True)
+
+    def __init__(
+        self,
+        name: str,
+        client: httpx.AsyncClient,
+        *,
+        boards: list[ConceptBoard] | None = None,
+        boards_error: bool = False,
+    ) -> None:
+        self.name = name
+        self._boards = boards or []
+        self._boards_error = boards_error
+        self.member_calls: list[str] = []
+        self.kline_calls: list[str] = []
+        super().__init__(client=client, rate_per_sec=1000.0)
+
+    async def fetch_boards(self, board_type=None):
+        if self._boards_error:
+            raise ProviderError(f"{self.name} boards failed")
+        return self._boards
+
+    def _ensure_owned(self, board_code: str) -> None:
+        prefix = "tdx_" if self.name == "eltdx" else "ths_"
+        if not board_code.lower().startswith(prefix):
+            raise UnsupportedProviderError(f"{self.name} does not support {board_code}")
+
+    async def fetch_board_members(self, board_code, board_type):
+        self._ensure_owned(board_code)
+        self.member_calls.append(board_code)
+        return [
+            BoardMember(
+                board_code=board_code,
+                board_type=board_type,
+                symbol="600519.SH",
+                stock_name="贵州茅台",
+                source=self.name,
+            )
+        ]
+
+    async def fetch_board_kline(self, board_code, period, start_date, end_date):
+        self._ensure_owned(board_code)
+        self.kline_calls.append(board_code)
+        return [
+            KlineBar(
+                symbol=board_code,
+                period=period,
+                adjust=AdjustType.NONE,
+                trade_date=end_date,
+                open=1.0,
+                high=1.0,
+                low=1.0,
+                close=1.0,
+                source=self.name,
+            )
+        ]
+
+
+@pytest.mark.asyncio
+async def test_sync_board_members_uses_ths_boards_when_eltdx_falls_back(tmp_path):
+    """If eltdx board sync falls back to ths, member sync must use the stored ths_* boards."""
+    pq_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "ashare.duckdb", pq_store)
+    try:
+        # A pre-existing BK board keeps the initial board list non-empty while leaving no
+        # tdx_*/ths_* targets, forcing the eltdx refresh path.
+        db_store.upsert_boards(
+            [
+                ConceptBoard(
+                    board_code="BK0475",
+                    board_name="银行",
+                    board_type=BoardType.INDUSTRY,
+                    source="eastmoney",
+                )
+            ]
+        )
+        async with httpx.AsyncClient() as client:
+            p_eltdx = _FakeBoardSyncProvider("eltdx", client, boards_error=True)
+            p_ths = _FakeBoardSyncProvider(
+                "ths",
+                client,
+                boards=[
+                    ConceptBoard(
+                        board_code="ths_881155",
+                        board_name="银行",
+                        board_type=BoardType.INDUSTRY,
+                        source="ths",
+                    )
+                ],
+            )
+            router = FailoverRouter(providers={"eltdx": p_eltdx, "ths": p_ths})
+            service = SyncService(
+                router=router,
+                parquet_store=pq_store,
+                duckdb_store=db_store,
+                max_concurrency=2,
+            )
+
+            res = await service.sync_board_members()
+
+            assert res["status"] == "completed"
+            assert p_ths.member_calls == ["ths_881155"]
+            assert p_eltdx.member_calls == []
+            assert res["members_written"] == 1
+    finally:
+        db_store.close()
+
+
+@pytest.mark.asyncio
+async def test_sync_board_klines_defaults_to_tdx_boards_when_eltdx_available(tmp_path):
+    """Default board K-line sync prefers stored tdx_* boards instead of ignoring them."""
+    pq_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "ashare.duckdb", pq_store)
+    try:
+        db_store.upsert_boards(
+            [
+                ConceptBoard(
+                    board_code="tdx_880515",
+                    board_name="通达信88",
+                    board_type=BoardType.CONCEPT,
+                    source="eltdx",
+                ),
+                ConceptBoard(
+                    board_code="ths_881155",
+                    board_name="银行",
+                    board_type=BoardType.INDUSTRY,
+                    source="ths",
+                ),
+            ]
+        )
+        async with httpx.AsyncClient() as client:
+            p_eltdx = _FakeBoardSyncProvider("eltdx", client)
+            p_ths = _FakeBoardSyncProvider("ths", client)
+            router = FailoverRouter(providers={"eltdx": p_eltdx, "ths": p_ths})
+            service = SyncService(
+                router=router,
+                parquet_store=pq_store,
+                duckdb_store=db_store,
+                max_concurrency=2,
+            )
+
+            res = await service.sync_board_klines(
+                end_date=date(2026, 12, 25),
+                incremental=False,
+            )
+
+            assert res["status"] == "completed"
+            assert p_eltdx.kline_calls == ["tdx_880515"]
+            assert p_ths.kline_calls == []
+    finally:
+        db_store.close()
+
+
+@pytest.mark.asyncio
+async def test_sync_board_klines_uses_ths_boards_when_eltdx_falls_back(tmp_path):
+    """Default board K-line sync uses ths_* boards written by an eltdx->ths fallback."""
+    pq_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "ashare.duckdb", pq_store)
+    try:
+        db_store.upsert_boards(
+            [
+                ConceptBoard(
+                    board_code="BK0475",
+                    board_name="银行",
+                    board_type=BoardType.INDUSTRY,
+                    source="eastmoney",
+                )
+            ]
+        )
+        async with httpx.AsyncClient() as client:
+            p_eltdx = _FakeBoardSyncProvider("eltdx", client, boards_error=True)
+            p_ths = _FakeBoardSyncProvider(
+                "ths",
+                client,
+                boards=[
+                    ConceptBoard(
+                        board_code="ths_881155",
+                        board_name="银行",
+                        board_type=BoardType.INDUSTRY,
+                        source="ths",
+                    )
+                ],
+            )
+            router = FailoverRouter(providers={"eltdx": p_eltdx, "ths": p_ths})
+            service = SyncService(
+                router=router,
+                parquet_store=pq_store,
+                duckdb_store=db_store,
+                max_concurrency=2,
+            )
+
+            res = await service.sync_board_klines(
+                end_date=date(2026, 12, 25),
+                incremental=False,
+            )
+
+            assert res["status"] == "completed"
+            assert p_ths.kline_calls == ["ths_881155"]
+            assert p_eltdx.kline_calls == []
     finally:
         db_store.close()
 

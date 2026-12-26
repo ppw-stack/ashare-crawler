@@ -1502,6 +1502,12 @@ class SyncService:
                         for b in boards
                         if str(b["board_code"]).lower().startswith("tdx_")
                     ]
+                    if not targets:
+                        targets = [
+                            (b["board_code"], BoardType(b.get("board_type") or "concept"))
+                            for b in boards
+                            if str(b["board_code"]).lower().startswith("ths_")
+                        ]
                 elif ths_targets:
                     targets = ths_targets
                 else:
@@ -1664,7 +1670,33 @@ class SyncService:
                         logger.warning("Failed to refresh ELTDX boards before board_kline sync: {}", exc)
                 targets = tdx_targets
             else:
-                if not ths_targets:
+                prefer_tdx = preferred_provider is None and "eltdx" in self.router.providers
+                if prefer_tdx and tdx_targets:
+                    targets = tdx_targets
+                elif prefer_tdx and not ths_targets:
+                    try:
+                        await self.sync_boards(board_type=board_type, preferred_provider="eltdx")
+                        boards = self.duckdb_store.query_boards(board_type=board_type, limit=2000)
+                        tdx_targets = [
+                            normalize_board_code(str(b["board_code"]))
+                            for b in boards
+                            if str(b["board_code"]).lower().startswith("tdx_")
+                            and is_board_code(str(b["board_code"]))
+                        ]
+                        ths_targets = [
+                            normalize_board_code(str(b["board_code"]))
+                            for b in boards
+                            if str(b["board_code"]).lower().startswith("ths_")
+                            and is_board_code(str(b["board_code"]))
+                        ]
+                    except (ProviderError, TimeoutError, OSError) as exc:
+                        logger.warning(
+                            "Failed to refresh ELTDX boards before board_kline sync: {}", exc
+                        )
+                    targets = tdx_targets or ths_targets
+                elif ths_targets:
+                    targets = ths_targets
+                else:
                     try:
                         await self.sync_boards(
                             board_type=board_type,
@@ -1677,15 +1709,9 @@ class SyncService:
                             if str(b["board_code"]).lower().startswith("ths_")
                             and is_board_code(str(b["board_code"]))
                         ]
-                        bk_targets = [
-                            normalize_board_code(str(b["board_code"]))
-                            for b in boards
-                            if str(b["board_code"]).upper().startswith("BK")
-                            and is_board_code(str(b["board_code"]))
-                        ]
                     except (ProviderError, TimeoutError, OSError) as exc:
                         logger.warning("Failed to refresh THS boards before board_kline sync: {}", exc)
-                targets = ths_targets
+                    targets = ths_targets
 
         tasks_spec: list[tuple[str, KlinePeriod]] = [
             (code, period) for code in targets for period in target_periods
