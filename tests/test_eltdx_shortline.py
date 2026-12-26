@@ -381,3 +381,100 @@ async def test_eltdx_shortline_uses_two_stage_prefilter_and_dedicated_client():
         assert calls["ladder_codes"] == ["sz002101", "sh600519", "sz000001"]
         assert calls["theme_codes"] == ["sz002101"]
         assert calls["closed"] is True
+
+
+@pytest.mark.asyncio
+async def test_eltdx_fetch_intraday_for_tdx_board_and_rejects_others():
+    tz = timezone(timedelta(hours=8))
+
+    class _IntradayTdx(_FakeTdxClient):
+        def _bars_get(self, code: str, *, period: str = "day", count: int = 100):
+            assert code == "sh880515"
+            assert period == "1m"
+            assert count == 250
+            return SimpleNamespace(
+                bars=[
+                    SimpleNamespace(
+                        time=datetime(2026, 12, 24, 15, 0, tzinfo=tz),
+                        close=2440.0,
+                        volume_lots=None,
+                        amount=5000000.0,
+                    ),
+                    SimpleNamespace(
+                        time=datetime(2026, 12, 25, 9, 31, tzinfo=tz),
+                        close=2452.2,
+                        volume_lots=None,
+                        amount=10000000.0,
+                    ),
+                    SimpleNamespace(
+                        time=datetime(2026, 12, 25, 9, 32, tzinfo=tz),
+                        close=2464.4,
+                        volume_lots=None,
+                        amount=30000000.0,
+                    ),
+                ]
+            )
+
+    async with httpx.AsyncClient() as client:
+        provider = EltdxProvider(client=client, rate_per_sec=100.0, tdx_client=_IntradayTdx())
+        assert provider.capabilities.intraday is True
+        assert provider.capabilities.shortline is True
+
+        bars = await provider.fetch_intraday("tdx_880515")
+        assert len(bars) == 2
+        assert bars[0].symbol == "tdx_880515"
+        assert bars[0].trade_date == date(2026, 12, 25)
+        assert bars[0].trade_time == "09:31"
+        assert bars[0].price == 2452.2
+        assert bars[0].prev_close == 2440.0
+        assert bars[0].pct_change == 0.5
+        assert bars[0].avg_price == 2452.2
+        assert bars[0].amount == 10000000.0
+        assert bars[0].source == "eltdx"
+        # Amount-weighted average: (2452.2 * 10M + 2464.4 * 30M) / 40M = 2461.35
+        assert bars[1].trade_time == "09:32"
+        assert bars[1].avg_price == 2461.35
+        assert bars[1].pct_change == 1.0
+
+        for unsupported in ("600519.SH", "ths_881155", "BK0475"):
+            with pytest.raises(UnsupportedProviderError):
+                await provider.fetch_intraday(unsupported)
+
+
+@pytest.mark.asyncio
+async def test_sync_shortline_routes_through_failover_router_and_records_health(tmp_path):
+    """sync_shortline must execute via FailoverRouter so health metrics and circuit breaker apply."""
+    pq_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "ashare.duckdb", pq_store)
+    try:
+        async with httpx.AsyncClient() as http_client:
+            ok_provider = EltdxProvider(
+                client=http_client, rate_per_sec=100.0, tdx_client=_FakeTdxClient()
+            )
+            router = FailoverRouter(
+                providers={"eltdx": ok_provider},
+                failure_threshold=2,
+                cooldown_seconds=60.0,
+            )
+            service = SyncService(router=router, parquet_store=pq_store, duckdb_store=db_store)
+
+            res_ok = await service.sync_shortline()
+            assert res_ok["status"] == "completed"
+            assert router.health["eltdx"].total_requests == 1
+            assert router.health["eltdx"].success_count == 1
+            assert router.health["eltdx"].failure_count == 0
+
+            # Repeated failures update health and trip the circuit breaker
+            failing_tdx = _shortline_tdx_stub(ladder=SimpleNamespace(rows=[]))
+            failing_provider = EltdxProvider(
+                client=http_client, rate_per_sec=100.0, tdx_client=failing_tdx
+            )
+            router.providers["eltdx"] = failing_provider
+            for _ in range(2):
+                res_fail = await service.sync_shortline()
+                assert res_fail["status"] == "failed"
+
+            assert router.health["eltdx"].failure_count == 2
+            assert router.health["eltdx"].is_open is True
+    finally:
+        db_store.close()

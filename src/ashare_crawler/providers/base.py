@@ -27,6 +27,7 @@ from ashare_crawler.models.market_overview import (
     MarketCapitalFlowIntraday,
     MarketMarginDaily,
 )
+from ashare_crawler.models.shortline import ShortlineSnapshot
 
 
 class ProviderError(Exception):
@@ -61,6 +62,7 @@ class ProviderCapabilities:
     market_capital_flow: bool = False
     market_margin: bool = False
     index_valuation: bool = False
+    shortline: bool = False
 
 
 class TokenBucketRateLimiter:
@@ -240,6 +242,19 @@ class BaseProvider:
             NotImplementedError: The provider does not support index valuation data.
         """
         raise NotImplementedError(f"{self.name} does not support fetch_index_valuation")
+
+    async def fetch_shortline_snapshot(
+        self,
+        *,
+        include_touched: bool = True,
+        theme_count: int = 30,
+    ) -> ShortlineSnapshot:
+        """Fetch daily shortline sentiment, limit-up ladder, and theme strength snapshot.
+
+        Raises:
+            NotImplementedError: The provider does not support shortline sentiment data.
+        """
+        raise NotImplementedError(f"{self.name} does not support fetch_shortline_snapshot")
 
 
 def resample_daily_bars(bars: list[KlineBar], period: KlinePeriod) -> list[KlineBar]:

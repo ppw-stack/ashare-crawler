@@ -21,11 +21,15 @@ T = TypeVar("T")
 # - eastmoney kline frequently disconnects under high-concurrency batch syncs
 # - exchange realtime fetches one symbol per HTTP request (no batching)
 # - alternating eltdx/ths for boards would persist duplicate tdx_*/ths_* rows in concept_boards
+# - eltdx (tdx_*) and ths (ths_*) use disjoint board code namespaces so round-robining
+#   board_members or board_kline only causes wasted UnsupportedProviderError retries
 _LOAD_BALANCE_EXCLUSIONS: dict[str, frozenset[str]] = {
     "kline": frozenset({"baostock", "eastmoney"}),
     "realtime": frozenset({"exchange"}),
     "boards": frozenset({"eltdx", "ths"}),
-    "intraday": frozenset({"eastmoney", "ths"}),
+    "board_members": frozenset({"eltdx", "ths"}),
+    "board_kline": frozenset({"eltdx", "ths"}),
+    "intraday": frozenset({"eastmoney", "ths", "eltdx"}),
     "auction": frozenset({"eastmoney"}),
 }
 
@@ -76,11 +80,12 @@ class FailoverRouter:
         "boards": ["eltdx", "ths"],
         "board_members": ["eltdx", "ths"],
         "board_kline": ["eltdx", "ths"],
-        "intraday": ["tencent", "eastmoney", "ths"],
+        "intraday": ["tencent", "eastmoney", "ths", "eltdx"],
         "auction": ["eltdx", "eastmoney"],
         "market_capital_flow": ["eastmoney"],
         "market_margin": ["eastmoney"],
         "index_valuation": ["market_valuation"],
+        "shortline": ["eltdx"],
     }
 
     LOAD_BALANCE_POOLS: dict[str, list[str]] = {
@@ -145,6 +150,7 @@ class FailoverRouter:
                     "market_capital_flow": p.capabilities.market_capital_flow,
                     "market_margin": p.capabilities.market_margin,
                     "index_valuation": p.capabilities.index_valuation,
+                    "shortline": p.capabilities.shortline,
                 },
             }
             cookie_status = p.get_cookie_status()

@@ -28,6 +28,7 @@ def _make_scheduler() -> tuple[SyncScheduler, MagicMock, MagicMock]:
     sync_service.sync_market_indices_intraday = AsyncMock()
     sync_service.sync_market_breadth = AsyncMock()
     sync_service.sync_market_overview = AsyncMock()
+    sync_service.sync_shortline = AsyncMock()
     sync_service.retry_failed_items = AsyncMock()
 
     duckdb_store = MagicMock()
@@ -133,6 +134,17 @@ async def test_daily_sync_only_runs_daily_period() -> None:
         include_boards=True,
     )
     sync_service.sync_market_overview.assert_awaited_once_with(include_intraday=True)
+    sync_service.sync_shortline.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+async def test_daily_sync_skips_shortline_when_disabled() -> None:
+    """Verify the post-market job does not run shortline sync when its switch is off."""
+    scheduler, sync_service, _ = _make_scheduler()
+    scheduler.shortline_sync_enabled = False
+    await scheduler._run_post_market_sync()
+
+    sync_service.sync_shortline.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -293,5 +305,18 @@ async def test_market_overview_syncs_log_expected_failures_and_reraise_unexpecte
     sync_service.sync_market_indices_kline.assert_awaited_once()
 
     sync_service.sync_market_overview = AsyncMock(side_effect=RuntimeError("bug"))
+    with pytest.raises(RuntimeError, match="bug"):
+        await scheduler._run_post_market_sync()
+
+
+@pytest.mark.asyncio
+async def test_shortline_sync_logs_expected_failures_and_reraises_unexpected() -> None:
+    scheduler, sync_service, _ = _make_scheduler()
+
+    sync_service.sync_shortline = AsyncMock(side_effect=ProviderError("eltdx timeout"))
+    await scheduler._run_post_market_sync()
+    sync_service.sync_shortline.assert_awaited_once()
+
+    sync_service.sync_shortline = AsyncMock(side_effect=RuntimeError("bug"))
     with pytest.raises(RuntimeError, match="bug"):
         await scheduler._run_post_market_sync()

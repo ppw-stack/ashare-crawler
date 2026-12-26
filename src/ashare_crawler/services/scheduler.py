@@ -47,6 +47,7 @@ class SyncScheduler:
         enabled: bool = True,
         post_market_intraday_enabled: bool = True,
         market_sync_enabled: bool = True,
+        shortline_sync_enabled: bool = True,
     ) -> None:
         self.sync_service = sync_service
         self.duckdb_store = duckdb_store
@@ -64,6 +65,7 @@ class SyncScheduler:
         self.enabled = enabled
         self.post_market_intraday_enabled = post_market_intraday_enabled
         self.market_sync_enabled = market_sync_enabled
+        self.shortline_sync_enabled = shortline_sync_enabled
         self._scheduler = AsyncIOScheduler()
 
     def start(self) -> None:
@@ -195,6 +197,13 @@ class SyncScheduler:
                 )
             except (ProviderError, httpx.HTTPError, TimeoutError, OSError, ValueError) as exc:
                 logger.exception(f"Post-market market_overview sync failed: {exc}")
+
+        # 8. Sync daily shortline sentiment, limit-up ladder, and theme strength
+        if self.shortline_sync_enabled:
+            try:
+                await self.sync_service.sync_shortline()
+            except (ProviderError, httpx.HTTPError, TimeoutError, OSError, ValueError) as exc:
+                logger.exception(f"Post-market shortline sync failed: {exc}")
 
     async def _sync_periodic_klines(self, period: KlinePeriod, label: str) -> None:
         stocks = self.duckdb_store.query_stocks(limit=10000)
