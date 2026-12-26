@@ -1453,6 +1453,11 @@ class SyncService:
                 for code in board_codes
             ]
         else:
+            tdx_targets = [
+                (b["board_code"], BoardType(b.get("board_type") or "concept"))
+                for b in boards
+                if str(b["board_code"]).lower().startswith("tdx_")
+            ]
             ths_targets = [
                 (b["board_code"], BoardType(b.get("board_type") or "concept"))
                 for b in boards
@@ -1465,12 +1470,19 @@ class SyncService:
             ]
             if preferred_provider == "eastmoney":
                 targets = bk_targets
-            else:
+            elif preferred_provider == "eltdx":
+                if not tdx_targets:
+                    await self.sync_boards(board_type=board_type, preferred_provider="eltdx")
+                    boards = self.duckdb_store.query_boards(board_type=board_type, limit=2000)
+                    tdx_targets = [
+                        (b["board_code"], BoardType(b.get("board_type") or "concept"))
+                        for b in boards
+                        if str(b["board_code"]).lower().startswith("tdx_")
+                    ]
+                targets = tdx_targets
+            elif preferred_provider == "ths":
                 if not ths_targets:
-                    await self.sync_boards(
-                        board_type=board_type,
-                        preferred_provider=preferred_provider or "ths",
-                    )
+                    await self.sync_boards(board_type=board_type, preferred_provider="ths")
                     boards = self.duckdb_store.query_boards(board_type=board_type, limit=2000)
                     ths_targets = [
                         (b["board_code"], BoardType(b.get("board_type") or "concept"))
@@ -1478,6 +1490,28 @@ class SyncService:
                         if str(b["board_code"]).lower().startswith("ths_")
                     ]
                 targets = ths_targets
+            else:
+                has_eltdx = "eltdx" in self.router.providers
+                if has_eltdx and tdx_targets:
+                    targets = tdx_targets
+                elif has_eltdx and not ths_targets:
+                    await self.sync_boards(board_type=board_type, preferred_provider="eltdx")
+                    boards = self.duckdb_store.query_boards(board_type=board_type, limit=2000)
+                    targets = [
+                        (b["board_code"], BoardType(b.get("board_type") or "concept"))
+                        for b in boards
+                        if str(b["board_code"]).lower().startswith("tdx_")
+                    ]
+                elif ths_targets:
+                    targets = ths_targets
+                else:
+                    await self.sync_boards(board_type=board_type, preferred_provider="ths")
+                    boards = self.duckdb_store.query_boards(board_type=board_type, limit=2000)
+                    targets = [
+                        (b["board_code"], BoardType(b.get("board_type") or "concept"))
+                        for b in boards
+                        if str(b["board_code"]).lower().startswith("ths_")
+                    ]
 
         job_id = f"bmem-{uuid.uuid4().hex[:8]}"
         self.duckdb_store.create_job(job_id, "board_members", len(targets))
@@ -1512,7 +1546,9 @@ class SyncService:
             async with sem:
                 eff_provider = preferred_provider
                 if eff_provider is None:
-                    if code.lower().startswith("ths_"):
+                    if code.lower().startswith("tdx_"):
+                        eff_provider = "eltdx"
+                    elif code.lower().startswith("ths_"):
                         eff_provider = "ths"
                     elif code.startswith("BK"):
                         eff_provider = "eastmoney"
@@ -1588,6 +1624,11 @@ class SyncService:
                 targets.append(normalize_board_code(c))
         else:
             boards = self.duckdb_store.query_boards(board_type=board_type, limit=2000)
+            tdx_targets = [
+                normalize_board_code(str(b["board_code"]))
+                for b in boards
+                if str(b["board_code"]).lower().startswith("tdx_") and is_board_code(str(b["board_code"]))
+            ]
             ths_targets = [
                 normalize_board_code(str(b["board_code"]))
                 for b in boards
@@ -1608,6 +1649,20 @@ class SyncService:
                         if str(b["board_code"]).upper().startswith("BK") and is_board_code(str(b["board_code"]))
                     ]
                 targets = bk_targets
+            elif preferred_provider == "eltdx":
+                if not tdx_targets:
+                    try:
+                        await self.sync_boards(board_type=board_type, preferred_provider="eltdx")
+                        boards = self.duckdb_store.query_boards(board_type=board_type, limit=2000)
+                        tdx_targets = [
+                            normalize_board_code(str(b["board_code"]))
+                            for b in boards
+                            if str(b["board_code"]).lower().startswith("tdx_")
+                            and is_board_code(str(b["board_code"]))
+                        ]
+                    except (ProviderError, TimeoutError, OSError) as exc:
+                        logger.warning("Failed to refresh ELTDX boards before board_kline sync: {}", exc)
+                targets = tdx_targets
             else:
                 if not ths_targets:
                     try:
@@ -3084,3 +3139,66 @@ class SyncService:
             "failed": failed,
             "steps": results,
         }
+
+    async def sync_shortline(
+        self,
+        *,
+        include_touched: bool = True,
+        theme_count: int = 30,
+    ) -> dict[str, Any]:
+        """Sync daily shortline sentiment, limit-up ladder, and theme strength via ELTDX."""
+        job_id = f"shortline-{uuid.uuid4().hex[:8]}"
+        self.duckdb_store.create_job(job_id, "shortline", 1)
+        provider = self.router.providers.get("eltdx")
+        if provider is None or not hasattr(provider, "fetch_shortline_snapshot"):
+            msg = "ELTDX provider is not configured for shortline sync"
+            self.duckdb_store.update_job(
+                job_id,
+                status="failed",
+                completed_items=0,
+                failed_items=1,
+                message=msg,
+                finished=True,
+            )
+            return {"job_id": job_id, "status": "failed", "message": msg}
+
+        try:
+            snapshot = await provider.fetch_shortline_snapshot(
+                include_touched=include_touched,
+                theme_count=theme_count,
+            )
+            counts = self.duckdb_store.upsert_shortline_snapshot(snapshot)
+            msg = (
+                f"date={snapshot.trade_date}, limit_up={snapshot.market_stat.limit_up_count}, "
+                f"lianban={snapshot.market_stat.lianban_count}, "
+                f"highest={snapshot.market_stat.highest_ladder}, "
+                f"ladder={counts['ladder_rows']}, themes={counts['theme_rows']}"
+            )
+            self.duckdb_store.update_job(
+                job_id,
+                status="completed",
+                completed_items=1,
+                failed_items=0,
+                message=msg,
+                finished=True,
+            )
+            return {
+                "job_id": job_id,
+                "status": "completed",
+                "trade_date": str(snapshot.trade_date),
+                "ladder_rows": counts["ladder_rows"],
+                "theme_rows": counts["theme_rows"],
+                "limit_up_count": snapshot.market_stat.limit_up_count,
+                "highest_ladder": snapshot.market_stat.highest_ladder,
+            }
+        except Exception as exc:
+            logger.warning(f"Shortline sentiment sync failed: {exc}")
+            self.duckdb_store.update_job(
+                job_id,
+                status="failed",
+                completed_items=0,
+                failed_items=1,
+                message=str(exc),
+                finished=True,
+            )
+            return {"job_id": job_id, "status": "failed", "error": str(exc)}

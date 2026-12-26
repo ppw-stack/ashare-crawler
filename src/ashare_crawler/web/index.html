@@ -759,6 +759,95 @@
         <div id="market-valuation-chart" class="w-full h-[220px] rounded-lg border border-outline-variant/70 bg-surface-container-lowest overflow-hidden"></div>
       </div>
     </section>
+
+    <!-- Shortline Sentiment, Limit-Up Ladder & Theme Strength (ELTDX) -->
+    <section id="shortline-section" class="bg-surface-container-lowest rounded-xl border border-outline-variant shadow-sm overflow-hidden">
+      <div class="px-4 sm:px-5 py-3.5 border-b border-outline-variant flex flex-wrap items-center justify-between gap-2.5">
+        <div class="flex items-center gap-2">
+          <span class="material-symbols-outlined text-[18px] text-up">local_fire_department</span>
+          <h2 class="text-[14px] font-semibold text-on-surface">短线情绪 · 涨停梯队 · 题材强度</h2>
+          <span class="text-[11px] px-1.5 py-0.5 rounded bg-surface-container-low text-on-surface-variant font-mono">ELTDX</span>
+        </div>
+        <div class="flex items-center gap-2">
+          <select id="shortline-date-select" onchange="loadShortlineOverview(this.value)"
+            class="h-7 px-2 rounded-lg border border-outline-variant bg-surface-container-lowest font-mono text-[11px] text-on-surface focus:outline-none">
+            <option value="">最新交易日</option>
+          </select>
+          <button type="button" id="btn-sync-shortline" onclick="triggerShortlineSync()"
+            class="h-7 px-2.5 rounded-lg border border-primary/40 bg-primary-fixed/40 hover:bg-primary-fixed/70 text-[11px] font-medium text-primary flex items-center gap-1 transition">
+            <span class="material-symbols-outlined text-[14px]">sync</span>
+            <span>同步短线</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Shortline KPI Strip -->
+      <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 p-4 border-b border-outline-variant bg-surface-container-low/25">
+        <div class="rounded-lg border border-outline-variant/80 bg-surface-container-lowest px-3 py-2">
+          <div class="text-[11px] text-on-surface-variant">涨停家数</div>
+          <div id="sl-limit-up" class="mt-0.5 font-mono text-[18px] font-bold text-up tabular-nums">-</div>
+        </div>
+        <div class="rounded-lg border border-outline-variant/80 bg-surface-container-lowest px-3 py-2">
+          <div class="text-[11px] text-on-surface-variant">跌停家数</div>
+          <div id="sl-limit-down" class="mt-0.5 font-mono text-[18px] font-bold text-down tabular-nums">-</div>
+        </div>
+        <div class="rounded-lg border border-outline-variant/80 bg-surface-container-lowest px-3 py-2">
+          <div class="text-[11px] text-on-surface-variant">最高连板</div>
+          <div id="sl-highest" class="mt-0.5 font-mono text-[18px] font-bold text-up tabular-nums">-</div>
+        </div>
+        <div class="rounded-lg border border-outline-variant/80 bg-surface-container-lowest px-3 py-2">
+          <div class="text-[11px] text-on-surface-variant">连板家数 (≥2板)</div>
+          <div id="sl-lianban" class="mt-0.5 font-mono text-[18px] font-bold text-on-surface tabular-nums">-</div>
+        </div>
+        <div class="rounded-lg border border-outline-variant/80 bg-surface-container-lowest px-3 py-2">
+          <div class="text-[11px] text-on-surface-variant">炸板家数</div>
+          <div id="sl-touched" class="mt-0.5 font-mono text-[18px] font-bold text-amber-600 tabular-nums">-</div>
+        </div>
+        <div class="rounded-lg border border-outline-variant/80 bg-surface-container-lowest px-3 py-2">
+          <div class="text-[11px] text-on-surface-variant">涨跌家数</div>
+          <div id="sl-updown" class="mt-0.5 font-mono text-[13px] font-semibold text-on-surface tabular-nums">-</div>
+        </div>
+      </div>
+
+      <!-- Two-Column: Theme Strength Rank + Limit-Up Ladder -->
+      <div class="grid grid-cols-1 xl:grid-cols-12 divide-y xl:divide-y-0 xl:divide-x divide-outline-variant">
+        <!-- Theme Strength Rank -->
+        <div class="xl:col-span-5 flex flex-col">
+          <div class="px-4 py-2.5 border-b border-outline-variant bg-surface-container-low/40 flex items-center justify-between">
+            <span class="text-[12px] font-semibold text-on-surface">题材强度排行</span>
+            <span id="sl-theme-count" class="font-mono text-[11px] text-on-surface-variant">-</span>
+          </div>
+          <div class="overflow-x-auto max-h-[460px] overflow-y-auto">
+            <table class="w-full text-left border-collapse">
+              <thead class="sticky top-0 bg-surface-container-low/95 backdrop-blur-sm border-b border-outline-variant text-[11px] text-on-surface-variant">
+                <tr>
+                  <th class="py-2 px-3">#</th>
+                  <th class="py-2 px-2">题材</th>
+                  <th class="py-2 px-2 text-right">涨停</th>
+                  <th class="py-2 px-2 text-right">连板</th>
+                  <th class="py-2 px-2 text-right">总封单</th>
+                  <th class="py-2 px-3 text-right">龙头</th>
+                </tr>
+              </thead>
+              <tbody id="sl-theme-tbody" class="divide-y divide-outline-variant/70 text-[12px]">
+                <tr><td colspan="6" class="py-8 text-center text-xs text-on-surface-variant">暂无短线题材数据，点击右上角「同步短线」获取</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Limit-Up Ladder -->
+        <div class="xl:col-span-7 flex flex-col">
+          <div class="px-4 py-2.5 border-b border-outline-variant bg-surface-container-low/40 flex items-center justify-between">
+            <span class="text-[12px] font-semibold text-on-surface">连板天梯与涨停明细</span>
+            <span id="sl-ladder-count" class="font-mono text-[11px] text-on-surface-variant">-</span>
+          </div>
+          <div id="sl-ladder-container" class="p-4 space-y-3 max-h-[460px] overflow-y-auto">
+            <div class="py-8 text-center text-xs text-on-surface-variant">暂无连板梯队数据，点击右上角「同步短线」获取</div>
+          </div>
+        </div>
+      </div>
+    </section>
   </main>
 
   <!-- ==================== VIEW 2: K线与行情分析 ==================== -->
@@ -1940,7 +2029,7 @@
       if (n >= 1e4) return (n / 1e4).toFixed(1) + '万';
       return n.toFixed(0);
     };
-    const isBoardSymbol = (sym) => /^(?:(?:90\.)?BK\d{4,}|(?:ths_|bk_)\d{6})$/i.test(String(sym || '').trim());
+    const isBoardSymbol = (sym) => /^(?:(?:90\.)?BK\d{4,}|(?:ths_|bk_|tdx_)\d{6})$/i.test(String(sym || '').trim());
     const isIndexSymbol = (sym) => /^(?:000\d{3}\.SH|399\d{3}\.SZ|899\d{3}\.BJ)$/i.test(String(sym || '').trim());
     const marketName = (sym, market) => {
       const m = (market || (sym.includes('.') ? sym.split('.')[1] : '')).toUpperCase();
@@ -2065,6 +2154,7 @@
         loadKlineWorkspace();
       } else if (page === 'market') {
         loadMarketWorkspace();
+        loadShortlineOverview();
       } else if (page === 'portfolio') {
         loadPortfolioWorkspace();
       } else {
@@ -2079,7 +2169,7 @@
         if (state.page === 'scraping') {
           await loadScrapingWorkspace();
         } else if (state.page === 'market') {
-          await loadMarketWorkspace();
+          await Promise.all([loadMarketWorkspace(), loadShortlineOverview()]);
         } else if (state.page === 'portfolio') {
           await loadPortfolioWorkspace();
         } else {
@@ -6921,6 +7011,145 @@
       state.market.valuationDetailSymbol = null;
       const box = document.getElementById('market-valuation-detail');
       if (box) box.classList.add('hidden');
+    }
+
+    // ==================== SHORTLINE SENTIMENT / LADDER / THEMES ====================
+    async function loadShortlineOverview(tradeDate = '') {
+      try {
+        const qs = tradeDate ? `?trade_date=${encodeURIComponent(tradeDate)}` : '';
+        const res = await fetch(`/api/shortline/overview${qs}`);
+        if (!res || !res.ok) return;
+        const data = await res.json();
+        renderShortlineOverview(data);
+      } catch (err) {
+        const tbody = document.getElementById('sl-theme-tbody');
+        if (tbody) {
+          tbody.innerHTML = `<tr><td colspan="6" class="py-6 text-center text-xs text-down">加载短线数据失败：${escapeHtml(err?.message || String(err))}</td></tr>`;
+        }
+      }
+    }
+
+    function renderShortlineOverview(data) {
+      const dates = data?.available_dates || [];
+      const activeDate = data?.trade_date || '';
+      const sel = document.getElementById('shortline-date-select');
+      if (sel) {
+        sel.innerHTML = dates.length
+          ? dates.map(d => `<option value="${escapeHtml(d)}"${d === activeDate ? ' selected' : ''}>${escapeHtml(d)}</option>`).join('')
+          : '<option value="">暂无快照</option>';
+      }
+
+      const ms = data?.market_stat;
+      const setText = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+      if (ms) {
+        setText('sl-limit-up', String(ms.limit_up_count ?? 0));
+        setText('sl-limit-down', String(ms.limit_down_count ?? 0));
+        setText('sl-highest', ms.highest_ladder ? `${ms.highest_ladder}板` : '0板');
+        setText('sl-lianban', String(ms.lianban_count ?? 0));
+        setText('sl-touched', String(ms.touched_count ?? 0));
+        setText('sl-updown', `${ms.up_count ?? 0}↑ / ${ms.down_count ?? 0}↓`);
+      } else {
+        ['sl-limit-up', 'sl-limit-down', 'sl-highest', 'sl-lianban', 'sl-touched', 'sl-updown'].forEach(id => setText(id, '-'));
+      }
+
+      const themes = data?.theme_strength || [];
+      setText('sl-theme-count', `${themes.length} 个题材`);
+      const tbody = document.getElementById('sl-theme-tbody');
+      if (tbody) {
+        if (!themes.length) {
+          tbody.innerHTML = '<tr><td colspan="6" class="py-8 text-center text-xs text-on-surface-variant">暂无短线题材数据，点击右上角「同步短线」获取</td></tr>';
+        } else {
+          tbody.innerHTML = themes.map(t => {
+            const leaderSym = t.leader_symbol || '';
+            const leaderLabel = t.leader_name || leaderSym || '-';
+            const leaderHtml = leaderSym
+              ? `<button type="button" onclick="openShortlineSymbol('${escapeHtml(leaderSym)}')" class="text-primary hover:underline font-medium">${escapeHtml(leaderLabel)}${t.leader_ladder_level ? ` <span class="text-up font-mono">${t.leader_ladder_level}板</span>` : ''}</button>`
+              : '-';
+            return `<tr class="hover:bg-surface-container-low/60 transition">
+              <td class="py-2 px-3 font-mono text-on-surface-variant">${t.rank}</td>
+              <td class="py-2 px-2 font-medium text-on-surface">${escapeHtml(t.topic_name)}</td>
+              <td class="py-2 px-2 text-right font-mono font-semibold text-up">${t.limit_up_count}</td>
+              <td class="py-2 px-2 text-right font-mono text-on-surface">${t.lianban_count} <span class="text-[10px] text-on-surface-variant">(${t.highest_ladder_level}板)</span></td>
+              <td class="py-2 px-2 text-right font-mono text-on-surface-variant">${fmtAmount(t.total_seal_amount)}</td>
+              <td class="py-2 px-3 text-right">${leaderHtml}</td>
+            </tr>`;
+          }).join('');
+        }
+      }
+
+      const ladder = data?.limit_ladder || [];
+      setText('sl-ladder-count', `${ladder.length} 只标的`);
+      const ladderEl = document.getElementById('sl-ladder-container');
+      if (ladderEl) {
+        if (!ladder.length) {
+          ladderEl.innerHTML = '<div class="py-8 text-center text-xs text-on-surface-variant">暂无连板梯队数据，点击右上角「同步短线」获取</div>';
+        } else {
+          const groups = new Map();
+          for (const row of ladder) {
+            const key = row.limit_status === 'touched' ? 'touched' : String(row.ladder_level || 1);
+            if (!groups.has(key)) groups.set(key, []);
+            groups.get(key).push(row);
+          }
+          const orderedKeys = Array.from(groups.keys()).sort((a, b) => {
+            if (a === 'touched') return 1;
+            if (b === 'touched') return -1;
+            return Number(b) - Number(a);
+          });
+          ladderEl.innerHTML = orderedKeys.map(key => {
+            const rows = groups.get(key);
+            const isTouched = key === 'touched';
+            const badgeCls = isTouched
+              ? 'bg-amber-500/15 text-amber-700 border-amber-500/30'
+              : (Number(key) >= 3 ? 'bg-up/15 text-up border-up/30' : 'bg-primary-fixed/60 text-primary border-primary/20');
+            const title = isTouched ? `炸板 (${rows.length})` : `${key} 连板 (${rows.length})`;
+            const cards = rows.map(r => {
+              const name = r.stock_name || r.symbol;
+              const boardText = r.limit_board_text ? `<span class="text-[10px] font-mono text-up">${escapeHtml(r.limit_board_text)}</span>` : '';
+              const sealText = r.seal_amount ? `封单 ${fmtAmount(r.seal_amount)}` : '';
+              const openPct = r.open_change_pct != null ? `开 ${fmtSignedPct(r.open_change_pct)}` : '';
+              return `<button type="button" onclick="openShortlineSymbol('${escapeHtml(r.symbol)}')"
+                class="text-left px-2.5 py-1.5 rounded-lg border border-outline-variant/80 bg-surface-container-low/40 hover:border-primary/50 hover:bg-primary-fixed/20 transition">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-[12px] font-semibold text-on-surface">${escapeHtml(name)}</span>
+                  ${boardText}
+                </div>
+                <div class="mt-0.5 flex items-center justify-between gap-2 font-mono text-[10px] text-on-surface-variant">
+                  <span>${escapeHtml(r.symbol)}</span>
+                  <span>${escapeHtml(sealText || openPct)}</span>
+                </div>
+              </button>`;
+            }).join('');
+            return `<div class="space-y-1.5">
+              <div class="inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-semibold ${badgeCls}">${title}</div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">${cards}</div>
+            </div>`;
+          }).join('');
+        }
+      }
+    }
+
+    function openShortlineSymbol(symbol) {
+      if (!symbol) return;
+      switchPage('kline');
+      selectSymbol(symbol);
+    }
+
+    async function triggerShortlineSync() {
+      const btn = document.getElementById('btn-sync-shortline');
+      if (btn) btn.disabled = true;
+      try {
+        const res = await fetch('/api/sync/trigger', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'shortline', background: true })
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        showToast('已提交短线情绪、涨停梯队与题材强度后台同步任务', 'success');
+      } catch (err) {
+        showToast(`短线同步触发失败：${err.message}`, 'error');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
     }
 
     function setMarketRange(rangeKey) {

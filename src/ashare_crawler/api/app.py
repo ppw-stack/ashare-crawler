@@ -95,7 +95,7 @@ class PortfolioCsvImportRequest(BaseModel):
 class SyncTriggerRequest(BaseModel):
     action: str = Field(
         ...,
-        pattern="^(stock_list|kline|realtime|boards|board_members|board_kline|intraday|auction|retry_failed|cyq|indicators|market_overview|index_kline|market_breadth|market_capital_flow|market_margin|index_valuation)$",
+        pattern="^(stock_list|kline|realtime|boards|board_members|board_kline|intraday|auction|retry_failed|cyq|indicators|market_overview|index_kline|market_breadth|market_capital_flow|market_margin|index_valuation|shortline)$",
     )
     symbols: list[str] = Field(default_factory=lambda: ["600519.SH", "000001.SZ"])
     periods: list[KlinePeriod] = Field(default_factory=lambda: [KlinePeriod.DAILY])
@@ -1138,6 +1138,8 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
                     end_date=req.end_date,
                     preferred_provider=req.provider,
                 )
+            if req.action == "shortline":
+                return await svc.sync_shortline()
             return await svc.sync_boards(
                 board_type=req.board_type,
                 preferred_provider=req.provider,
@@ -1272,6 +1274,13 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
             "latest": latest,
             "items": [i.model_dump(mode="json") for i in items],
         }
+
+    @api.get("/api/shortline/overview")
+    def get_shortline_overview(
+        trade_date: date | None = Query(default=None, description="Optional trading date (defaults to latest)"),
+    ) -> dict[str, Any]:
+        """Return persisted ELTDX shortline sentiment stats, limit-up ladder, and theme strength."""
+        return _c().duckdb_store.query_shortline_overview(trade_date=trade_date)
 
     @api.get("/api/market/valuation")
     async def get_market_valuation(

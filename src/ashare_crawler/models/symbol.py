@@ -22,12 +22,17 @@ _EXCHANGE_BY_PREFIX = (
 _CLEAN_RE = re.compile(r"^(?:(SH|SZ|BJ)[._]?|([012])\.|)?(\d{6})(?:[._]?(SH|SZ|BJ))?$", re.IGNORECASE)
 _BOARD_CODE_RE = re.compile(r"^(?:90\.)?(BK\d{4,})$", re.IGNORECASE)
 _THS_BOARD_CODE_RE = re.compile(r"^(?:ths_|bk_)(\d{6})$", re.IGNORECASE)
+_TDX_BOARD_CODE_RE = re.compile(r"^tdx_(\d{6})$", re.IGNORECASE)
 
 
 def is_board_code(raw: str) -> bool:
-    """Return True if raw represents an Eastmoney (`BK0477`) or THS (`ths_881155`) board code."""
+    """Return True if raw represents an Eastmoney (`BK0477`), THS (`ths_881155`), or TDX (`tdx_880515`) board code."""
     text = raw.strip()
-    return bool(_BOARD_CODE_RE.match(text) or _THS_BOARD_CODE_RE.match(text))
+    return bool(
+        _BOARD_CODE_RE.match(text)
+        or _THS_BOARD_CODE_RE.match(text)
+        or _TDX_BOARD_CODE_RE.match(text)
+    )
 
 
 def is_index_symbol(raw: str) -> bool:
@@ -65,6 +70,9 @@ def normalize_board_code(raw: str) -> str:
     ths_match = _THS_BOARD_CODE_RE.match(text)
     if ths_match:
         return f"ths_{ths_match.group(1)}"
+    tdx_match = _TDX_BOARD_CODE_RE.match(text)
+    if tdx_match:
+        return f"tdx_{tdx_match.group(1)}"
     raise ValueError(f"Unrecognized board code: {raw!r}")
 
 
