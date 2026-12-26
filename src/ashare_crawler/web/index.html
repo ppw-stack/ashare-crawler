@@ -2477,7 +2477,6 @@
 
       const payload = {
         action: state.syncAction,
-        periods: periods.length ? periods : ['1d'],
         start_date: startDate,
         end_date: endDate,
         incremental,
@@ -2487,6 +2486,10 @@
         provider,
         background
       };
+      // market_overview 不带 periods（周期多选对该任务不可见），由服务端使用默认周期（日线 / 周线 / 月线）。
+      if (state.syncAction !== 'market_overview') {
+        payload.periods = periods.length ? periods : ['1d'];
+      }
       if (state.syncAction === 'intraday' || state.syncAction === 'market_overview' || state.syncAction === 'index_kline') {
         const hasExplicitSymbols = symbols.length && !(symbols.length === 1 && symbols[0].toUpperCase() === 'ALL');
         if (hasExplicitSymbols && state.syncAction !== 'market_overview') {

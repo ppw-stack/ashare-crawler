@@ -1087,9 +1087,11 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
                     if ("symbols" in req.model_fields_set and req.symbols and req.symbols != ["ALL"])
                     else None
                 )
+                periods_arg = req.periods if "periods" in req.model_fields_set else None
                 return await svc.sync_market_overview(
                     symbols=symbols_arg,
-                    include_intraday=False,
+                    periods=periods_arg,
+                    include_intraday=True,
                     preferred_provider=req.provider,
                 )
             if req.action == "index_kline":
