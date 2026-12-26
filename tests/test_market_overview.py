@@ -740,6 +740,10 @@ def test_market_api_endpoints_and_index_kline_rules(tmp_path):
             assert ov["latest_capital_flow"]["main_net"] == 6_500_000_000.0
             assert ov["latest_margin"]["is_t_plus_1"] is True
 
+            r_overview_all = client.get("/api/market/overview?range=all&valuation_window=all")
+            assert r_overview_all.status_code == 200
+            assert r_overview_all.json()["range"] == "all"
+
             assert client.get("/api/market/breadth").status_code == 200
             assert client.get("/api/market/capital-flow?mode=daily").status_code == 200
             assert client.get("/api/market/margin").status_code == 200
@@ -753,6 +757,35 @@ def test_market_api_endpoints_and_index_kline_rules(tmp_path):
             assert stats["market_margin_days"] == 1
     finally:
         container.duckdb_store.close()
+
+
+def test_market_overview_range_all_not_truncated_at_500(tmp_path):
+    """range='all' and range='3y' must not truncate series at the old 500-row limit."""
+    pq_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "ashare.duckdb", pq_store)
+    try:
+        base_day = date(2020, 1, 2)
+        margins = [
+            MarketMarginDaily(
+                trade_date=base_day + timedelta(days=i),
+                rz_balance=1_000_000_000_000.0 + i * 1_000_000.0,
+                rz_buy=50_000_000_000.0,
+                rz_repay=49_000_000_000.0,
+                rz_net_buy=1_000_000_000.0,
+                rq_balance=20_000_000_000.0,
+                total_balance=1_020_000_000_000.0 + i * 1_000_000.0,
+                balance_delta=1_000_000.0,
+                source="eastmoney",
+            )
+            for i in range(600)
+        ]
+        db_store.upsert_market_margin(margins)
+        svc = MarketOverviewService(db_store)
+        ov = svc.get_overview(range_key="all", valuation_window="all")
+        assert ov["range"] == "all"
+        assert len(ov["margin_series"]) == 600
+    finally:
+        db_store.close()
 
 
 @pytest.mark.asyncio

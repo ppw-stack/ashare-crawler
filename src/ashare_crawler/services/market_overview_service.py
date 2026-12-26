@@ -28,13 +28,16 @@ DISTRIBUTION_BUCKETS: tuple[str, ...] = (
     ">9%",
 )
 
-_RANGE_DAYS: dict[str, int] = {
+_RANGE_DAYS: dict[str, int | None] = {
     "1m": 35,
     "3m": 95,
     "6m": 185,
     "1y": 370,
     "3y": 1100,
+    "all": None,
 }
+
+_OVERVIEW_SERIES_LIMIT = 5000
 
 _VALUATION_WINDOWS: dict[str, int | None] = {
     "3y": 365 * 3,
@@ -513,7 +516,8 @@ class MarketOverviewService:
     ) -> dict[str, Any]:
         """Build the unified broad-market dashboard payload."""
         eff_range = range_key if range_key in _RANGE_DAYS else "3m"
-        cutoff = date.today() - timedelta(days=_RANGE_DAYS[eff_range])
+        range_days = _RANGE_DAYS[eff_range]
+        cutoff = (date.today() - timedelta(days=range_days)) if range_days is not None else None
 
         indices = self.duckdb_store.query_market_indices()
         enriched_indices: list[dict[str, Any]] = []
@@ -544,17 +548,23 @@ class MarketOverviewService:
             item["sparkline"] = sparkline
             enriched_indices.append(item)
 
-        breadth_series = self.duckdb_store.query_market_breadth(start_date=cutoff, limit=500)
+        breadth_series = self.duckdb_store.query_market_breadth(
+            start_date=cutoff, limit=_OVERVIEW_SERIES_LIMIT
+        )
         if not breadth_series:
             breadth_series = self.duckdb_store.query_market_breadth(limit=60)
         latest_breadth = breadth_series[-1].model_dump(mode="json") if breadth_series else None
 
-        flow_series = self.duckdb_store.query_market_capital_flow(start_date=cutoff, limit=500)
+        flow_series = self.duckdb_store.query_market_capital_flow(
+            start_date=cutoff, limit=_OVERVIEW_SERIES_LIMIT
+        )
         if not flow_series:
             flow_series = self.duckdb_store.query_market_capital_flow(limit=60)
         latest_flow = flow_series[-1].model_dump(mode="json") if flow_series else None
 
-        margin_series = self.duckdb_store.query_market_margin(start_date=cutoff, limit=500)
+        margin_series = self.duckdb_store.query_market_margin(
+            start_date=cutoff, limit=_OVERVIEW_SERIES_LIMIT
+        )
         if not margin_series:
             margin_series = self.duckdb_store.query_market_margin(limit=60)
         latest_margin = (

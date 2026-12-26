@@ -1169,7 +1169,7 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
 
     @api.get("/api/market/overview")
     async def get_market_overview(
-        range: str = Query(default="3m", pattern="^(1m|3m|6m|1y|3y)$"),
+        range: str = Query(default="3m", pattern="^(1m|3m|6m|1y|3y|all)$"),
         valuation_window: str = Query(default="5y", pattern="^(3y|5y|10y|all)$"),
     ) -> dict[str, Any]:
         """Return the unified broad-market dashboard payload."""
@@ -1196,7 +1196,7 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
     async def get_market_breadth(
         start: date | None = Query(default=None),
         end: date | None = Query(default=None),
-        limit: int = Query(default=120, ge=1, le=2000),
+        limit: int = Query(default=120, ge=1, le=5000),
     ) -> dict[str, Any]:
         """Return stored daily market breadth records."""
         items = await asyncio.to_thread(
@@ -1217,7 +1217,7 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
         mode: str = Query(default="daily", pattern="^(daily|intraday)$"),
         start: date | None = Query(default=None),
         end: date | None = Query(default=None),
-        limit: int = Query(default=120, ge=1, le=1000),
+        limit: int = Query(default=120, ge=1, le=5000),
         provider: str | None = Query(default=None),
     ) -> dict[str, Any]:
         """Return broad-market main capital flow, either stored daily records or live intraday records.
@@ -1259,7 +1259,7 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
     async def get_market_margin(
         start: date | None = Query(default=None),
         end: date | None = Query(default=None),
-        limit: int = Query(default=250, ge=1, le=2000),
+        limit: int = Query(default=250, ge=1, le=5000),
     ) -> dict[str, Any]:
         """Return stored daily SH+SZ margin trading balance records."""
         items = await asyncio.to_thread(
