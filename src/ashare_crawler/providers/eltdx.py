@@ -406,7 +406,11 @@ class EltdxProvider(BaseProvider):
             ) from exc
 
     async def fetch_boards(self, board_type: BoardType | None = None) -> list[ConceptBoard]:
-        """Fetch TDX concept/style board list via ``eltdx`` (cookie-free)."""
+        """Fetch TDX concept/style board list via ``eltdx`` (cookie-free).
+
+        Raises:
+            ProviderError: If the TDX board quote request fails.
+        """
         await self.limiter.acquire()
         categories: list[tuple[str, BoardType]] = []
         if board_type in (None, BoardType.CONCEPT):
@@ -454,7 +458,12 @@ class EltdxProvider(BaseProvider):
         board_code: str,
         board_type: BoardType,
     ) -> list[BoardMember]:
-        """Fetch constituent stocks for a TDX board (`tdx_88xxxx`) without cookies."""
+        """Fetch constituent stocks for a TDX board (`tdx_88xxxx`) without cookies.
+
+        Raises:
+            UnsupportedProviderError: If ``board_code`` is not a supported ``tdx_*`` board code.
+            ProviderError: If the TDX board member request fails.
+        """
         if not is_board_code(board_code):
             raise UnsupportedProviderError(f"eltdx does not support board code: {board_code}")
         norm_code = normalize_board_code(board_code)
@@ -506,7 +515,13 @@ class EltdxProvider(BaseProvider):
         start_date: date,
         end_date: date,
     ) -> list[KlineBar]:
-        """Fetch daily/weekly/monthly K-lines for a TDX board (`tdx_88xxxx`)."""
+        """Fetch daily/weekly/monthly K-lines for a TDX board (`tdx_88xxxx`).
+
+        Raises:
+            UnsupportedProviderError: If ``board_code`` is not a supported ``tdx_*`` board code
+                or ``period`` is not a supported K-line period.
+            ProviderError: If the TDX board K-line request fails.
+        """
         if not is_board_code(board_code):
             raise UnsupportedProviderError(f"eltdx does not support board code: {board_code}")
         norm_code = normalize_board_code(board_code)
@@ -589,7 +604,11 @@ class EltdxProvider(BaseProvider):
         include_touched: bool = True,
         theme_count: int = 30,
     ) -> ShortlineSnapshot:
-        """Fetch market shortline stats, limit-up ladder, and theme strength rank via ``eltdx``."""
+        """Fetch market shortline stats, limit-up ladder, and theme strength rank via ``eltdx``.
+
+        Raises:
+            ProviderError: If the TDX shortline snapshot request fails.
+        """
         await self.limiter.acquire()
         today_sh = datetime.now(tz=_SHANGHAI_TZ).date()
 

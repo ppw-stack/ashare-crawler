@@ -58,10 +58,10 @@ def is_index_symbol(raw: str) -> bool:
 
 
 def normalize_board_code(raw: str) -> str:
-    """Normalize board code (`BK0477`, `90.BK0477`, `ths_881155`, `bk_881155`) to canonical form.
+    """Normalize board code (`BK0477`, `90.BK0477`, `ths_881155`, `bk_881155`, `tdx_880515`) to canonical form.
 
     Raises:
-        ValueError: If ``raw`` is not a recognized Eastmoney or THS board code.
+        ValueError: If ``raw`` is not a recognized Eastmoney, THS, or TDX board code.
     """
     text = raw.strip()
     match = _BOARD_CODE_RE.match(text)

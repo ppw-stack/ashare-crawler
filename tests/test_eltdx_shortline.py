@@ -208,49 +208,53 @@ async def test_shortline_sync_duckdb_and_api(tmp_path):
     fake_tdx = _FakeTdxClient()
     pq_store = ParquetStore(tmp_path / "parquet")
     db_store = DuckDBStore(tmp_path / "ashare.duckdb", pq_store)
-    db_store.upsert_stocks(
-        [
-            StockInfo(symbol="002101.SZ", code="002101", name="广东鸿图", market="SZ", source="exchange"),
-            StockInfo(symbol="600519.SH", code="600519", name="贵州茅台", market="SH", source="exchange"),
-        ]
-    )
-    async with httpx.AsyncClient() as http_client:
-        eltdx_provider = EltdxProvider(client=http_client, rate_per_sec=100.0, tdx_client=fake_tdx)
-        router = FailoverRouter(providers={"eltdx": eltdx_provider})
-        sync_service = SyncService(router=router, parquet_store=pq_store, duckdb_store=db_store)
-        res = await sync_service.sync_shortline()
-        assert res["status"] == "completed"
-        assert res["ladder_rows"] == 2
-        assert res["theme_rows"] == 1
-
-        settings = Settings(data_dir=tmp_path)
-        container = AppContainer(
-            settings=settings,
-            client=http_client,
-            proxy_pool=None,
-            clash_manager=None,
-            parquet_store=pq_store,
-            duckdb_store=db_store,
-            router=router,
-            sync_service=sync_service,
-            portfolio_service=PortfolioService(duckdb_store=db_store),
-            market_overview_service=MarketOverviewService(duckdb_store=db_store),
-            scheduler=SyncScheduler(sync_service=sync_service, duckdb_store=db_store, enabled=False),
+    try:
+        db_store.upsert_stocks(
+            [
+                StockInfo(symbol="002101.SZ", code="002101", name="广东鸿图", market="SZ", source="exchange"),
+                StockInfo(symbol="600519.SH", code="600519", name="贵州茅台", market="SH", source="exchange"),
+            ]
         )
-        app = create_app(custom_container=container)
-        with TestClient(app) as tc:
-            ov = tc.get("/api/shortline/overview").json()
-            assert ov["trade_date"] == "2026-12-25"
-            assert ov["market_stat"]["limit_up_count"] == 29
-            assert ov["limit_ladder"][0]["symbol"] == "002101.SZ"
-            assert ov["limit_ladder"][0]["stock_name"] == "广东鸿图"
-            assert ov["theme_strength"][0]["leader_name"] == "广东鸿图"
+        async with httpx.AsyncClient() as http_client:
+            eltdx_provider = EltdxProvider(client=http_client, rate_per_sec=100.0, tdx_client=fake_tdx)
+            router = FailoverRouter(providers={"eltdx": eltdx_provider})
+            sync_service = SyncService(router=router, parquet_store=pq_store, duckdb_store=db_store)
+            res = await sync_service.sync_shortline()
+            assert res["status"] == "completed"
+            assert res["ladder_rows"] == 2
+            assert res["theme_rows"] == 1
 
-    db_store.close()
+            settings = Settings(data_dir=tmp_path)
+            container = AppContainer(
+                settings=settings,
+                client=http_client,
+                proxy_pool=None,
+                clash_manager=None,
+                parquet_store=pq_store,
+                duckdb_store=db_store,
+                router=router,
+                sync_service=sync_service,
+                portfolio_service=PortfolioService(duckdb_store=db_store),
+                market_overview_service=MarketOverviewService(duckdb_store=db_store),
+                scheduler=SyncScheduler(sync_service=sync_service, duckdb_store=db_store, enabled=False),
+            )
+            app = create_app(custom_container=container)
+            with TestClient(app) as tc:
+                ov = tc.get("/api/shortline/overview").json()
+                assert ov["trade_date"] == "2026-12-25"
+                assert ov["market_stat"]["limit_up_count"] == 29
+                assert ov["limit_ladder"][0]["symbol"] == "002101.SZ"
+                assert ov["limit_ladder"][0]["stock_name"] == "广东鸿图"
+                assert ov["theme_strength"][0]["leader_name"] == "广东鸿图"
+    finally:
+        db_store.close()
 
 
 def test_shortline_ui_section_present():
-    html = Path("src/ashare_crawler/web/index.html").read_text(encoding="utf-8")
+    try:
+        html = Path("src/ashare_crawler/web/index.html").read_text(encoding="utf-8")
+    except OSError as exc:
+        pytest.fail(f"无法读取 index.html: {exc}")
     assert 'id="shortline-section"' in html
     assert "function loadShortlineOverview(" in html
     assert "function triggerShortlineSync()" in html

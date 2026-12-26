@@ -3191,8 +3191,12 @@ class SyncService:
                 "limit_up_count": snapshot.market_stat.limit_up_count,
                 "highest_ladder": snapshot.market_stat.highest_ladder,
             }
-        except Exception as exc:
-            logger.warning(f"Shortline sentiment sync failed: {exc}")
+        except (ProviderError, TimeoutError, OSError) as exc:
+            logger.exception(
+                "shortline sentiment sync failed: job_id={} error={!r}",
+                job_id,
+                exc,
+            )
             self.duckdb_store.update_job(
                 job_id,
                 status="failed",
