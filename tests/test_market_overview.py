@@ -342,6 +342,46 @@ async def test_market_valuation_provider_accepts_bare_index_code_and_keeps_fract
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_market_valuation_provider_bj50_csindex_fallback():
+    """BJ50 (899050.BJ) falls back to CSIndex when Danjuan has no data."""
+    respx.get("https://danjuanfunds.com/djapi/index_eva/pe_history/BJ899050").mock(
+        return_value=httpx.Response(200, json={"data": {"index_eva_pe_growths": []}})
+    )
+    respx.get("https://danjuanfunds.com/djapi/index_eva/pb_history/BJ899050").mock(
+        return_value=httpx.Response(200, json={"data": {"index_eva_pb_growths": []}})
+    )
+    respx.get("https://danjuanfunds.com/djapi/index_eva/dj").mock(
+        return_value=httpx.Response(200, json={"data": {"items": []}})
+    )
+    respx.get("https://www.csindex.com.cn/csindex-home/perf/index-perf").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "code": "200",
+                "data": [
+                    {"tradeDate": "20220101", "indexCode": "899050", "close": 1000.0, "peg": None},
+                    {"tradeDate": "20261224", "indexCode": "899050", "close": 796.15, "peg": 30.25},
+                    {"tradeDate": "20261225", "indexCode": "899050", "close": 768.51, "peg": 29.2},
+                ],
+            },
+        )
+    )
+
+    async with httpx.AsyncClient() as client:
+        provider = MarketValuationProvider(client=client, rate_per_sec=100.0)
+        items = await provider.fetch_index_valuation("899050.BJ")
+
+    assert len(items) == 2
+    assert items[0].symbol == "899050.BJ"
+    assert items[0].trade_date == date(2026, 12, 24)
+    assert items[0].pe_ttm == 30.25
+    assert items[1].trade_date == date(2026, 12, 25)
+    assert items[1].pe_ttm == 29.2
+    assert items[1].source == "csindex"
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_market_valuation_provider_tolerates_malformed_upstream_payloads():
     """Non-mapping ``data`` and failing upstream endpoints degrade to an empty result instead of raising."""
     respx.get(url__startswith="https://danjuanfunds.com/djapi/index_eva/").mock(
