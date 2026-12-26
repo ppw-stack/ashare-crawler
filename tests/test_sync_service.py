@@ -962,6 +962,12 @@ async def test_sync_board_klines_routes_by_prefix_without_cross_provider_calls(t
             self.raw_kline_attempts: list[str] = []
 
         def _ensure_owned(self, board_code: str) -> None:
+            """Assert this provider owns the board, per its code prefix.
+
+            Raises:
+                UnsupportedProviderError: If ``board_code`` does not start with
+                    this provider's registered prefix.
+            """
             prefix = {"eltdx": "tdx_", "ths": "ths_", "eastmoney": "bk"}[self.name]
             if not board_code.lower().startswith(prefix):
                 raise UnsupportedProviderError(f"{self.name} does not support {board_code}")
@@ -1053,6 +1059,13 @@ async def test_sync_intraday_defaults_to_tdx_boards_and_isolates_stock_abort(tmp
             super().__init__(client=client, rate_per_sec=1000.0)
 
         async def fetch_intraday(self, symbol: str) -> list[IntradayBar]:
+            """Fetch intraday bars for a symbol from this scoped provider.
+
+            Raises:
+                UnsupportedProviderError: If the symbol is outside this provider's
+                    supported scope (e.g. a board code this provider cannot serve).
+                AuthRequiredError: If the provider is configured with ``auth_fail``.
+            """
             self.calls.append(symbol)
             if self.name == "eltdx" and not symbol.lower().startswith("tdx_"):
                 raise UnsupportedProviderError(f"eltdx only supports tdx_*: {symbol}")
