@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -740,6 +740,10 @@ def test_market_api_endpoints_and_index_kline_rules(tmp_path):
             assert ov["latest_capital_flow"]["main_net"] == 6_500_000_000.0
             assert ov["latest_margin"]["is_t_plus_1"] is True
 
+            r_overview_all = client.get("/api/market/overview?range=all&valuation_window=all")
+            assert r_overview_all.status_code == 200
+            assert r_overview_all.json()["range"] == "all"
+
             assert client.get("/api/market/breadth").status_code == 200
             assert client.get("/api/market/capital-flow?mode=daily").status_code == 200
             assert client.get("/api/market/margin").status_code == 200
@@ -753,6 +757,61 @@ def test_market_api_endpoints_and_index_kline_rules(tmp_path):
             assert stats["market_margin_days"] == 1
     finally:
         container.duckdb_store.close()
+
+
+def test_market_overview_range_all_not_truncated_at_500(tmp_path):
+    """range='all' and range='3y' must not truncate series at the old 500-row limit."""
+    pq_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "ashare.duckdb", pq_store)
+    try:
+        base_day = date(2020, 1, 2)
+        margins = [
+            MarketMarginDaily(
+                trade_date=base_day + timedelta(days=i),
+                rz_balance=1_000_000_000_000.0 + i * 1_000_000.0,
+                rz_buy=50_000_000_000.0,
+                rz_repay=49_000_000_000.0,
+                rz_net_buy=1_000_000_000.0,
+                rq_balance=20_000_000_000.0,
+                total_balance=1_020_000_000_000.0 + i * 1_000_000.0,
+                balance_delta=1_000_000.0,
+                source="eastmoney",
+            )
+            for i in range(600)
+        ]
+        db_store.upsert_market_margin(margins)
+        svc = MarketOverviewService(db_store)
+        ov = svc.get_overview(range_key="all", valuation_window="all")
+        assert ov["range"] == "all"
+        assert len(ov["margin_series"]) == 600
+    finally:
+        db_store.close()
+
+
+def test_market_overview_range_cutoff_uses_shanghai_trading_date(monkeypatch):
+    """The range cutoff must follow the A-share calendar date, not the server's local timezone or UTC."""
+    from unittest.mock import MagicMock
+
+    service_module = pytest.importorskip("ashare_crawler.services.market_overview_service")
+
+    # 2026-12-28 00:30 in Shanghai is still 2026-12-27 in UTC: the two calendars disagree here.
+    shanghai_tz = timezone(timedelta(hours=8))
+    requested_tz: list[object | None] = []
+
+    class _FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            requested_tz.append(tz)
+            # 2026-12-28 00:30 Shanghai == 2026-12-27 16:30 UTC.
+            return datetime(2026, 12, 27, 16, 30, tzinfo=UTC).astimezone(tz or UTC)
+
+    monkeypatch.setattr(service_module, "datetime", _FrozenDatetime)
+    svc = service_module.MarketOverviewService(MagicMock())
+    svc.get_overview(range_key="1m")
+    expected = date(2026, 12, 28) - timedelta(days=35)
+    for name in ("query_market_breadth", "query_market_capital_flow", "query_market_margin"):
+        assert getattr(svc.duckdb_store, name).call_args.kwargs["start_date"] == expected
+    assert shanghai_tz in requested_tz
 
 
 @pytest.mark.asyncio
