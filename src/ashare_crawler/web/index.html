@@ -3367,6 +3367,9 @@
 
     function clearStockPctFilter() {
       state.stockPctFilter = '';
+      hideChartEmpty();
+      document.getElementById('chart-empty-title').textContent = '';
+      document.getElementById('chart-empty-desc').textContent = '';
       renderStockPctFilterBar();
       if (state.sidebarTab === 'stock') {
         loadSidebarItems(document.getElementById('stock-search').value.trim(), false, false);
