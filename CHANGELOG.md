@@ -6,6 +6,10 @@
 
 ### Added
 
+- **市场宽度与涨跌分布分类可跳转至 K 线筛选**：点击大盘指标页的广度分组或分布区间后，进入「K线与行情分析」个股列表，
+  应用对应筛选并按涨跌幅排序、自动选中首只匹配个股；可通过筛选条清除条件。`GET /api/stocks` 新增 `pct_filter` 参数，
+  支持上涨/平盘/下跌、涨跌停、涨跌幅超过 5% 及 11 档分布区间。详见 README「大盘指标」。
+
 - **新增短线情绪 · 涨停梯队 · 题材强度面板与 `GET /api/shortline/overview`**：基于免 Cookie 的 ELTDX（通达信 7709 协议）
   读取全市场涨跌停/连板统计、涨停梯队与题材强度排名，落盘 `shortline_market_stats`、`shortline_limit_ladder`、
   `shortline_theme_strength`；支持面板「同步短线」按钮与 `POST /api/sync/trigger`（`action=shortline`）手动同步。

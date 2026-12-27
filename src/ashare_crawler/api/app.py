@@ -515,6 +515,10 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
             default=None,
             description="Optional board filter: main (主板), star (科创板), chinext (创业板), bse (北交所)",
         ),
+        pct_filter: str | None = Query(
+            default=None,
+            description="Optional change filter: up, flat, down, limit_up, limit_down, up5, down5, or distribution bucket (e.g. <-9%, 0~3%, >9%)",
+        ),
         include_delisted: bool = Query(
             default=False,
             description="Include delisted stocks in results (defaults to false)",
@@ -532,10 +536,16 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         store = _c().duckdb_store
         try:
-            total = store.count_stocks(q=q, board=board, include_delisted=include_delisted)
+            total = store.count_stocks(
+                q=q,
+                board=board,
+                pct_filter=pct_filter,
+                include_delisted=include_delisted,
+            )
             items = store.query_stocks(
                 q=q,
                 board=board,
+                pct_filter=pct_filter,
                 limit=limit,
                 offset=offset,
                 include_delisted=include_delisted,
@@ -551,6 +561,7 @@ def create_app(custom_container: AppContainer | None = None) -> FastAPI:
             "offset": offset,
             "limit": limit,
             "board": board,
+            "pct_filter": pct_filter,
             "has_more": offset + len(items) < total,
         }
 

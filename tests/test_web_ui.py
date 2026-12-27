@@ -1404,6 +1404,9 @@ if (testCase === 'sidebar_fallback') {
   let lastLineData = [];
   let lastMarkers = [];
 
+  sandbox.requestAnimationFrame = () => {};
+  sandbox.initTVChart = () => {};
+  sandbox.resizeTVChart = () => {};
   sandbox.LightweightCharts = {
     createChart() {
       return {
@@ -1515,6 +1518,7 @@ if (testCase === 'sidebar_fallback') {
       clearBreadthDistHover();
       toggleBreadthDistBucket('<-9%');
       const readoutPinnedBucket = document.getElementById('mb-dist-readout').textContent;
+      const jumpedAfterBucket = { page: state.page, stockPctFilter: state.stockPctFilter, sidebarTab: state.sidebarTab };
       clearBreadthDistHover();
       const readoutAfterClearHover = document.getElementById('mb-dist-readout').textContent;
       toggleBreadthDistBucket('<-9%');
@@ -1540,6 +1544,7 @@ if (testCase === 'sidebar_fallback') {
         readoutHoverGroup,
         readoutPinnedBucket,
         readoutAfterClearHover,
+        jumpedAfterBucket,
         afterStepForward,
         afterStepBack,
         afterReset
@@ -1685,6 +1690,44 @@ if (testCase === 'sidebar_fallback') {
     `, ctx);
     out.fetchedUrls = fetchedUrls;
     console.log(JSON.stringify(out));
+  })().catch(err => {
+    console.error(err);
+    process.exit(1);
+  });
+} else if (testCase === 'pct_filter_empty_clear') {
+  sandbox.URLSearchParams = URLSearchParams;
+  const fetchedUrls = [];
+  sandbox.fetch = async (url) => {
+    fetchedUrls.push(url);
+    const u = new URL('http://localhost' + url);
+    if (u.pathname === '/api/stocks') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          items: [{ symbol: '600519.SH', name: '贵州茅台', latest_close: 1500, latest_pct_change: 0.5 }],
+          total: 1,
+          has_more: false,
+        })
+      };
+    }
+    throw new Error('unexpected url: ' + url);
+  };
+
+  (async () => {
+    vm.runInContext(`
+      state.sidebarTab = 'stock';
+      state.stockPctFilter = '>9%';
+      showChartEmpty('当前筛选无匹配个股', '涨跌分布筛选「>9%」未命中任何个股，请调整筛选条件。');
+    `, ctx);
+    await vm.runInContext('clearStockPctFilter()', ctx);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    console.log(JSON.stringify({
+      hidden: getEl('chart-empty-overlay').classList.contains('hidden'),
+      title: getEl('chart-empty-title').textContent,
+      desc: getEl('chart-empty-desc').textContent,
+      fetchedUrls,
+    }));
   })().catch(err => {
     console.error(err);
     process.exit(1);
@@ -2316,3 +2359,24 @@ def test_shortline_ladder_jump_displays_correct_stock_name():
     assert nameless["quoteName"] == "宁德时代"
     assert nameless["mobileName"] == "宁德时代"
     assert nameless["industry"] == "电池"
+
+
+def test_breadth_click_jumps_to_kline_with_pct_filter():
+    """Clicking breadth groups or distribution buckets jumps to K-line page with pct_filter."""
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    assert 'id="stock-pct-filter-bar"' in html
+    assert "function jumpToKlineByPctFilter(" in html
+    assert "function clearStockPctFilter(" in html
+    assert "params.set('pct_filter', pctFilter)" in html
+    assert "jumpToKlineByPctFilter(group);" in html
+    assert "jumpToKlineByPctFilter(bucket);" in html
+
+
+def test_clear_pct_filter_hides_and_resets_chart_empty_state():
+    out = _run_ui_case("pct_filter_empty_clear")
+    assert out["hidden"] is True
+    assert out["title"] == ""
+    assert out["desc"] == ""
+    assert len(out["fetchedUrls"]) == 1
+    assert "pct_filter=" not in out["fetchedUrls"][0]
+
