@@ -1634,6 +1634,7 @@ class SyncService:
         end_date: date | None = None,
         incremental: bool = True,
         preferred_provider: str | None = None,
+        flush_batch_size: int = 200,
     ) -> dict[str, Any]:
         """Sync daily/weekly/monthly K-line bars for industry and concept boards.
 
@@ -1765,6 +1766,11 @@ class SyncService:
             }
 
         sem = asyncio.Semaphore(self.max_concurrency)
+        flush_lock = asyncio.Lock()
+        pending_bars: list[Any] = []
+        pending_entries: list[tuple[str, KlinePeriod, date | None]] = []
+        intermediate_flush_failed = False
+        batch_limit = max(1, flush_batch_size)
         completed = 0
         failed = 0
         skipped_up_to_date = 0
@@ -1775,8 +1781,55 @@ class SyncService:
             end_dt == now_sh.date() and (now_sh.weekday() >= 5 or now_sh.hour >= 15)
         )
 
+        async def _flush_pending(*, force: bool = False) -> None:
+            nonlocal bars_written, completed, failed, intermediate_flush_failed
+            async with flush_lock:
+                if not pending_entries and not pending_bars:
+                    return
+                if not force and (intermediate_flush_failed or len(pending_entries) < batch_limit):
+                    return
+                bars_batch = pending_bars[:]
+                entries_batch = pending_entries[:]
+                pending_bars.clear()
+                pending_entries.clear()
+                if bars_batch:
+                    try:
+                        written = await asyncio.to_thread(self.parquet_store.save_klines, bars_batch)
+                        bars_written += written
+                    except (OSError, ValueError, TypeError) as exc:
+                        if not force:
+                            intermediate_flush_failed = True
+                            pending_bars[0:0] = bars_batch
+                            pending_entries[0:0] = entries_batch
+                            logger.warning(
+                                "Intermediate board_kline flush failed ({} boards, {} bars); "
+                                "buffering until final flush: {}",
+                                len(entries_batch),
+                                len(bars_batch),
+                                exc,
+                            )
+                            return
+                        for code_i, period_i, _ in entries_batch:
+                            failed += 1
+                            errors.append(f"{code_i}({period_i.value}): flush failed: {exc}")
+                            self.duckdb_store.record_sync_failure(
+                                "board_kline", code_i, str(exc), period=period_i.value
+                            )
+                        logger.bind(
+                            operation="flush",
+                            resource="board_kline",
+                            board_count=len(entries_batch),
+                            bar_count=len(bars_batch),
+                        ).exception("Final board_kline flush failed: {}", exc)
+                        return
+                for code_i, period_i, max_dt_i in entries_batch:
+                    if max_dt_i is not None:
+                        self.duckdb_store.update_checkpoint(code_i, period_i, AdjustType.NONE, max_dt_i)
+                    self.duckdb_store.clear_sync_failure("board_kline", code_i, period=period_i.value)
+                    completed += 1
+
         async def _sync_one(code: str, period: KlinePeriod) -> None:
-            nonlocal completed, failed, skipped_up_to_date, bars_written
+            nonlocal completed, failed, skipped_up_to_date
             async with sem:
                 eff_start = default_start
                 if incremental and start_date is None:
@@ -1814,12 +1867,11 @@ class SyncService:
                         preferred_provider=eff_provider,
                         load_balance=(eff_provider is None),
                     )
-                    if bars:
-                        bars_written += self.parquet_store.save_klines(bars)
-                        max_dt = max(b.trade_date for b in bars)
-                        self.duckdb_store.update_checkpoint(code, period, AdjustType.NONE, max_dt)
-                    self.duckdb_store.clear_sync_failure("board_kline", code, period=period.value)
-                    completed += 1
+                    max_dt = max(b.trade_date for b in bars) if bars else None
+                    pending_bars.extend(bars)
+                    pending_entries.append((code, period, max_dt))
+                    if len(pending_entries) >= batch_limit and not intermediate_flush_failed:
+                        await _flush_pending(force=False)
                 except Exception as exc:
                     failed += 1
                     errors.append(f"{code}({period.value}): {exc}")
@@ -1840,8 +1892,9 @@ class SyncService:
                     )
 
         await asyncio.gather(*(_sync_one(code, period) for code, period in tasks_spec))
+        await _flush_pending(force=True)
         if bars_written > 0:
-            self.duckdb_store.refresh_views()
+            await asyncio.to_thread(self.duckdb_store.refresh_views)
 
         status = "completed" if failed == 0 else ("partial" if completed > 0 else "failed")
         msg = f"bars={bars_written}, ok={completed}, skipped={skipped_up_to_date}, failed={failed}"

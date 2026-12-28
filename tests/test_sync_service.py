@@ -1045,6 +1045,59 @@ async def test_sync_board_klines_routes_by_prefix_without_cross_provider_calls(t
 
 
 @pytest.mark.asyncio
+async def test_sync_board_klines_batches_parquet_writes(tmp_path):
+    """sync_board_klines buffers bars and flushes to Parquet in batches instead of once per board."""
+    pq_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "ashare.duckdb", pq_store)
+    save_calls: list[int] = []
+    orig_save = pq_store.save_klines
+
+    def _spy_save(bars):
+        save_calls.append(len(bars))
+        return orig_save(bars)
+
+    pq_store.save_klines = _spy_save  # type: ignore[method-assign]
+    try:
+        codes = [f"tdx_88050{i}" for i in range(5)]
+        db_store.upsert_boards(
+            [
+                ConceptBoard(
+                    board_code=c,
+                    board_name=f"板块{i}",
+                    board_type=BoardType.CONCEPT,
+                    source="eltdx",
+                )
+                for i, c in enumerate(codes)
+            ]
+        )
+        async with httpx.AsyncClient() as client:
+            p_eltdx = _FakeBoardSyncProvider("eltdx", client)
+            router = FailoverRouter(providers={"eltdx": p_eltdx})
+            service = SyncService(
+                router=router,
+                parquet_store=pq_store,
+                duckdb_store=db_store,
+                max_concurrency=2,
+            )
+            res = await service.sync_board_klines(
+                board_codes=codes,
+                periods=[KlinePeriod.DAILY],
+                incremental=False,
+                flush_batch_size=3,
+            )
+            assert res["status"] == "completed"
+            assert res["completed"] == 5
+            assert res["failed"] == 0
+            # 5 boards with flush_batch_size=3 -> at most 2 Parquet writes, not 5
+            assert len(save_calls) == 2
+            assert sum(save_calls) == res["bars_written"]
+            for c in codes:
+                assert db_store.get_checkpoint(c, KlinePeriod.DAILY, AdjustType.NONE) is not None
+    finally:
+        db_store.close()
+
+
+@pytest.mark.asyncio
 async def test_sync_intraday_defaults_to_tdx_boards_and_isolates_stock_abort(tmp_path):
     """Default intraday sync fetches tdx_* boards via eltdx and still aborts stocks when stock providers fail."""
     from ashare_crawler.models.market import StockInfo
