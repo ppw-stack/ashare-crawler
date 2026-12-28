@@ -1796,7 +1796,7 @@ class SyncService:
                     try:
                         written = await asyncio.to_thread(self.parquet_store.save_klines, bars_batch)
                         bars_written += written
-                    except Exception as exc:
+                    except (OSError, ValueError, TypeError) as exc:
                         if not force:
                             intermediate_flush_failed = True
                             pending_bars[0:0] = bars_batch
@@ -1815,7 +1815,12 @@ class SyncService:
                             self.duckdb_store.record_sync_failure(
                                 "board_kline", code_i, str(exc), period=period_i.value
                             )
-                        logger.warning(f"Final board_kline flush failed: {exc}")
+                        logger.bind(
+                            operation="flush",
+                            resource="board_kline",
+                            board_count=len(entries_batch),
+                            bar_count=len(bars_batch),
+                        ).exception("Final board_kline flush failed: {}", exc)
                         return
                 for code_i, period_i, max_dt_i in entries_batch:
                     if max_dt_i is not None:
