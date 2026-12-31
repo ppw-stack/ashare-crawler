@@ -320,3 +320,26 @@ async def test_shortline_sync_logs_expected_failures_and_reraises_unexpected() -
     sync_service.sync_shortline = AsyncMock(side_effect=RuntimeError("bug"))
     with pytest.raises(RuntimeError, match="bug"):
         await scheduler._run_post_market_sync()
+
+
+@pytest.mark.asyncio
+async def test_scheduler_sets_misfire_grace_time_and_coalesce() -> None:
+    scheduler, _, _ = _make_scheduler()
+    scheduler.start()
+    try:
+        jobs = {job.id: job for job in scheduler._scheduler.get_jobs()}
+        expected_grace = {
+            "realtime_sync": 60,
+            "intraday_sync": 300,
+            "auction_sync": 600,
+            "post_market_sync": 600,
+            "retry_failed_sync": 600,
+            "weekly_kline_sync": 3600,
+            "monthly_kline_sync": 3600,
+        }
+        assert set(jobs) == set(expected_grace)
+        for job_id, grace in expected_grace.items():
+            assert jobs[job_id].misfire_grace_time == grace, job_id
+            assert jobs[job_id].coalesce is True, job_id
+    finally:
+        scheduler.shutdown()

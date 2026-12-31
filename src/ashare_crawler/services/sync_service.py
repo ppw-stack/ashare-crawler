@@ -304,6 +304,7 @@ class SyncService:
 
         completed = 0
         skipped = 0
+        stale = 0
         failed = 0
         bars_written = 0
         cyq_rows = 0
@@ -331,6 +332,8 @@ class SyncService:
             parts = [f"bars={bars_written}", f"ok={completed}", f"failed={failed}"]
             if skipped > 0:
                 parts.append(f"skipped={skipped}")
+            if stale > 0:
+                parts.append(f"stale={stale}")
             body = ", ".join(parts)
             return f"{prefix}{body}" if prefix else body
 
@@ -368,7 +371,7 @@ class SyncService:
             buffer: list[Outcome] = []
 
             async def _flusher() -> None:
-                nonlocal completed, failed, bars_written
+                nonlocal completed, failed, stale, bars_written
                 while True:
                     batch = await flush_queue.get()
                     if batch is None:
@@ -403,14 +406,38 @@ class SyncService:
                             bars_written += written
                             completed += len(successes)
                             for sym, period, adj, bars in successes:
-                                self.duckdb_store.clear_sync_failure(
-                                    "kline", sym, period=period.value, adjust=adj.value
+                                max_dt = max(b.trade_date for b in bars) if bars else None
+                                none_ckpt = (
+                                    checkpoints.get((sym, period.value, AdjustType.NONE.value))
+                                    if incremental
+                                    and period == KlinePeriod.DAILY
+                                    and adj != AdjustType.NONE
+                                    and not is_board_code(sym)
+                                    else None
                                 )
+                                is_stale = (
+                                    max_dt is not None
+                                    and none_ckpt is not None
+                                    and max_dt < none_ckpt
+                                )
+                                if is_stale:
+                                    stale += 1
+                                    self.duckdb_store.record_sync_failure(
+                                        "kline",
+                                        sym,
+                                        f"stale {adj.value} daily kline: latest={max_dt}, expected>={none_ckpt}",
+                                        period=period.value,
+                                        adjust=adj.value,
+                                    )
+                                else:
+                                    self.duckdb_store.clear_sync_failure(
+                                        "kline", sym, period=period.value, adjust=adj.value
+                                    )
                                 if bars:
                                     indicator_targets.add((sym, period, adj))
                                 if period == KlinePeriod.DAILY and bars and not is_board_code(sym):
                                     min_dt = min(b.trade_date for b in bars)
-                                    max_dt = max(b.trade_date for b in bars)
+                                    assert max_dt is not None
                                     key = (sym, adj)
                                     if key in cyq_targets:
                                         prev_min, prev_max = cyq_targets[key]
@@ -601,6 +628,7 @@ class SyncService:
             "cyq_rows": cyq_rows,
             "completed": completed,
             "skipped": skipped,
+            "stale": stale,
             "failed": failed,
         }
 

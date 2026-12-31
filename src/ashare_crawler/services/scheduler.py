@@ -80,6 +80,7 @@ class SyncScheduler:
                 replace_existing=True,
                 max_instances=1,
                 coalesce=True,
+                misfire_grace_time=60,
             )
         if self.intraday_sync_enabled:
             self._scheduler.add_job(
@@ -89,6 +90,7 @@ class SyncScheduler:
                 replace_existing=True,
                 max_instances=1,
                 coalesce=True,
+                misfire_grace_time=300,
             )
         if self.auction_sync_enabled:
             self._scheduler.add_job(
@@ -98,30 +100,39 @@ class SyncScheduler:
                 replace_existing=True,
                 max_instances=1,
                 coalesce=True,
+                misfire_grace_time=600,
             )
         self._scheduler.add_job(
             self._run_post_market_sync,
             trigger=CronTrigger.from_crontab(self.cron_expr),
             id="post_market_sync",
             replace_existing=True,
+            coalesce=True,
+            misfire_grace_time=600,
         )
         self._scheduler.add_job(
             self._run_retry_failed_sync,
             trigger=CronTrigger.from_crontab(self.retry_failed_cron_expr),
             id="retry_failed_sync",
             replace_existing=True,
+            coalesce=True,
+            misfire_grace_time=600,
         )
         self._scheduler.add_job(
             self._run_weekly_sync,
             trigger=CronTrigger.from_crontab(self.weekly_cron_expr),
             id="weekly_kline_sync",
             replace_existing=True,
+            coalesce=True,
+            misfire_grace_time=3600,
         )
         self._scheduler.add_job(
             self._run_monthly_sync,
             trigger=CronTrigger.from_crontab(self.monthly_cron_expr),
             id="monthly_kline_sync",
             replace_existing=True,
+            coalesce=True,
+            misfire_grace_time=3600,
         )
         self._scheduler.start()
         logger.info(
