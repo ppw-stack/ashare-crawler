@@ -1,6 +1,6 @@
 """Tests for personal portfolio accounting, DuckDB persistence, and REST API endpoints."""
 
-from datetime import date
+from datetime import date, datetime
 
 import pytest
 from fastapi.testclient import TestClient
@@ -8,7 +8,14 @@ from fastapi.testclient import TestClient
 from ashare_crawler.api.app import build_container, create_app
 from ashare_crawler.config import Settings
 from ashare_crawler.models.market import AdjustType, KlineBar, KlinePeriod, StockInfo
+from ashare_crawler.services import portfolio_service
 from ashare_crawler.services.portfolio_service import PortfolioImportError
+
+
+class _FrozenDateTime(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return cls(2026, 12, 25, 15, 0, tzinfo=tz)
 
 
 def _make_portfolio_container(tmp_path):
@@ -90,7 +97,9 @@ def _make_portfolio_container(tmp_path):
     return container
 
 
-def test_portfolio_end_to_end_accounting_and_api(tmp_path):
+def test_portfolio_end_to_end_accounting_and_api(tmp_path, monkeypatch):
+    # Freeze clock to match the 2026-12 fixture dates so curve_range=ytd stays in-window.
+    monkeypatch.setattr(portfolio_service, "datetime", _FrozenDateTime)
     container = _make_portfolio_container(tmp_path)
     app = create_app(custom_container=container)
     try:
@@ -271,7 +280,9 @@ def test_sell_over_held_quantity_books_pnl_for_held_shares_only(tmp_path):
         container.duckdb_store.close()
 
 
-def test_equity_curve_return_uses_capital_still_deployed(tmp_path):
+def test_equity_curve_return_uses_capital_still_deployed(tmp_path, monkeypatch):
+    # Freeze clock to match the 2026-12 fixture dates so default curve_range=ytd stays in-window.
+    monkeypatch.setattr(portfolio_service, "datetime", _FrozenDateTime)
     container = _make_portfolio_container(tmp_path)
     app = create_app(custom_container=container)
     try:
