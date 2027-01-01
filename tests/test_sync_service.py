@@ -2017,3 +2017,73 @@ async def test_sync_auction_forwards_trade_date_and_skips_non_historical_fallbac
     finally:
         db_store.close()
         await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_sync_klines_records_stale_adjusted_daily_bar_for_retry(tmp_path) -> None:
+    """When unadjusted (none) checkpoint is ahead of returned qfq/hfq daily bars, record for retry."""
+
+    class _StaleAdjustProvider(BaseProvider):
+        name = "tencent"
+        capabilities = ProviderCapabilities(kline=True)
+
+        async def fetch_kline(
+            self,
+            symbol: str,
+            period: KlinePeriod,
+            start_date: date | None = None,
+            end_date: date | None = None,
+            adjust: AdjustType = AdjustType.NONE,
+        ) -> list[KlineBar]:
+            latest = date(2026, 12, 31) if adjust == AdjustType.NONE else date(2026, 12, 30)
+            return [
+                KlineBar(
+                    symbol=symbol,
+                    period=period,
+                    adjust=adjust,
+                    trade_date=latest,
+                    open=10.0,
+                    high=10.5,
+                    low=9.8,
+                    close=10.2,
+                    volume=1000.0,
+                    amount=10000.0,
+                    source="tencent",
+                )
+            ]
+
+    parquet_store = ParquetStore(tmp_path / "parquet")
+    db_store = DuckDBStore(tmp_path / "test.duckdb", parquet_store)
+    db_store.update_checkpoint("000001.SZ", KlinePeriod.DAILY, AdjustType.NONE, date(2026, 12, 31))
+    db_store.update_checkpoint("000001.SZ", KlinePeriod.DAILY, AdjustType.HFQ, date(2026, 12, 29))
+    client = httpx.AsyncClient()
+    router = FailoverRouter({"tencent": _StaleAdjustProvider(client=client)})
+    service = SyncService(
+        router=router,
+        parquet_store=parquet_store,
+        duckdb_store=db_store,
+        default_adjusts=[AdjustType.HFQ],
+    )
+    try:
+        res = await service.sync_klines(
+            symbols=["000001.SZ"],
+            periods=[KlinePeriod.DAILY],
+            adjusts=[AdjustType.HFQ],
+            end_date=date(2026, 12, 31),
+            incremental=True,
+        )
+        assert res["status"] == "completed"
+        assert res["completed"] == 1
+        assert res["failed"] == 0
+        assert res["stale"] == 1
+        failures = db_store.query_sync_failures(job_type="kline", limit=10)
+        assert len(failures) == 1
+        assert failures[0]["target_key"] == "000001.SZ"
+        assert failures[0]["period"] == "1d"
+        assert failures[0]["adjust"] == "hfq"
+        assert "stale hfq daily kline" in failures[0]["last_error"]
+        assert "2026-12-30" in failures[0]["last_error"]
+        assert "2026-12-31" in failures[0]["last_error"]
+    finally:
+        db_store.close()
+        await client.aclose()
