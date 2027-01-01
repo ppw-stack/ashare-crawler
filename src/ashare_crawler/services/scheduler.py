@@ -107,6 +107,7 @@ class SyncScheduler:
             trigger=CronTrigger.from_crontab(self.cron_expr),
             id="post_market_sync",
             replace_existing=True,
+            max_instances=1,
             coalesce=True,
             misfire_grace_time=600,
         )
@@ -115,6 +116,7 @@ class SyncScheduler:
             trigger=CronTrigger.from_crontab(self.retry_failed_cron_expr),
             id="retry_failed_sync",
             replace_existing=True,
+            max_instances=1,
             coalesce=True,
             misfire_grace_time=600,
         )
@@ -123,6 +125,7 @@ class SyncScheduler:
             trigger=CronTrigger.from_crontab(self.weekly_cron_expr),
             id="weekly_kline_sync",
             replace_existing=True,
+            max_instances=1,
             coalesce=True,
             misfire_grace_time=3600,
         )
@@ -131,6 +134,7 @@ class SyncScheduler:
             trigger=CronTrigger.from_crontab(self.monthly_cron_expr),
             id="monthly_kline_sync",
             replace_existing=True,
+            max_instances=1,
             coalesce=True,
             misfire_grace_time=3600,
         )

@@ -341,5 +341,6 @@ async def test_scheduler_sets_misfire_grace_time_and_coalesce() -> None:
         for job_id, grace in expected_grace.items():
             assert jobs[job_id].misfire_grace_time == grace, job_id
             assert jobs[job_id].coalesce is True, job_id
+            assert jobs[job_id].max_instances == 1, job_id
     finally:
         scheduler.shutdown()

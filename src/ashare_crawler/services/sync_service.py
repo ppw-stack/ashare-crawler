@@ -436,8 +436,11 @@ class SyncService:
                                 if bars:
                                     indicator_targets.add((sym, period, adj))
                                 if period == KlinePeriod.DAILY and bars and not is_board_code(sym):
+                                    if max_dt is None:
+                                        raise ValueError(
+                                            f"stale check: missing max trade_date for {sym} ({adj.value})"
+                                        )
                                     min_dt = min(b.trade_date for b in bars)
-                                    assert max_dt is not None
                                     key = (sym, adj)
                                     if key in cyq_targets:
                                         prev_min, prev_max = cyq_targets[key]
